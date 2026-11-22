@@ -7,8 +7,8 @@
 //!  • último save do FM27 (.fm) e a exportação do plantel desse save com o fmsave
 //!    (MIT, github.com/rhiever/fmsave), corrido sobre uma CÓPIA do save.
 //!  • base de dados inteira do save (todos os jogadores) para a prospeção, com cache até o save mudar;
-//!  • ponte HTTP local para o FM Tactics Lab (127.0.0.1), que corre o motor original do FM27.
-//! Nada escreve no jogo nem no save, e nada lê a memória do FM.
+//!  • ponte TCP local (127.0.0.1) para o plugin opcional dentro do FM27, que aplica XI e bolas paradas no jogo.
+//! Fora dessa ponte opcional, nada escreve no jogo; nunca escreve no save nem lê a memória do FM.
 
 use serde::Serialize;
 use std::fs;
@@ -451,75 +451,6 @@ async fn export_save_db(path: String) -> Result<SaveDb, String> {
         .map_err(|e| e.to_string())?
 }
 
-// ---------------------------------------------------------------------------
-// Ponte para o FM Tactics Lab (servidor local, por defeito 127.0.0.1:8765).
-// O servidor recusa POSTs com um Origin diferente do seu, por isso os pedidos
-// saem daqui (sem Origin) e não do browser da janela. Só aceita caminhos /api/
-// e só fala com 127.0.0.1.
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize)]
-struct LabResponse {
-    status: u16,
-    body: String,
-}
-
-fn lab_http(port: u16, method: &str, path: &str, body: &str, timeout_ms: u64) -> Result<LabResponse, String> {
-    use std::io::{Read, Write};
-    use std::net::{SocketAddr, TcpStream};
-    use std::time::Duration;
-    if !path.starts_with("/api/") || path.contains("..") || path.contains(' ') {
-        return Err("Caminho inválido".into());
-    }
-    if method != "GET" && method != "POST" {
-        return Err("Método inválido".into());
-    }
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.max(150)))
-        .map_err(|e| format!("O Tactics Lab não responde na porta {}: {}", port, e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let head = format!(
-        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        method,
-        path,
-        port,
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-    stream.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
-    let mut buf: Vec<u8> = Vec::new();
-    stream.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    let split = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "Resposta inválida do Tactics Lab".to_string())?;
-    let head_text = String::from_utf8_lossy(&buf[..split]).into_owned();
-    let status: u16 = head_text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|x| x.parse().ok())
-        .unwrap_or(0);
-    Ok(LabResponse {
-        status,
-        body: String::from_utf8_lossy(&buf[split + 4..]).into_owned(),
-    })
-}
-
-#[tauri::command]
-async fn lab_request(
-    port: u16,
-    method: String,
-    path: String,
-    body: Option<String>,
-    timeout_ms: Option<u64>,
-) -> Result<LabResponse, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        lab_http(port, &method, &path, body.as_deref().unwrap_or(""), timeout_ms.unwrap_or(3000))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
 
 
 // ---------------------------------------------------------------- bridge dentro do FM27 (plugin BepInEx)
@@ -601,7 +532,107 @@ async fn bridge_call(cmd: String, timeout_ms: Option<u64>) -> Result<BridgeReply
         .map_err(|e| e.to_string())?
 }
 
-/// Abre um link https no browser do sistema (os links da app: plugin, fmsave, uv, Tactics Lab).
+// ---------------------------------------------------------------- plugin do bridge, instalado a partir da app
+// O DLL vai dentro do executável (serve o instalador e o .exe portátil). O CI não o consegue compilar (precisa dos
+// DLLs do jogo), por isso vem já compilado em bridge/dist (ver bridge/README.md). Requer o BepInEx 6 no FM27.
+const PLUGIN_DLL: &[u8] = include_bytes!("../../bridge/dist/TacticalBibleBridge.dll");
+const PLUGIN_VERSION: &str = "0.4.1";
+
+#[derive(Serialize)]
+struct PluginStatus {
+    fm_dir: Option<String>,
+    bepinex: bool,
+    installed: bool,
+    up_to_date: bool,
+    version: String,
+}
+
+/// Bibliotecas do Steam: a pasta do Steam e as que estão em steamapps/libraryfolders.vdf.
+fn steam_libraries() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for v in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(p) = std::env::var(v) {
+            roots.push(PathBuf::from(p).join("Steam"));
+        }
+    }
+    roots.push(PathBuf::from("C:\\Steam"));
+    let mut libs: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        if let Ok(t) = fs::read_to_string(r.join("steamapps").join("libraryfolders.vdf")) {
+            for line in t.lines() {
+                let l = line.trim();
+                if let Some(rest) = l.strip_prefix("\"path\"") {
+                    let p = rest.trim().trim_matches('"').replace("\\\\", "\\");
+                    if !p.is_empty() {
+                        libs.push(PathBuf::from(p));
+                    }
+                }
+            }
+        }
+        if r.is_dir() {
+            libs.push(r);
+        }
+    }
+    libs
+}
+
+/// Pasta do FM27 (a indicada pelo utilizador ou a do Steam).
+fn fm_dir(custom: Option<String>) -> Option<PathBuf> {
+    if let Some(c) = custom.filter(|c| !c.trim().is_empty()) {
+        let p = PathBuf::from(c.trim());
+        if p.join("fm.exe").is_file() || p.join("BepInEx").is_dir() {
+            return Some(p);
+        }
+    }
+    steam_libraries()
+        .into_iter()
+        .map(|lib| lib.join("steamapps").join("common").join("Football Manager 27"))
+        .find(|p| p.is_dir())
+}
+
+fn plugin_path(fm: &Path) -> PathBuf {
+    fm.join("BepInEx").join("plugins").join("TacticalBibleBridge").join("TacticalBibleBridge.dll")
+}
+
+fn plugin_status_of(fm: Option<PathBuf>) -> PluginStatus {
+    let bepinex = fm.as_ref().map(|d| d.join("BepInEx").join("core").is_dir()).unwrap_or(false);
+    let current = fm.as_ref().and_then(|d| fs::read(plugin_path(d)).ok());
+    PluginStatus {
+        fm_dir: fm.as_ref().map(|d| d.to_string_lossy().into_owned()),
+        bepinex,
+        installed: current.is_some(),
+        up_to_date: current.as_deref() == Some(PLUGIN_DLL),
+        version: PLUGIN_VERSION.to_string(),
+    }
+}
+
+#[tauri::command]
+fn plugin_status(custom_dir: Option<String>) -> PluginStatus {
+    plugin_status_of(fm_dir(custom_dir))
+}
+
+/// Copia o plugin para BepInEx\plugins\TacticalBibleBridge. O FM tem de estar fechado (o jogo bloqueia o DLL).
+#[tauri::command]
+fn plugin_install(custom_dir: Option<String>) -> Result<PluginStatus, String> {
+    let fm = fm_dir(custom_dir).ok_or_else(|| "Não encontrei a pasta do FM27".to_string())?;
+    if !fm.join("BepInEx").join("core").is_dir() {
+        return Err("O BepInEx não está instalado no FM27".into());
+    }
+    let dest = plugin_path(&fm);
+    if let Some(dir) = dest.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    fs::write(&dest, PLUGIN_DLL).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) {
+            "Feche o FM27 e tente outra vez (o plugin está em uso)".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(plugin_status_of(Some(fm)))
+}
+
+/// Abre um link https no browser do sistema (os links da app: plugin, fmsave, uv, bridge).
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") || url.contains('"') || url.contains(' ') {
@@ -618,7 +649,7 @@ fn open_url(url: String) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![latest_export, export_dirs, latest_save, export_save, export_save_db, lab_request, bridge_call, open_url])
+        .invoke_handler(tauri::generate_handler![latest_export, export_dirs, latest_save, export_save, export_save_db, bridge_call, plugin_status, plugin_install, open_url])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o FM27 Tactical Bible");
 }

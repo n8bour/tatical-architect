@@ -20,7 +20,7 @@ MODES = ['normal', 'menu recolhido', 'painéis fechados']
 if os.environ.get('LAYOUT_QUICK'): WIDTHS, MODES = [1024, 1366, 1920], ['normal']   # passagem rápida (ex.: segunda língua no CI)
 VIEWS = [('home', None), ('team', 'squad'), ('team', 'gen'), ('team', 'xi'), ('team', 'opp'),
          ('scout', None), ('tactic', 'analyze'), ('tactic', 'sim'), ('tactic', 'plans'), ('tactic', 'setpieces'), ('tactic', 'sheet'), ('tactic', 'import'),
-         ('lab', None), ('training', None), ('bible', 'roles'), ('bible', 'ti'), ('bible', 'concepts'), ('bible', 'btraining'), ('settings', None)]
+         ('training', None), ('bible', 'roles'), ('bible', 'ti'), ('bible', 'concepts'), ('bible', 'btraining'), ('settings', None)]
 
 CHECK = r"""() => {
   const out = [], R = e => e.getBoundingClientRect(), main = document.querySelector('main');
@@ -92,9 +92,13 @@ def main():
                         r = pg.evaluate(CHECK.replace("main = document.querySelector('main')", "main = document.querySelector('.modal')"))
                         if r: problems[(w, mode, 'scout-card', None)] = r
                         pg.evaluate("A.scoutClose()")
-                # barra lateral (painel de dados do jogo incluído), nesta largura e neste modo
-                r = pg.evaluate(CHECK.replace("main = document.querySelector('main')", "main = document.querySelector('aside')"))
-                if r: problems[(w, mode, 'aside', None)] = r
+                        pg.evaluate("A.focusOpen()"); pg.wait_for_timeout(80)          # janela 'Observação no FM'
+                        r = pg.evaluate(CHECK.replace("main = document.querySelector('main')", "main = document.querySelector('.modal')"))
+                        if r: problems[(w, mode, 'focus-dialog', None)] = r
+                        pg.evaluate("A.focusClose()")
+                # barra de topo (menu, estado e dados do jogo), nesta largura e neste modo
+                r = pg.evaluate(CHECK.replace("main = document.querySelector('main')", "main = document.querySelector('#nav')"))
+                if r: problems[(w, mode, 'topbar', None)] = r
                 if mode == 'painéis fechados': pg.evaluate("() => { ST.ui.collapsed = {}; save(); }")
                 pg.close()
         b.close()

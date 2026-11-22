@@ -1,7 +1,7 @@
 // ============================================================
 // Estado, persistência e utilitários
 // ============================================================
-const VERSION = '4.13.4';
+const VERSION = '5.0.0';
 
 const STORE_KEY = 'fm27tb.v1';
 
@@ -14,14 +14,14 @@ const EMPTY_SQUAD = () => ({ players: [], source: '', warnings: [], mapped: [], 
 const ST = {
   view: 'home', tabs: { team: 'squad', tactic: 'analyze', bible: 'roles' },
   tactic: newTactic(), squad: EMPTY_SQUAD(), opp: EMPTY_SQUAD(), myClub: null,
-  saved: [], sel: null, pitchMode: 'IP', rq: '', rg: '', rp: '', fmf: null, sugg: null, theme: 'auto',
+  saved: [], sel: null, pitchMode: 'IP', rq: '', rg: '', rp: '', fmf: null, sugg: null, theme: 'dark',
   auto: { on: false, dir: '', mtime: 0, last: '', save: false, saveDir: '', saveMtime: 0, saveErr: '', saveLast: '', v: 45 },   // carregamento automático (app instalada)
-  lastSave: null, gen: null, lab: null, ui: { collapsed: {}, navMini: false }, lang: 'en',
+  lastSave: null, gen: null, ui: { collapsed: {}, navMini: false }, lang: 'en',
 };
 const DESKTOP = typeof window !== 'undefined' && !!(window.__TAURI__ && window.__TAURI__.core);
 
 function save() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({ tactic: ST.tactic, squad: ST.squad, opp: ST.opp, myClub: ST.myClub, saved: ST.saved, theme: ST.theme, auto: ST.auto, tabs: ST.tabs, gen: ST.gen, lab: ST.lab ? { port: ST.lab.port, more: ST.lab.more } : null, ui: ST.ui, lang: ST.lang, sheetNames: ST.sheetNames, planK: ST.planK, scout: ST.scout ? { F: ST.scout.F, preset: ST.scout.preset, tab: ST.scout.tab, weak: ST.scout.weak } : null, shortlist: ST.shortlist || [], sqMode: ST.sqMode, sqSort: ST.sqSort, bridge: ST.bridge || null })); } catch (e) {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ tactic: ST.tactic, squad: ST.squad, opp: ST.opp, myClub: ST.myClub, saved: ST.saved, theme: ST.theme, auto: ST.auto, tabs: ST.tabs, gen: ST.gen, ui: ST.ui, lang: ST.lang, sheetNames: ST.sheetNames, fmDir: ST.fmDir, planK: ST.planK, scout: ST.scout ? { F: ST.scout.F, preset: ST.scout.preset, tab: ST.scout.tab, weak: ST.scout.weak } : null, shortlist: ST.shortlist || [], sqMode: ST.sqMode, sqSort: ST.sqSort, bridge: ST.bridge || null })); } catch (e) {}
 }
 
 function load() {
@@ -45,6 +45,7 @@ function load() {
     if (d.bridge) ST.bridge = d.bridge;
     if (d.lang === 'pt' || d.lang === 'en') ST.lang = d.lang;
     if (d.sheetNames) ST.sheetNames = d.sheetNames;
+    if (d.fmDir) ST.fmDir = d.fmDir;
     if (d.planK) ST.planK = d.planK;
     if (d.scout) ST.scout = { F: Object.assign(SCOUT_DEFAULT(), d.scout.F || {}), preset: d.scout.preset || '', page: 0, tab: d.scout.tab || 'results', open: null, weak: d.scout.weak || '' };
     if (Array.isArray(d.shortlist)) ST.shortlist = d.shortlist;
@@ -54,14 +55,14 @@ function load() {
     ST.saved = ST.saved.filter(t => !isCenas(t));
     if (isCenas(ST.tactic)) { ST.tactic = newTactic(); }
     if (d.ui) ST.ui = { collapsed: d.ui.collapsed || {}, navMini: !!d.ui.navMini };
-    if (d.lab) ST.lab = { port: d.lab.port || 8765, more: d.lab.more || 100, status: null, jobs: [], job: null, err: '', busy: false };
     [ST.tactic, ...ST.saved].forEach(t => { if (t && t.ti && t.ti.loe > 2) t.ti.loe = 2; if (t && t.ti && t.ti.short_gk > 1) t.ti.short_gk = 1; });
   } catch (e) {}
 }
 
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = T(msg); t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2200); }
 
-function applyTheme() { if (ST.theme === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', ST.theme); }
+// 'dark' = Dark Paper (por defeito), 'light' = Paper; 'auto' segue o sistema
+function applyTheme() { const t = ST.theme === 'auto' ? (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : ST.theme; document.documentElement.setAttribute('data-theme', t); }
 
 function players() { return ST.squad.players || []; }
 function oppPlayers() { return ST.opp.players || []; }

@@ -6,7 +6,21 @@ const A = {
   tab(v, tab) { ST.view = v; ST.tabs[v] = tab; save(); render(true); },
   theme(v) { ST.theme = v; applyTheme(); save(); render(); },
   // tática
-  async bridgeCheck() { await FMB.status(true); render(); },
+  async bridgeCheck() { await FMB.status(true); FMB.pluginChecked = false; render(); },
+  // the bridge plugin inside FM: status and install/update (the app carries the DLL)
+  async pluginCheck() {
+    if (!DESKTOP) return;
+    try { FMB.plugin = await window.__TAURI__.core.invoke('plugin_status', { customDir: ST.fmDir || null }); } catch (e) { FMB.plugin = null; }
+    if (ST.view === 'settings') render();
+  },
+  async pluginInstall() {
+    try {
+      FMB.plugin = await withBusy('plugin', L('A instalar o plugin no FM27', 'Installing the plugin in FM27'), () => window.__TAURI__.core.invoke('plugin_install', { customDir: ST.fmDir || null }));
+      toast(L('Plugin instalado. Abra o FM27 (ou reinicie-o) para o carregar.', 'Plugin installed. Start (or restart) FM27 to load it.'));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
+  pluginDir(v) { ST.fmDir = String(v || '').trim(); save(); A.pluginCheck(); },
   async bridgeXI() {
     if (players().length < 11) return toast(L('Precisa de pelo menos 11 jogadores no plantel', 'You need at least 11 players in the squad'));
     if (ST.tactic.slots.every(s => !s.pid)) return toast(L('Escolha o XI primeiro (Tática › Analisar).', 'Pick the XI first (Tactic › Analyse).'));
@@ -23,25 +37,12 @@ const A = {
     } catch (e) { toast(String(e.message || e)); }
     render();
   },
-  async bridgeSample() {
-    try { await FMB.sample(!FMB.sampling); toast(FMB.sampling ? L('A recolher: abra os ecrãs de bolas paradas no FM (todas as abas) e depois carregue em Parar.', 'Sampling: open the set-piece screens in FM (every tab), then press Stop.') : L('Feito: envie o ficheiro %APPDATA%\\FM27Scout\\bridge_data.txt', 'Done: send the file %APPDATA%\\FM27Scout\\bridge_data.txt')); }
-    catch (e) { toast(String(e.message || e)); }
-    render();
-  },
-  async bridgeDumpSP() {
-    try {
-      const out = await withBusy('bridge-dump', L('A ler o ecrã de bolas paradas', 'Reading the set-piece screen'), () => FMB.dumpSetPieces());
-      FMB.rec = { on: false, out }; await navigator.clipboard.writeText(out).catch(() => {});
-      toast(L('Copiado: estado do separador aberto no FM', 'Copied: state of the tab open in FM'));
-    } catch (e) { toast(String(e.message || e)); }
-    render();
-  },
   bridgeRecCopy() { navigator.clipboard.writeText((FMB.rec && FMB.rec.out) || '').then(() => toast(L('Copiado', 'Copied'))); },
   async bridgeSetPieces() {
     const plan = setPiecePlan(ST.tactic, players(), oppPlayers());
     if (!plan) return toast(L('Escolha o XI primeiro (Tática › Analisar).', 'Pick the XI first (Tactic › Analyse).'));
     try {
-      const done = await withBusy('bridge-sp', L('A aplicar as bolas paradas no FM', 'Applying set pieces in FM'), () => FMB.applySetPieces(plan));
+      const done = await withBusy('bridge-sp', L('A aplicar as bolas paradas no FM', 'Applying set pieces in FM'), () => FMB.applySetPieces(plan, (t) => busyUpdate('bridge-sp', { detail: t })), { detail: L('No FM, abra Táticas › Bolas paradas', 'In FM, open Tactics › Set Pieces') });
       ST.spDone = done; toast(L('Bolas paradas aplicadas no FM', 'Set pieces applied in FM'));
     } catch (e) { toast(String(e.message || e)); }
     render();
@@ -106,54 +107,6 @@ const A = {
   genUse(sim, tab) { const t = A.genTactic(); ST.tactic = t; ST.saved = ST.saved.filter(x => x.name !== t.name); ST.saved.unshift(JSON.parse(JSON.stringify(t))); ST.sugg = null; save();
     if (sim) return A.simOpen(); if (tab === 'training') return A.go('training'); A.tab('tactic', tab || 'analyze'); toast('Tática gerada carregada e guardada'); },
   genCopy() { const txt = sheetText(A.genTactic()); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Tática copiada — pronta para colar no fórum/Discord'), () => download('tatica-gerada.txt', txt, 'text/plain')); },
-  labSet(k, v) { labState()[k] = v; save(); },
-  async labConnect() {
-    const LS = labState(); if (BUSY['lab-connect']) return; LS.busy = true; LS.err = ''; render();
-    const ports = [LS.port, ...Array.from({ length: 16 }, (_, i) => 8765 + i)].filter((p, i, a) => a.indexOf(p) === i);
-    busyStart('lab-connect', 'A procurar o Tactics Lab', { p: 0 });
-    for (const [i, p] of ports.entries()) {
-      LS.port = p; busyUpdate('lab-connect', { p: i / ports.length, detail: 'porta ' + p });
-      try { const s = await labCall('GET', '/api/status', null, 400); if (s && s.engine) { LS.status = s; break; } } catch (e) { /* tenta a seguinte */ }
-    }
-    LS.busy = false; busyEnd('lab-connect');
-    if (!LS.status) { LS.err = 'Não encontrei o Tactics Lab. Abra-o primeiro (com o Steam aberto) e confirme a porta no endereço que ele mostra.'; LS.port = ports[0]; render(); return; }
-    save(); await A.labJobs();
-  },
-  async labJobs() { const LS = labState(); busyStart('lab-jobs', 'A ler as experiências do Tactics Lab'); try { const j = await labCall('GET', '/api/jobs?brief=1'); LS.jobs = (Array.isArray(j) ? j : []).sort((a, b) => (b.created || 0) - (a.created || 0)); LS.err = ''; } catch (e) { LS.err = e.message; LS.status = null; } busyEnd('lab-jobs'); render(); },
-  async labOpen(id) { const LS = labState(); try { LS.job = await withBusy('lab-open', 'A abrir a experiência', () => labCall('GET', '/api/jobs/' + id, null, 15000)); LS.err = ''; } catch (e) { LS.err = e.message; } render(); },
-  async labCancel(id) { try { await labCall('POST', '/api/cancel', { id }); toast('Cancelamento pedido'); setTimeout(() => A.labOpen(id), 800); } catch (e) { toast(e.message); } },
-  async labMore(id) {
-    const LS = labState(), n = LS.more || 100; if (BUSY['lab-more']) return;
-    busyStart('lab-more', L(`A pedir mais ${n} jogos ao motor do FM27`, `Asking the FM27 engine for ${n} more matches`), { detail: L('a preparar as táticas A e B', 'preparing tactics A and B') });
-    try {
-      const pkg = await labCall('GET', '/api/jobs/' + id + '/export', null, 8000);
-      const sc = pkg.scenarios || {}; if (!sc.B) throw new Error('Esta experiência não tem a tática B exportável.');
-      const used = ((pkg.provenance && pkg.provenance.seeds) || []); const start = used.length ? Math.max(...used) + 1 : 1;
-      const seeds = Array.from({ length: n }, (_, i) => start + i);
-      const body = { scenario: sc.B, seeds, event_details: false, name: `${(pkg.summary && pkg.summary.name) || 'Experiência'} · +${n}` };
-      if (sc.A) body.reference = sc.A;
-      const r = await labCall('POST', '/api/run', body, 15000);
-      busyEnd('lab-more'); toast(`${n} jogos em fila no motor do FM27`); await A.labJobs(); await A.labOpen(r.id);
-    } catch (e) { busyEnd('lab-more'); toast(e.message); LS.err = e.message; render(); }
-  },
-  async labFmf(id, g) {
-    if (BUSY['lab-fmf']) return;
-    busyStart('lab-fmf', L(`A exportar o .fmf da tática ${g}`, `Exporting tactic ${g}’s .fmf`), { detail: L('o próprio jogo gera e verifica o ficheiro', 'the game itself writes and verifies the file'), slow: L('o motor do FM27 está a serializar e a reler a tática — até 45 s', 'the FM27 engine is serialising and re-reading the tactic — up to 45 s'), slowAfter: 8 });
-    try {
-      const pkg = await labCall('GET', '/api/jobs/' + id + '/export', null, 8000);
-      const sc = pkg.scenarios && pkg.scenarios[g]; if (!sc) throw new Error(L('Tática ' + g + ' indisponível', 'Tactic ' + g + ' unavailable'));
-      const r = await labCall('POST', '/api/export-fmf', { side: 0, scenario: sc, name: `${(pkg.summary && pkg.summary.name) || 'Tatica'} ${g}`.slice(0, 90) }, 60000);
-      const bin = Uint8Array.from(atob(r.file_base64), c => c.charCodeAt(0));
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bin], { type: 'application/octet-stream' })); a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
-      toast('.fmf exportado e verificado pelo jogo — importe-o no FM27');
-    } catch (e) { toast(e.message); } finally { busyEnd('lab-fmf'); }
-  },
-  async labCatalog() {
-    busyStart('lab-cat', 'A exportar o catálogo do motor');
-    try { const cat = await labCall('GET', '/api/catalog', null, 8000), def = await labCall('GET', '/api/defaults', null, 8000);
-      download('tactics-lab-catalogo.json', JSON.stringify({ catalog: cat, defaults: def }, null, 1)); toast('Catálogo exportado'); } catch (e) { toast(e.message); } finally { busyEnd('lab-cat'); }
-  },
-  labImport(input) { const f = input.files[0]; if (!f) return; f.text().then(t => { try { ingestJSON(JSON.parse(t), f.name); } catch (e) { toast('JSON inválido'); } }); },
   lang(l) {
     ST.lang = LANG = l;
     // o relatório do gerador guarda as razões no idioma em que foi feito: recalcula-as no novo idioma
@@ -206,10 +159,32 @@ const A = {
   scoutTab(t) { scoutState().tab = t; save(); render(); },
   scoutOpen(id) { scoutState().open = id; render(); },
   scoutClose() { scoutState().open = null; render(); },
+  // ---- shortlist and scouting in FM (Tactical Bible Bridge)
+  async fmShortlist() {
+    const list = ST.shortlist || []; if (!list.length) return toast(L('A lista está vazia: use ☆ nos resultados.', 'The list is empty: use ☆ in the results.'));
+    try {
+      const r = await withBusy('bridge-sl', L('A juntar a lista à shortlist do FM', 'Adding the list to FM’s shortlist'), (prog) => FMB.pushShortlist(list, (t, p) => prog(p, t)));
+      toast(L(`${r.added.length} na shortlist do FM`, `${r.added.length} added to FM’s shortlist`) + (r.missing.length ? L(` · não encontrados: ${r.missing.join(', ')}`, ` · not found: ${r.missing.join(', ')}`) : ''));
+    } catch (e) { toast(String(e.message || e)); }
+  },
+  focusOpen() { if (!SCOUT.db) return; scoutState().focus = focusDefaults(scoutResults()); render(); },
+  focusClose() { scoutState().focus = null; render(); },
+  focusSet(k, v) { const d = scoutState().focus; if (!d) return; d[k] = v; if (k === 'ageMin' && d.ageMax < v) d.ageMax = v; if (k === 'ageMax' && d.ageMin > v) d.ageMin = v; if (k !== 'name') render(); },
+  focusArea(nat) { const d = scoutState().focus; if (!d) return; d.areas = d.areas.includes(nat) ? d.areas.filter(x => x !== nat) : [...d.areas, nat]; render(); },
+  async focusCreate() {
+    const d = scoutState().focus; if (!d || !d.areas.length) return;
+    const o = { name: d.name || 'Tactical Bible', ageMin: d.ageMin, ageMax: d.ageMax, caStars: d.caStars, paStars: d.paStars,
+      areas: d.areas.map(n => ({ id: FMB_IDS.focus.nation(n), label: SCOUT.nations[n] || '' })) };
+    try {
+      const made = await withBusy('bridge-focus', L('A criar a observação no FM', 'Creating the scouting assignment in FM'), (prog) => FMB.createFocus(o, (t) => prog(null, t)));
+      scoutState().focus = null; toast(L(`Recruitment Focus “${made.name}” criado no FM`, `Recruitment Focus “${made.name}” created in FM`));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
   scoutStar(id) {
     ST.shortlist = ST.shortlist || []; const i = ST.shortlist.findIndex(x => x.id === id);
     if (i >= 0) ST.shortlist.splice(i, 1);
-    else { const p = SCOUT.db && SCOUT.db.players.find(x => x.id === id); if (p) ST.shortlist.push({ id: p.id, name: p.name, age: p.age, club: p.club, posRaw: p.posRaw, ca: p.ca, pa: p.pa, value: p.value, wage: p.wage, end: p.end, pos: p.pos, natPos: p.natPos, a: {}, pers: {}, hid: {} }); }
+    else { const p = SCOUT.db && SCOUT.db.players.find(x => x.id === id); if (p) ST.shortlist.push({ id: p.id, uniq: p.uniq, nat: p.nat, name: p.name, age: p.age, club: p.club, posRaw: p.posRaw, ca: p.ca, pa: p.pa, value: p.value, wage: p.wage, end: p.end, pos: p.pos, natPos: p.natPos, a: {}, pers: {}, hid: {} }); }
     save(); render();
   },
   scoutExport() {

@@ -12,7 +12,6 @@ const LINKS = {
   fmsave: 'https://github.com/rhiever/fmsave',
   fmsaveWeb: 'https://rhiever.github.io/fmsave/app/',
   uv: 'https://docs.astral.sh/uv/getting-started/installation/',
-  lab: 'https://github.com/lqf0624/fm-tactics-lab/releases',
   bridge: 'https://github.com/n8bour/tatical-architect/releases',
 };
 // compact: versão curta (Plantel); completa nas Definições
@@ -35,23 +34,21 @@ function integrationsHTML(compact) {
      ${DESKTOP && !f9 ? '<div class="notice small">Ainda não encontrei a pasta do plugin (Documentos › Sports Interactive › FM View Exporter). Instale-o e carregue F9 uma vez no FM.</div>' : ''}
      ${DESKTOP && !compact ? `<label class="f">Pasta personalizada (opcional)<input type="text" value="${esc(ST.auto.dir)}" placeholder="ex.: D:\\Documentos\\Sports Interactive\\FM View Exporter" onchange="A.autoDir(this.value)"></label><div id="dirs" class="grid" style="gap:4px"></div>` : ''}`,
     `<a class="btn sm" href="${LINKS.fmve}" target="_blank" rel="noopener">Descarregar o plugin</a>${DESKTOP ? `<label class="row small"><input type="checkbox" ${ST.auto.on ? 'checked' : ''} onchange="A.autoToggle()"> Carregar cada F9 automaticamente</label><button class="btn sm" data-busy="f9" onclick="A.autoNow()">Carregar o último F9</button>` : ''}`);
-  const labCard = compact ? '' : card('Testar no motor do FM27 — FM Tactics Lab',
-    DESKTOP ? pill(!!(ST.lab && ST.lab.status), 'ligado', 'não ligado') : pill(false, '', 'só na app instalada'),
-    `<p class="small">${L(`<b>Requer</b> o <a href="${LINKS.lab}" target="_blank" rel="noopener">FM27 Tactics Lab</a> aberto, com o Steam aberto na conta que tem o FM27. Corre jogos com o motor original e exporta .fmf verificados pelo jogo.`, `<b>Requires</b> <a href="${LINKS.lab}" target="_blank" rel="noopener">FM27 Tactics Lab</a> open, with Steam open on the account that owns FM27. It runs matches on the original engine and exports .fmf files verified by the game.`)}</p>`,
-    `<a class="btn sm" href="${LINKS.lab}" target="_blank" rel="noopener">Descarregar o Tactics Lab</a><button class="btn sm" onclick="A.go('lab')">Abrir Laboratório</button>`);
   const fb = (typeof FMB !== 'undefined' && FMB.state) || {};
+  const plug = DESKTOP && !compact ? pluginHTML() : '';
   const bridgeCard = compact ? '' : card('Aplicar no FM — Tactical Bible Bridge',
     DESKTOP ? pill(fb.ok, fb.ok ? (fb.ready ? 'ligado' : 'a aguardar o jogo') : '', 'não encontrado') : pill(false, '', 'só na app instalada'),
-    `<p class="small">${L(`<b>Requer</b> o plugin <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> (BepInEx 6) dentro do FM27, só Windows. Se já tem o <b>FM27 Assistant</b> instalado, o plugin dele (FM27Bridge) também serve. Opcional: sem ele a app funciona igual e a Ficha para o FM27 continua a ser o caminho. Com ele, <b>Colocar o meu XI no FM</b> põe os jogadores na tática activa do jogo.`, `<b>Requires</b> the <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> plugin (BepInEx 6) inside FM27, Windows only. If you already have <b>FM27 Assistant</b> installed, its plugin (FM27Bridge) works too. Optional: without it the app works the same and the FM27 sheet stays the way in. With it, <b>Place my XI in FM</b> puts the players into the game's active tactic.`)}</p>
-     ${fb.ok ? `<div class="row"><button class="btn sm" onclick="A.bridgeRec()">${FMB.rec && FMB.rec.on ? '⏹ ' + L('Parar gravação', 'Stop recording') : '⏺ ' + L('Gravar uma acção no FM', 'Record an action in FM')}</button>${FMB.rec && FMB.rec.out ? `<button class="btn sm" onclick="A.bridgeRecCopy()">${L('Copiar', 'Copy')}</button>` : ''}<button class="btn sm" data-busy="bridge-dump" onclick="A.bridgeDumpSP()">📋 ${L('Copiar estado das bolas paradas', 'Copy set-piece state')}</button>${fb.port === 27027 ? `<button class="btn sm" onclick="A.bridgeSample()">${FMB.sampling ? '⏹ ' + L('Parar recolha', 'Stop sampling') : '🔎 ' + L('Recolher dados do ecrã', 'Sample screen data')}</button>` : ''}</div>
+    `${plug}<p class="small">${L(`<b>Requer</b> o plugin <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> (BepInEx 6) dentro do FM27, só Windows. Opcional: sem ele a app funciona igual e a Ficha para o FM27 continua a ser o caminho. Com ele, os botões <b>Colocar XI no FM</b> (Tática › Analisar) e <b>Aplicar no FM</b> (Tática › Bolas paradas) mudam o jogo directamente. O plugin FM27Bridge do FM27 Assistant só serve para o XI e os marcadores.`, `<b>Requires</b> the <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> plugin (BepInEx 6) inside FM27, Windows only. Optional: without it the app works the same and the FM27 sheet stays the way in. With it, the <b>Place XI in FM</b> (Tactic › Analyse) and <b>Apply in FM</b> (Tactic › Set pieces) buttons change the game directly. FM27 Assistant's FM27Bridge plugin only covers the XI and the takers.`)}</p>
+     ${fb.ok ? `<div class="row"><button class="btn sm" onclick="A.bridgeRec()">${FMB.rec && FMB.rec.on ? '⏹ ' + L('Parar gravação', 'Stop recording') : '⏺ ' + L('Gravar uma acção no FM', 'Record an action in FM')}</button>${FMB.rec && FMB.rec.out ? `<button class="btn sm" onclick="A.bridgeRecCopy()">${L('Copiar', 'Copy')}</button>` : ''}</div>
        <p class="small muted">${L('Para acrescentar acções ou rever depois de um patch: carregue em Gravar, mude essa opção à mão no FM, e carregue em Parar.', 'To add actions or re-check after a patch: press Record, change that option by hand in FM, then press Stop.')}</p>
        ${FMB.rec && FMB.rec.out ? `<textarea readonly rows="6" style="width:100%;font-family:monospace;font-size:11px">${esc(FMB.rec.out)}</textarea>` : ''}` : ''}
      ${fb.ok ? `<p class="small muted">${esc((fb.plugin || '') + ' · ' + L('porta', 'port') + ' ' + (fb.port || '') + (fb.version ? ' · v' + fb.version + ' · FM ' + (fb.fm || '?') : ''))} · ${esc(FMB_IDS.builtFor)}</p>` : (DESKTOP && fb.err ? `<p class="small muted">${esc(fb.err)}</p>` : '')}`,
-    DESKTOP ? `<button class="btn sm" onclick="A.bridgeCheck()">${L('Verificar ligação', 'Check connection')}</button>${fb.ok && fb.ready ? `<button class="btn primary sm" data-busy="bridge" onclick="A.bridgeXI()">${L('Colocar o meu XI no FM', 'Place my XI in FM')}</button>` : ''}` : '');
-  return fmsaveCard + f9Card + labCard + bridgeCard;
+    DESKTOP ? `<button class="btn sm" onclick="A.bridgeCheck()">${L('Verificar ligação', 'Check connection')}</button>` : '');
+  return fmsaveCard + f9Card + bridgeCard;
 }
 function vSettings() {
   if (DESKTOP) fmbRefresh('settings');
+  if (DESKTOP && !FMB.pluginChecked) { FMB.pluginChecked = true; A.pluginCheck(); }
   if (DESKTOP) setTimeout(async () => {
     const el = document.getElementById('dirs'); if (!el) return;
     const ds = await desktopDirs(); const uniq = []; ds.forEach(([p, ok]) => { if (!uniq.some(u => u[0] === p)) uniq.push([p, ok]); });
@@ -77,4 +74,19 @@ function vSettings() {
       <p class="small muted">v${VERSION} · não afiliado à Sports Interactive/SEGA.</p>
     </div>
   </div>`;
+}
+
+// Plugin inside FM: the app installs it (the DLL ships inside the app). FMB.plugin = result of the native plugin_status.
+function pluginHTML() {
+  const p = FMB.plugin;
+  if (!p) return '';
+  const msg = !p.fm_dir ? L('Não encontrei o FM27 nas pastas do Steam.', 'FM27 not found in the Steam folders.')
+    : !p.bepinex ? L('Falta o BepInEx 6 no FM27 (o instalador do FM27 Assistant instala-o).', 'BepInEx 6 is missing in FM27 (the FM27 Assistant installer sets it up).')
+    : p.up_to_date ? L(`Plugin v${p.version} instalado no FM27.`, `Plugin v${p.version} installed in FM27.`)
+    : p.installed ? L(`Há uma versão mais recente do plugin (v${p.version}).`, `A newer plugin is available (v${p.version}).`)
+    : L('O plugin ainda não está instalado no FM27.', 'The plugin is not installed in FM27 yet.');
+  const can = p.fm_dir && p.bepinex && !p.up_to_date;
+  return `<div class="notice small${p.up_to_date ? '' : ' warn'}"><b>${msg}</b>${p.fm_dir ? ` <span class="muted">${esc(p.fm_dir)}</span>` : ''}
+    ${can ? `<div class="row" style="margin-top:6px"><button class="btn primary sm" data-busy="plugin" onclick="A.pluginInstall()">${p.installed ? L('Actualizar o plugin', 'Update the plugin') : L('Instalar o plugin no FM27', 'Install the plugin in FM27')}</button><span class="muted">${L('Com o FM fechado; depois abra o FM.', 'With FM closed; then start FM.')}</span></div>` : ''}
+    ${!p.fm_dir ? `<label class="f" style="margin-top:6px">${L('Pasta do FM27', 'FM27 folder')}<input type="text" value="${esc(ST.fmDir || '')}" placeholder="D:\\SteamLibrary\\steamapps\\common\\Football Manager 27" onchange="A.pluginDir(this.value)"></label>` : ''}</div>`;
 }

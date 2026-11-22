@@ -4,7 +4,7 @@
 // Capture new ids with the plugin's EVENTS command (do the action by hand in FM, then read what FM sent).
 // ============================================================
 const FMB_IDS = {
-  builtFor: 'FM27 (ids captured with fm27-assistant 3.1.x)',
+  builtFor: 'FM27 27.1 (verified with Tactical Bible Bridge 0.4)',
   prop: { name: 1851878757, slots: 1919628150, selection: 1098208873 },
   ev: { place: 826434931 },
   key: { slot: 1414752632, pos: 1835167823, person: 1886157170, sel: 1883858041, personId: 1685218662, number: 1886680684, payload: 1903577654, selIdx: 1635149634 },
@@ -25,18 +25,37 @@ const FMB_IDS = {
     ev2: { target: 1249537108 },
     target: { mixed: 0, short: 1, nearPost: 2, farPost: 3, edge: 4, centre: 5 },
     targetLabel: { 0: 'Mixed', 1: 'Short', 2: 'Near Post', 3: 'Far Post', 4: 'Edge of Area', 5: 'Centre' },   // FM English
-    // decoded, not wired yet (need the current state: see bridge/README.md)
+    // ---- routines (corner instructions per slot). Read with READAT auto (plugin ≥ 0.3, Set Pieces screen open in FM).
+    routine: {
+      prop: 1867869768,                       // the routine shown on FM's Set Pieces screen (tab + attacking/defending)
+      kind: 1398883404, side: 1919054668,     // routine kind (5 att corners, 0 def corners, 6 att FK, 1 def FK, 9 throw-ins); side 1 att / 2 def
+      inBox: 1750096198, outBox: 945304884,   // lists of groups
+      group: 1114920816, slots: 1752528242,   // group id; its slots
+      slot: 1883858041, name: 1851878757, person: 1886157170, current: 1750627616, options: 1833723970, optItem: 1383036740, option: 1750627616,
+      ev: 1633039705,                         // set one slot's instruction: { label, { group, slot, option, kind, 1279880290: 0 } }
+      flag: 1279880290,
+    },
+    kinds: { attCorner: 5, defCorner: 0, attFK: 6, defFK: 1, throwIn: 9 },
+    // app plan role -> FM option ids, in order of preference (ids are language-independent; verified FM27 EN, see bridge/README.md)
+    attRole: { far: [6, 9, 4], near: [5, 8, 4], centre: [4], spot: [4, 11], edge: [7, 10], short: [12], back: [2, 3] },
+    defRole: { zn: [7, 3], zc: [9, 8, 10], zf: [11, 4], m: [6], de: [12], o0: [2, 13, 14], o1: [14, 13, 2] },
+    // decoded, not wired yet
     todo: {
       penaltyMove: 1649488964,   // { 1277188162: { sel: currentIndex, person }, 1782997593: newIndex }
       listMove: 1144009829,      // { 1277188162: { kind, list, sel: currentIndex, person }, 1782997593: newIndex } (kind 9 = long throws)
-      slotSwap: 1449477207,      // swaps two corner slots (full slot state): not replayed
-      slotInstruction: 1633039705, // { label, { 1114920816: group, 1883858041: slot, 1750627616: option, 1398883404: kind (5 att / 0 def corners), 1279880290: 0 } }
-      kinds: { corner: 5, freeKick: 6, longThrow: 9, defCorner: 0 },
-      // state of the set-piece tab currently open in FM (found with SAMPLE)
-      read: { routine: 1867869768, takers: 1786266473, pool: 1852847988, type: 1668375608 },
-      attOptions: { goForward: 4, attackNearPost: 5, attackEdge: 7 },          // others in the list: Attack Far Post, Lurk Near/Far Post, Mark Keeper (ids unconfirmed)
-      defOptions: { goBack: 1, stayForwardCentre: 2, playerMark: 6, zonalFarPost6yd: 11, edgeOfArea: 12 },
+      slotMove: 1449477207,      // move an instruction to another group/position (see bridge/README.md)
     },
+  },
+  // ---- recruitment (decoded and verified from the bridge, see bridge/README.md)
+  search: { pairs: '825307168=98;1198877028=1;1719300978=1;1954115685=0', text: 1851878757, people: 1886547059, uniqueId: 1970170212 },
+  action: { ev: 44, pairs: (id) => `825307168=1;1198877028=1;1633904996=${id}`, shortlistAdd: 1097488485, shortlistRemove: 1500280650 },
+  focus: {
+    pairs: (c, id) => `825307168=85;1198877028=1;1348620377=${c.manager};1769566810=${c.team};1919314276=${id}`,
+    info: (c) => `825307168=97;1198877028=1;1348620377=${c.manager};1769566810=${c.team}`,
+    name: 1851878757, ageMin: 1394625906, ageMax: 929909872, ca: 1346584898, pa: 1347436866, level: 1298233430,
+    caStep: 1517250124, paStep: 1431517038, area: 1817143629, addArea: 0, areas: 1986161206, confirm: 55,
+    list: 1953983593, remove: 53, id: 1919314276,
+    nation: (natId) => 167772160 + natId,   // FM NationReference id = fmsave nation_id + 0x0A000000
   },
   // FM position bits (low 20 bits) -> app slot base
   posBits: [[1, 'GK'], [2, 'SW'], [4, 'DR'], [8, 'DL'], [16, 'DC'], [32, 'WBR'], [64, 'WBL'], [128, 'DM'], [256, 'MR'], [512, 'ML'], [1024, 'MC'], [2048, 'AMR'], [4096, 'AML'], [8192, 'AMC'], [16384, 'ST']],
@@ -73,11 +92,13 @@ const FMB = {
       return (FMB.state = { ok: true, ready: /ready|prêt/.test(p), version, fm, plugin: FMB.pluginName(), port: FMB.port });
     } catch (e) { return (FMB.state = { ok: false, err: String(e.message || e) }); }
   },
-  async read(reqs) {   // reqs: [[type, pairs, prop]] -> [json|null]
+  // reqs: [[type, pairs, prop]] -> [json|null]. at = 'auto': read under the node of FM's own open screen (plugin ≥ 0.3),
+  // needed for data that depends on the screen's view (e.g. the set-piece routine).
+  async read(reqs, at) {
     const out = [];
     for (let i = 0; i < reqs.length; i += 60) {
       const chunk = reqs.slice(i, i + 60);
-      const r = await FMB.ok('READ ' + chunk.map(q => `FM.UI.${q[0]}|${q[1]}|${q[2]}`).join(';;'), 20000);
+      const r = await FMB.ok((at ? `READAT ${at} ` : 'READ ') + chunk.map(q => `FM.UI.${q[0]}|${q[1]}|${q[2]}`).join(';;'), 20000);
       const parts = r.split('\u001e');
       chunk.forEach((_, j) => {
         let p = parts[j] || 'ERR';
@@ -88,34 +109,6 @@ const FMB = {
     return out;
   },
   send(ev, refType, pairs, rec) { return FMB.ok(`SENDJ ${ev} FM.UI.${refType} ${pairs} ${JSON.stringify(rec)}`); },
-  /** Full state of each set-piece tab (switches the tab itself, reads twice, restores the tab). For mapping. */
-  async dumpSetPieces() {
-    const c = await FMB.context(), S = FMB_IDS.sp, R = S.todo.read, pairs = S.pairs(c), sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    const NOISE = new Set([1110849335, 1648775545, 1932870466, 1227978093, 1748388691, 1498624628, 1850421847]);   // help texts + pitch layout
-    const strip = (v) => Array.isArray(v) ? v.map(strip) : (v && typeof v === 'object')
-      ? (v.entries ? { ...v, entries: v.entries.filter(e => !NOISE.has(e[0])).map(e => [e[0], e[1], strip(e[2])]) } : v) : v;
-    const flagProps = [1094150473, 1684567637, 846214501, 1128877878, 1633050961, 1664177205];
-    const tabs = [[0, 'Corners'], [1, 'Shooting Range'], [2, 'Attacking Third']];
-    const setType = (n, label) => FMB.ok(`WRITE FM.UI.SetPieceReference|${pairs}|${R.type} ${JSON.stringify({ type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.number, 'SI.Core.DynamicNumber', String(n)], [FMB_IDS.key.payload, 'System.String', label]] })}`);
-    const empty = (routine) => { const g = FMB.field(routine, 1750096198); return !FMB.items(g).some(x => FMB.items(FMB.field(x, 1752528242)).length) && !FMB.items(FMB.field(routine, 945304884)).some(x => FMB.items(FMB.field(x, 1752528242)).length); };
-    const read = () => FMB.read([['SetPieceReference', pairs, R.routine], ['SetPieceReference', pairs, R.takers], ['SetPieceReference', pairs, R.type], ...flagProps.map(f => ['SetPieceReference', pairs, f])]);
-    const before = (await FMB.read([['SetPieceReference', pairs, R.type]]))[0];
-    const out = { version: 2, tabs: {} };
-    try {
-      for (const [n, label] of tabs) {
-        await setType(n, label); await sleep(900);
-        await read(); await sleep(900);                 // first read may be FM's placeholder
-        const [routine, takers, type, ...flags] = await read();
-        out.tabs[label] = { emptyRoutine: empty(routine), flags: Object.fromEntries(flagProps.map((f, i) => [f, flags[i]])), type, takers: strip(takers), routine: strip(routine) };
-      }
-    } finally {
-      const n = before && FMB.num(FMB.field(before, FMB_IDS.key.number), 0), l = before && FMB.field(before, FMB_IDS.key.payload);
-      if (before) { try { await setType(n, l); } catch (e) {} }
-    }
-    return JSON.stringify(out);
-  },
-  // ---- screen sampling (FM27Bridge only: SAMPLE 1 logs every channel the FM UI shows to %APPDATA%\\FM27Scout\\bridge_data.txt)
-  async sample(on) { if (FMB.port !== 27027) throw new Error(L('Só com o FM27Bridge (FM27 Assistant).', 'Only with FM27Bridge (FM27 Assistant).')); await FMB.ok('SAMPLE ' + (on ? 1 : 0)); FMB.sampling = on; },
   // ---- recorder: capture what FM sends while you change a setting by hand (to add new actions / re-check after a patch)
   async recStart() { await FMB.ok('RECORD 1'); await FMB.ok('EVENTS'); FMB.rec = { on: true, since: Date.now(), out: '' }; },
   async recStop() {
@@ -185,9 +178,9 @@ const FMB = {
     if (right.length) await FMB.send(S.ev.addRight, 'SetPieceReference', pairs, asList(right));
   },
   /** Applies the set-piece plan: corner + direct free-kick takers per foot, corner technique. Returns lines describing what was done. */
-  async applySetPieces(plan) {
-    const c = await FMB.context(), S = FMB_IDS.sp;
-    const personOf = await FMB.personsOf(c);
+  /** Takers (corners + direct free kicks, per foot), corner technique and aim. Returns lines describing what was done. */
+  async applyTakers(c, plan, personOf) {
+    const S = FMB_IDS.sp;
     const field = plan.xi.filter(x => x.group !== 'GK' && x.p.meta && personOf[x.p.meta.uid]);
     if (!field.length) throw new Error(L('Nenhum jogador do XI encontrado no FM: o plantel tem de vir do save do clube que treina.', 'No XI player found in FM: the squad must come from the save of the club you manage.'));
     // best 2 per foot (players with "either" foot count for both); without foot data, the best overall go in both lists
@@ -213,6 +206,169 @@ const FMB = {
       [FMB_IDS.key.payload, 'System.String', S.targetLabel[tz]], [FMB_IDS.key.number, 'SI.Core.DynamicNumber', String(tz)]] });
     done.push(air ? L('Cantos: procurar o 2.º poste', 'Corners: aim for the far post') : L('Cantos: curtos', 'Corners: short'));
     return done;
+  },
+  /** Routines need our plugin (READAT, 0.3+); FM27Bridge (27027) or older plugins can only do the takers. */
+  canRoutines() {
+    const st = FMB.state || {}; if (FMB.port === 27027 || !st.version) return false;
+    const [a, b] = String(st.version).split('.').map(Number); return a > 0 || b >= 3;
+  },
+  /** The routine shown on FM's Set Pieces screen: { kind, side, slots: [{ group, slot, name, person, option, label, options: [{ id, label }] }] }
+   *  or null when the screen isn't open (FM answers with its empty default, kind -1). */
+  async readRoutine(c) {
+    const R = FMB_IDS.sp.routine;
+    const [r] = await FMB.read([['SetPieceReference', FMB_IDS.sp.pairs(c), R.prop]], 'auto');
+    const kind = FMB.num(FMB.field(r, R.kind), -1);
+    if (!r || kind < 0) return null;
+    const optOf = (rec) => { const inner = FMB.field(rec, FMB_IDS.key.number); return { id: FMB.num(FMB.field(inner, R.option), -1), label: FMB.field(rec, FMB_IDS.key.payload) || '' }; };
+    const slots = [];
+    [R.inBox, R.outBox].forEach(k => FMB.items(FMB.field(r, k)).forEach(g => {
+      const group = FMB.num(FMB.field(g, R.group), -1);
+      FMB.items(FMB.field(g, R.slots)).forEach(s => {
+        const cur = optOf(FMB.field(s, R.current));
+        slots.push({ group, slot: FMB.num(FMB.field(s, R.slot), -1), name: FMB.field(s, R.name) || '', person: FMB.pair(FMB.field(s, R.person), FMB_IDS.key.personId),
+          option: cur.id, label: cur.label, options: FMB.items(FMB.field(s, R.options)).map(o => optOf(FMB.field(o, R.optItem))).filter(o => o.id >= 0) });
+      });
+    }));
+    return { kind, side: FMB.num(FMB.field(r, R.side), 0), slots };
+  },
+  /** Sets one slot's instruction. kind = routine kind (5 att corners, 0 def corners): writes don't depend on the view FM shows. */
+  setInstruction(c, kind, s, opt) {
+    const R = FMB_IDS.sp.routine, N = (k, v) => [k, 'SI.Core.DynamicNumber', String(v)];
+    return FMB.send(R.ev, 'SetPieceReference', FMB_IDS.sp.pairs(c), { type: 'SI.Bindable.DynamicReference', entries: [
+      [FMB_IDS.key.payload, 'System.String', opt.label],
+      [FMB_IDS.key.number, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [
+        N(R.group, s.group), N(R.slot, s.slot), N(R.option, opt.id), N(R.kind, kind), N(R.flag, 0)] }]] });
+  },
+  /** Applies the app's corner plan to the routine FM shows (attacking or defending corners), slot by slot:
+   *  FM fills each slot with a player from its own rankings, so each slot gets the instruction the app planned for that player. */
+  async applyRoutine(c, plan, routine, personOf) {
+    const S = FMB_IDS.sp, att = routine.kind === S.kinds.attCorner;
+    const rows = att ? plan.attack : plan.defend, prefs = att ? S.attRole : S.defRole;
+    const roleOf = {};     // FM person -> { prefs, row }
+    rows.forEach(r => {
+      if (r.k === 'taker' || !r.x || !r.x.p.meta) return;
+      const person = personOf[r.x.p.meta.uid]; if (!person) return;
+      const key = r.k.replace(/^back\d$/, 'back').replace(/^m\d$/, 'm');
+      if (prefs[key]) roleOf[person] = { ids: prefs[key], row: r };
+    });
+    const done = [], kept = [];
+    for (const s of routine.slots) {
+      const want = roleOf[s.person]; if (!want) continue;
+      delete roleOf[s.person];
+      const opt = want.ids.map(id => s.options.find(o => o.id === id)).find(Boolean);
+      const who = shortName(want.row.x.p);
+      if (!opt) { kept.push(`${who} (${want.row.n})`); continue; }
+      if (opt.id !== s.option) await FMB.setInstruction(c, routine.kind, s, opt);
+      done.push(`${who}: ${opt.label}`);
+    }
+    const title = att ? L('Canto ofensivo', 'Attacking corner') : L('Canto defensivo', 'Defending corner');
+    const out = [`${title}: ${done.join(' · ') || L('nada a mudar', 'nothing to change')}`];
+    if (kept.length) out.push(L(`${title}: sem instrução compatível na categoria do FM para `, `${title}: no matching instruction in FM's category for `) + kept.join(', '));
+    const missing = Object.values(roleOf).map(v => shortName(v.row.x.p));   // planned players FM didn't put in any slot
+    if (missing.length) out.push(L(`${title}: o FM não escalou `, `${title}: FM didn't put `) + missing.join(', ') + L(' nesta rotina (escolhe pelos seus rankings)', ' in this routine (it picks from its own rankings)'));
+    return out;
+  },
+  /** Set pieces in FM: takers, then the attacking and defending corner routines. The routines are read from FM's Set Pieces
+   *  screen, so the user opens it and switches Attacking/Defending when asked (say(text) shows the prompt). */
+  async applySetPieces(plan, say = () => {}) {
+    await FMB.status(true);
+    const c = await FMB.context(), S = FMB_IDS.sp, sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const personOf = await FMB.personsOf(c);
+    say(L('A aplicar os marcadores', 'Applying the takers'));
+    const done = await FMB.applyTakers(c, plan, personOf);
+    if (!FMB.canRoutines()) { done.push(L('Rotinas dos cantos: precisam do Tactical Bible Bridge 0.3 ou mais recente.', 'Corner routines: need Tactical Bible Bridge 0.3 or newer.')); return done; }
+    const need = new Set([S.kinds.attCorner, S.kinds.defCorner]);
+    const t0 = Date.now();
+    while (need.size && Date.now() - t0 < 120000) {
+      const r = await FMB.readRoutine(c);
+      if (r && need.has(r.kind)) { say(r.kind === S.kinds.attCorner ? L('A aplicar o canto ofensivo', 'Applying the attacking corner') : L('A aplicar o canto defensivo', 'Applying the defending corner'));
+        done.push(...await FMB.applyRoutine(c, plan, r, personOf)); need.delete(r.kind); continue; }
+      say(!r ? L('No FM, abra Táticas › Bolas paradas › Cantos', 'In FM, open Tactics › Set Pieces › Corners')
+        : need.has(S.kinds.defCorner) && r.kind === S.kinds.attCorner ? L('No FM, carregue em Defender (cantos)', 'In FM, click Defending (corners)')
+        : need.has(S.kinds.attCorner) && r.kind === S.kinds.defCorner ? L('No FM, carregue em Atacar (cantos)', 'In FM, click Attacking (corners)')
+        : L('No FM, abra o separador Cantos', 'In FM, open the Corners tab'));
+      await sleep(1200);
+    }
+    if (need.size) done.push(L('Rotinas: o tempo acabou antes de abrir ', 'Routines: timed out before opening ') + [...need].map(k => k === S.kinds.attCorner ? L('o canto ofensivo', 'the attacking corner') : L('o canto defensivo', 'the defending corner')).join(L(' e ', ' and ')) + L(' no FM.', ' in FM.'));
+    return done;
+  },
+  // ---- recruitment: FM search, shortlist, recruitment focus (scout assignment)
+  /** FM person id for a player of the save: FM's own search by name, confirmed by fmsave's unique_id. null if not found. */
+  async findPerson(name, uniq) {
+    const S = FMB_IDS.search, sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    await FMB.ok(`WRITE FM.UI.SearchReference|${S.pairs}|${S.text} ${JSON.stringify(['System.String', name])}`);
+    for (let i = 0; i < 10; i++) {
+      await sleep(350);
+      const [list] = await FMB.read([['SearchReference', S.pairs, S.people]]);
+      const ids = FMB.items(list).map(x => FMB.pair(x, FMB_IDS.key.personId)).filter(Boolean);
+      if (!ids.length) continue;
+      if (!uniq) return ids.length === 1 ? ids[0] : null;
+      const uq = await FMB.read(ids.map(id => ['PersonReference', `825307168=28;1198877028=1;${FMB_IDS.key.personId}=${id}`, S.uniqueId]));
+      const k = uq.findIndex(v => String(v) === String(uniq));
+      return k >= 0 ? ids[k] : null;
+    }
+    return null;
+  },
+  shortlistAdd(c, person) {
+    const A = FMB_IDS.action, P = (id) => ({ type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.personId, 'SI.Core.DynamicNumber', String(id)]] });
+    return FMB.send(A.ev, 'ActionReference', A.pairs(A.shortlistAdd), { type: 'SI.Bindable.DynamicReference', entries: [
+      [1853189474, 'SI.Core.DynamicNumber', '1'], [2004054900, 'System.Collections.Generic.List`1', [['System.String', '']]],
+      [1214805357, 'SI.Bindable.DynamicReference', P(c.manager)], [FMB_IDS.key.personId, 'SI.Bindable.DynamicReference', P(person)],
+      [1685218636, 'System.Collections.Generic.List`1', [['SI.Bindable.DynamicReference', P(person)]]],
+      [1936223853, 'System.String', ''], [1954115685, 'SI.Core.DynamicNumber', '0'], [1818719336, 'SI.Core.DynamicNumber', '0']] });
+  },
+  /** Adds the app's shortlist to FM's shortlist. say(text) shows progress. Returns { added: [names], missing: [names] }. */
+  async pushShortlist(list, say = () => {}) {
+    const c = await FMB.context(), out = { added: [], missing: [] };
+    for (const [i, p] of list.entries()) {
+      say(`${i + 1}/${list.length} · ${p.name}`, i / list.length);
+      const person = await FMB.findPerson(p.name, p.uniq);
+      if (!person) { out.missing.push(p.name); continue; }
+      await FMB.shortlistAdd(c, person); out.added.push(p.name);
+    }
+    return out;
+  },
+  /** FM's recruitment focuses: [{ id, name }]. */
+  async focusList(c) {
+    const F = FMB_IDS.focus;
+    const [list] = await FMB.read([['ScoutingInfoReference', F.info(c), F.list]]);
+    const ids = FMB.items(list).map(x => FMB.pair(x, F.id)).filter(x => x != null);
+    const names = ids.length ? await FMB.read(ids.map(id => ['RecruitmentFocusItemReference', F.pairs(c, id), F.name])) : [];
+    return ids.map((id, k) => ({ id, name: names[k] || '' }));
+  },
+  /** Creates a recruitment focus (scout assignment) in FM. o: { name, ageMin, ageMax, caStars, paStars, areas: [{ id, label }] }.
+   *  Fills FM's "new focus" form in the game (any position) and confirms it. Returns the new focus { id, name }. */
+  async createFocus(o, say = () => {}) {
+    const c = await FMB.context(), F = FMB_IDS.focus, P = F.pairs(c, -1), sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const W = (prop, v) => FMB.ok(`WRITE FM.UI.RecruitmentFocusItemReference|${P}|${prop} ${JSON.stringify(v)}`);
+    const E = (ev, v) => FMB.send(ev, 'RecruitmentFocusItemReference', P, v);
+    const num = (n) => ({ type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.number, 'SI.Core.DynamicNumber', String(n)], [FMB_IDS.key.payload, 'System.String', String(n)]] });
+    const [areas] = await FMB.read([['RecruitmentFocusItemReference', P, F.areas]]);
+    if (FMB.items(areas).length) throw new Error(L('Há um Recruitment Focus a meio no FM (com áreas escolhidas): termine-o ou cancele-o primeiro.', 'There is a Recruitment Focus half-created in FM (with areas chosen): finish or cancel it first.'));
+    const before = new Set((await FMB.focusList(c)).map(f => f.id));
+    say(L('Idade e capacidade', 'Age and ability'));
+    await W(F.ageMin, num(o.ageMin)); await W(F.ageMax, num(o.ageMax));
+    const stepTo = async (prop, ev, stars) => {      // half-star steps: value = 10 + 2 × stars
+      const target = Math.round(10 + 2 * stars);
+      for (let i = 0; i < 14; i++) {
+        const [r] = await FMB.read([['RecruitmentFocusItemReference', P, prop]]);
+        const v = FMB.num(FMB.field(r, F.level), target); if (v === target) return;
+        await E(ev, ['SI.Core.DynamicNumber', v < target ? '1' : '0']); await sleep(200);
+      }
+    };
+    await stepTo(F.ca, F.caStep, o.caStars); await stepTo(F.pa, F.paStep, o.paStars);
+    say(L('Áreas', 'Areas'));
+    for (const a of o.areas) {
+      await W(F.area, { type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.payload, 'System.String', a.label],
+        [FMB_IDS.key.number, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.personId, 'SI.Core.DynamicNumber', String(a.id)]] }]] });
+      await E(F.addArea, null); await sleep(250);
+    }
+    await W(F.name, ['System.String', String(o.name).slice(0, 25)]); await sleep(300);
+    say(L('A confirmar', 'Confirming'));
+    await E(F.confirm, null); await sleep(900);
+    const made = (await FMB.focusList(c)).find(f => !before.has(f.id));
+    if (!made) throw new Error(L('O FM não criou o Recruitment Focus.', 'FM did not create the Recruitment Focus.'));
+    return made;
   },
   /** Places the app's XI into FM's active tactic, matching by position. Returns { placed, skipped[] }. */
   async applyXI(tactic, squad) {
@@ -256,6 +412,23 @@ const FMB = {
     return { placed, skipped };
   },
 };
+
+// "Apply in FM" button for a screen (only in the installed app). Connected: primary button. Not connected: grey, opens
+// Settings and the tooltip says what is missing. kind: 'xi' (place the XI) | 'sp' (set pieces).
+function fmButton(kind) {
+  if (!DESKTOP) return '';
+  fmbRefresh(ST.view);
+  const st = FMB.state || {}, ready = !!(st.ok && st.ready);
+  const K = {
+    xi: ['bridge', 'A.bridgeXI()', L('Colocar XI no FM', 'Place XI in FM'), L('Põe os jogadores do teu XI na tática activa do FM.', 'Puts your XI into the active tactic in FM.')],
+    sp: ['bridge-sp', 'A.bridgeSetPieces()', L('Aplicar no FM', 'Apply in FM'), L('Aplica os marcadores e as rotinas de bolas paradas no FM. No FM, abra Táticas › Bolas paradas.', 'Applies the takers and set-piece routines in FM. In FM, open Tactics › Set Pieces.')],
+    shortlist: ['bridge-sl', 'A.fmShortlist()', L('Lista → FM', 'Shortlist → FM'), L('Junta os jogadores da tua lista à shortlist do FM.', 'Adds the players on your list to FM\'s shortlist.')],
+    focus: ['bridge-focus', 'A.focusOpen()', L('Observação no FM', 'Scout in FM'), L('Cria um Recruitment Focus (missão de observação) no FM a partir desta pesquisa.', 'Creates a Recruitment Focus (scouting assignment) in FM from this search.')],
+  }[kind];
+  const off = st.ok ? L('O FM está aberto mas ainda não carregou um jogo.', 'FM is open but has not loaded a game yet.')
+    : L('Precisa do plugin Tactical Bible Bridge dentro do FM (Definições › Integrações).', 'Needs the Tactical Bible Bridge plugin inside FM (Settings › Integrations).');
+  return `<button class="btn fm-btn${ready ? ' primary' : ''}" data-busy="${K[0]}" onclick="${ready ? K[1] : "A.go('settings')"}" title="${esc(ready ? K[3] : off)}"><span class="dot ${ready ? 'ok' : ''}" aria-hidden="true"></span>${K[2]}</button>`;
+}
 
 // called from views: refresh the bridge status in the background; re-render only if it changed and we're still on that view
 function fmbRefresh(view) {

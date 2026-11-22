@@ -6,26 +6,28 @@
 <title>FM27 Tactical Bible</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚽</text></svg>">
 <style>
+/* ============================================================
+   Tema "Dark Paper" (por defeito) e "Paper" (claro), ao estilo FM27 / Jonukas Skin:
+   barra de topo na cor do clube, folhas de papel escuro sobre a secretária, títulos condensados em maiúsculas.
+   ============================================================ */
 :root{
-  --bg:#f3f5f2; --panel:#ffffff; --panel2:#eef1ec; --line:#d9ded6; --text:#17201a; --muted:#5d6b61;
-  --accent:#0f7b4f; --accent2:#0a5c3a; --accent-ink:#ffffff; --pitch:#2f7d4f; --pitch2:#2a7248; --pitchline:rgba(255,255,255,.75);
-  --good:#1c8a4d; --warn:#b7791f; --crit:#c2412d; --info:#3b6ea8; --chip:#e4eae1;
-  --shadow:0 1px 2px rgba(0,0,0,.06),0 4px 16px rgba(0,0,0,.05);
+  --font-head:"Bahnschrift SemiCondensed","Bahnschrift","Arial Narrow","Roboto Condensed","Segoe UI",sans-serif;
+  --bar:#b3131d; --bar-ink:#ffffff; --sub:#211f1c; --desk:#141311;
+  --bg:#1a1917; --panel:#282622; --panel2:#322f2b; --line:#45403a; --text:#ece5d6; --muted:#a69e90;
+  --accent:#3f8ad8; --accent2:#6aa7e6; --accent-ink:#ffffff; --pitch:#2c5a36; --pitch2:#275131; --pitchline:rgba(255,255,255,.6);
+  --good:#52b25a; --warn:#e3a83f; --crit:#e5553f; --info:#5b9be0; --chip:#3a3631;
+  --att-hi:#2f9e4f; --att-mid:#c9a227; --att-lo:#5d5850;
+  --shadow:0 1px 0 rgba(0,0,0,.4),0 8px 20px rgba(0,0,0,.28);
+  color-scheme: dark;
+}
+:root[data-theme="light"]{
+  --bar:#b3131d; --bar-ink:#ffffff; --sub:#efe8d8; --desk:#8b7558;
+  --bg:#c8b594; --panel:#f5f0e4; --panel2:#ebe3d1; --line:#d6cbb3; --text:#211e19; --muted:#6c6353;
+  --accent:#2f74c0; --accent2:#1f5a99; --accent-ink:#ffffff; --pitch:#3a7a45; --pitch2:#347040; --pitchline:rgba(255,255,255,.8);
+  --good:#2e8b3e; --warn:#b7791f; --crit:#c2412d; --info:#3b6ea8; --chip:#e6dcc6;
+  --att-hi:#2f8f48; --att-mid:#c79a1c; --att-lo:#cfc4ad;
+  --shadow:0 1px 0 rgba(0,0,0,.18),0 8px 20px rgba(0,0,0,.18);
   color-scheme: light;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#0e1411; --panel:#151d18; --panel2:#1b251f; --line:#27342c; --text:#e4ece6; --muted:#90a196;
-    --accent:#2fbf7f; --accent2:#5fd6a0; --accent-ink:#06130c; --pitch:#1d4d33; --pitch2:#1a452e; --pitchline:rgba(255,255,255,.55);
-    --good:#3cc47b; --warn:#e0a640; --crit:#ef6a55; --info:#6fa3e0; --chip:#223028;
-    --shadow:0 1px 2px rgba(0,0,0,.4); color-scheme: dark;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#0e1411; --panel:#151d18; --panel2:#1b251f; --line:#27342c; --text:#e4ece6; --muted:#90a196;
-  --accent:#2fbf7f; --accent2:#5fd6a0; --accent-ink:#06130c; --pitch:#1d4d33; --pitch2:#1a452e; --pitchline:rgba(255,255,255,.55);
-  --good:#3cc47b; --warn:#e0a640; --crit:#ef6a55; --info:#6fa3e0; --chip:#223028;
-  --shadow:0 1px 2px rgba(0,0,0,.4); color-scheme: dark;
 }
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
@@ -35,16 +37,6 @@ h1,h2,h3,h4{margin:0 0 .4em;line-height:1.2}
 h1{font-size:28px} h2{font-size:21px} h3{font-size:16px} h4{font-size:14px}
 p{margin:.3em 0 .7em}
 a{color:var(--accent)}
-.app{display:grid;grid-template-columns:230px 1fr;height:100vh}
-aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:16px 10px;gap:4px;overflow:auto}
-.brand{display:flex;gap:10px;align-items:center;padding:4px 8px 16px}
-.brand .logo{width:34px;height:34px;border-radius:9px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font-weight:800;font-size:10.5px;letter-spacing:-.02em}
-.brand b{display:block;font-size:14px}.brand span{font-size:11px;color:var(--muted)}
-.nav-btn{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 12px;border:0;border-radius:8px;background:transparent;cursor:pointer;color:var(--muted)}
-.nav-btn:hover{background:var(--panel2);color:var(--text)}
-.nav-btn.active{background:var(--accent);color:var(--accent-ink);font-weight:600}
-.nav-sep{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:12px 12px 4px}
-.aside-foot{margin-top:auto;font-size:11px;color:var(--muted);padding:8px 12px}
 main{overflow:auto;padding:22px 28px 60px}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;flex-wrap:wrap}
 .eyebrow{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700}
@@ -108,9 +100,6 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .kv{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;font-size:13px}
 .kv span{color:var(--muted)}
 code,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
-.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:14px;border-bottom:1px solid var(--line)}
-.tabs button{border:0;background:transparent;padding:8px 12px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent}
-.tabs button.on{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
 .hero{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
 .step{display:flex;gap:12px}
 .step .n{width:28px;height:28px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font-weight:700;flex:none}
@@ -119,8 +108,8 @@ code,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 .toast.on{opacity:.95}
 ul.clean{margin:.3em 0;padding-left:18px} ul.clean li{margin:.25em 0}
 @media (max-width:1100px){.split,.hero{grid-template-columns:1fr}.g4{grid-template-columns:repeat(2,1fr)}.g3{grid-template-columns:1fr 1fr}}
-@media (max-width:760px){.app{grid-template-columns:1fr}aside{display:none}.g2,.g3,.g4{grid-template-columns:1fr}main{padding:14px}}
-@media print{aside,.no-print{display:none!important}.app{display:block;height:auto}main{overflow:visible}}
+@media (max-width:760px){.g2,.g3,.g4{grid-template-columns:1fr}main{padding:14px}}
+@media print{#nav,.no-print{display:none!important}.app{display:block;height:auto}main{overflow:visible}}
 
 /* ---------- campo animado ---------- */
 .simgrid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;align-items:start}
@@ -147,8 +136,6 @@ svg.simpitch{display:block;width:100%;height:auto}
 @media print{.sheet{grid-template-columns:1fr 1fr!important}.panel{box-shadow:none;break-inside:avoid}}
 
 /* ---------- v3: navegação, estado, cartões guiados ---------- */
-.nav-btn .ic{width:18px;text-align:center}
-.aside-status{margin-top:18px;padding:10px 12px;border-top:1px solid var(--line);display:grid;gap:6px;font-size:12px;color:var(--muted)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--line);margin-right:7px;vertical-align:middle}
 .dot.ok{background:var(--good)}
 .step-card .n{width:30px;height:30px;border-radius:50%;background:var(--panel2);display:grid;place-items:center;font-weight:800;color:var(--muted)}
@@ -165,7 +152,6 @@ svg.simpitch{display:block;width:100%;height:auto}
 .oppbar .t em{position:absolute;top:-4px;width:3px;height:17px;background:var(--text);border-radius:2px;transform:translateX(-1px)}
 #dropov{position:fixed;inset:0;background:color-mix(in srgb,var(--accent) 22%,transparent);border:3px dashed var(--accent);display:none;place-items:center;z-index:20;pointer-events:none;font-size:22px;font-weight:700;color:var(--text)}
 #dropov.on{display:grid}
-main>.tabs{position:sticky;top:-22px;background:var(--bg);z-index:3;padding-top:4px}
 .panel.grid{align-content:start}
 
 .sp-fig{margin:0 0 10px}.sp-svg{width:100%;height:auto;display:block;border-radius:10px}
@@ -180,22 +166,6 @@ main>.tabs{position:sticky;top:-22px;background:var(--bg);z-index:3;padding-top:
 tr.dim td{color:var(--muted)}
 .depth{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 
-/* ---------- laboratório ---------- */
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin-top:10px}
-.kpis div{background:var(--panel2);border-radius:8px;padding:8px 10px;min-width:0}
-.kpis span{display:block;font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.kpis b{font-size:15px;white-space:nowrap}.kpis em{display:block;font-style:normal;font-size:11px;color:var(--muted)}
-.verdict{border-left:4px solid var(--info)}.verdict.good{border-left-color:var(--good)}.verdict.crit{border-left-color:var(--crit)}.verdict.warn{border-left-color:var(--warn)}
-.cibar{position:relative;height:14px;background:var(--panel2);border-radius:7px;margin:6px 0 4px;overflow:hidden}
-.cibar .zero{position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--muted)}
-.cibar b{position:absolute;top:3px;height:8px;border-radius:4px;opacity:.85}
-.cibar em{position:absolute;top:0;width:3px;height:14px;background:var(--text);transform:translateX(-1px)}
-.progress{height:8px;background:var(--panel2);border-radius:8px;overflow:hidden;margin-top:12px}.progress i{display:block;height:100%;background:var(--accent)}
-.jobitem{display:block;width:100%;text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:9px 11px;margin:6px 0;cursor:pointer}
-.jobitem b{display:block}.jobitem.on{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
-.jobitem .st{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--chip);margin-right:6px}
-.jobitem .st.running,.jobitem .st.queued{background:color-mix(in srgb,var(--warn) 25%,transparent)}.jobitem .st.complete{background:color-mix(in srgb,var(--good) 22%,transparent)}
-@media (max-width:1400px){.lab-vars{grid-template-columns:1fr!important}}
 
 /* ---------- v4.0.1: nada transborda a sua coluna ---------- */
 /* itens de grelha podem encolher (por defeito o mínimo é o conteúdo, o que empurrava colunas) */
@@ -220,25 +190,6 @@ svg.pitch{max-width:420px;margin-inline:auto}
 .pc-toggle:focus-visible,.nav-btn:focus-visible,.btn:focus-visible,.nav-mini:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .panel.collapsed>*:not(:first-child){display:none!important}
 .panel.collapsed{padding-bottom:12px}
-.brand{position:relative}
-.nav-mini{margin-left:auto;width:26px;height:26px;border-radius:7px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);cursor:pointer;flex:none}
-.nav-mini:hover{color:var(--text)}
-.nav-btn .lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.app{transition:grid-template-columns .15s}
-.app.mini{grid-template-columns:64px 1fr}
-.app.mini aside{padding:16px 8px;align-items:center}
-.app.mini .brand{flex-direction:column;padding:4px 0 12px;gap:8px}
-.app.mini .brand .lbl,.app.mini .nav-btn .lbl,.app.mini .aside-status,.app.mini .aside-foot{display:none}
-.app.mini .nav-btn{justify-content:center;padding:10px 0;width:44px}
-.app.mini .nav-btn .ic{width:auto;font-size:16px}
-/* ecrãs estreitos (ex.: 1366 com escala 125%): menu só com ícones automaticamente */
-@media (max-width:1150px) and (min-width:761px){
-  .app{grid-template-columns:64px 1fr}
-  aside{padding:16px 8px;align-items:center}
-  .brand{flex-direction:column;padding:4px 0 12px;gap:8px}
-  .brand .lbl,.nav-btn .lbl,.aside-status,.aside-foot,.nav-mini{display:none}
-  .nav-btn{justify-content:center;padding:10px 0;width:44px}
-}
 /* títulos longos nunca empurram os botões do cabeçalho */
 .top>div:first-child{min-width:0;flex:1 1 320px}
 .top h2{overflow-wrap:anywhere}
@@ -251,8 +202,6 @@ svg.pitch{max-width:420px;margin-inline:auto}
 #topbar.on:not(.det) i{animation:fm-indet 1.2s ease-in-out infinite}
 #topbar.det i{transition:width .3s}
 @keyframes fm-indet{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
-#busy{display:none;flex-direction:column;gap:8px;margin-top:14px;width:100%}
-#busy.on{display:flex}
 .busy-item{display:flex;gap:9px;align-items:flex-start;background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:9px 10px;min-width:0}
 .busy-pct{display:none;font-size:10px;font-weight:700}
 .busy-body{min-width:0;display:grid;gap:4px}
@@ -267,12 +216,6 @@ svg.pitch{max-width:420px;margin-inline:auto}
 .btn:disabled{cursor:progress}
 @media (prefers-reduced-motion: reduce){#topbar.on:not(.det) i{animation:none;width:100%;opacity:.6}.spin,.btn.is-busy::after{animation-duration:2.4s}}
 
-/* menu só com ícones: a actividade fica um spinner (com a percentagem) e o detalhe no tooltip */
-.app.mini #busy .busy-body{display:none}
-.app.mini .busy-item{flex-direction:column;align-items:center;padding:8px 4px;width:44px;gap:4px}
-.app.mini .busy-pct{display:block}
-@media (max-width:1150px) and (min-width:761px){#busy .busy-body{display:none}.busy-item{flex-direction:column;align-items:center;padding:8px 4px;width:44px;gap:4px}.busy-pct{display:block}}
-@media (max-width:760px){#busy{position:fixed;left:12px;right:12px;bottom:12px;z-index:25;margin:0}}
 
 /* ---------- integrações ---------- */
 .integ{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2);margin:8px 0}
@@ -337,23 +280,96 @@ tr.cliprow td{background:var(--panel2)}
 .pair.attr-row>button{width:auto}
 .scout-filters input,.scout-filters select{min-width:0;width:100%;box-sizing:border-box}
 
-/* ---------- dados do jogo (barra lateral) ---------- */
-.data-card{margin:14px 0 4px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);display:grid;gap:6px}
-.data-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
-.data-btn{display:flex;align-items:center;gap:8px;justify-content:flex-start;width:100%}
-.data-btn .ic{width:18px;text-align:center}
-.app.mini .data-card{padding:6px;border:0;background:none;justify-items:center;margin-top:10px}
-.app.mini .data-btn{width:44px;justify-content:center;padding:9px 0}
-@media (max-width:1150px) and (min-width:761px){.data-card{padding:6px;border:0;background:none;justify-items:center}.data-btn{width:44px;justify-content:center;padding:9px 0}.data-card .lbl{display:none}}
-.app.mini .data-card .lbl{display:none}
-.app.mini .data-btn .ic{width:auto;font-size:16px}
-.app.mini .data-card{padding:0}
-@media (max-width:1150px) and (min-width:761px){.data-card{padding:0}}
+
+/* ============================================================
+   v5: barra de topo (menu principal + separadores do ecrã), estilo FM
+   ============================================================ */
+.app{display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);height:100vh}
+#nav{background:var(--bar);color:var(--bar-ink);position:relative;z-index:10;box-shadow:0 2px 6px rgba(0,0,0,.35);min-width:0}
+.tb-row{display:flex;align-items:center;gap:4px;height:48px;padding:0 10px 0 6px;min-width:0}
+.tb-brand{display:flex;align-items:center;gap:9px;border:0;background:transparent;color:inherit;cursor:pointer;padding:4px 10px 4px 6px;flex:none;height:100%}
+.tb-brand .logo{background:#fff;color:var(--bar);font:700 11px/1 var(--font-head);width:34px;height:34px;border-radius:3px;display:grid;place-items:center;letter-spacing:.02em}
+.tb-brand .lbl{font:700 16px/1 var(--font-head);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.tb-nav{display:flex;align-items:stretch;height:100%;min-width:0;overflow:hidden}
+.tb-nav .nav-btn{display:flex;align-items:center;gap:6px;border:0;background:transparent;color:rgba(255,255,255,.86);font:600 15px/1 var(--font-head);text-transform:uppercase;letter-spacing:.05em;padding:0 13px;cursor:pointer;white-space:nowrap;position:relative}
+.tb-nav .nav-btn .ic{display:none;font-size:15px;width:auto}
+.tb-nav .nav-btn:hover{color:#fff;background:rgba(0,0,0,.14)}
+.tb-nav .nav-btn.active{color:#fff;background:rgba(0,0,0,.24)}
+.tb-nav .nav-btn.active::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:3px;background:#fff}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none;min-width:0}
+.tb-status{display:flex;gap:12px;font-size:12px;align-items:center;min-width:0}
+.tb-stat{display:inline-flex;align-items:center;white-space:nowrap;max-width:230px;min-width:0;cursor:default}
+.tb-stat .lbl{overflow:hidden;text-overflow:ellipsis}
+#nav .dot{background:rgba(255,255,255,.35);margin-right:6px;flex:none}
+#nav .dot.ok{background:#8ef0a4;box-shadow:0 0 0 2px rgba(0,0,0,.18)}
+.data-card{display:flex;gap:6px;align-items:center}
+.data-btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.data-btn .ic{font-size:13px}
+#nav .btn{background:rgba(0,0,0,.2);border-color:rgba(255,255,255,.28);color:#fff}
+#nav .btn:hover{border-color:#fff}
+#nav .btn.primary{background:#fff;color:var(--bar);border-color:#fff}
+#nav .seg{border-color:rgba(255,255,255,.3)}
+#nav .seg button{color:#fff}
+#nav .seg button.on{background:#fff;color:var(--bar)}
+.tb-icon{border:0;background:transparent;color:#fff;font-size:18px;width:34px;height:34px;border-radius:3px;cursor:pointer;flex:none}
+.tb-icon:hover,.tb-icon.on{background:rgba(0,0,0,.24)}
+.tb-icon:focus-visible,#nav .nav-btn:focus-visible,.tb-brand:focus-visible{outline:2px solid #fff;outline-offset:-3px}
+.tb-sub{display:flex;align-items:stretch;gap:2px;height:36px;padding:0 16px;background:var(--sub);color:var(--text);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.tb-sub::-webkit-scrollbar{display:none}
+.tb-sub button{border:0;background:transparent;color:var(--muted);padding:0 12px;cursor:pointer;font-size:13px;white-space:nowrap;border-bottom:2px solid transparent;border-top:2px solid transparent}
+.tb-sub button:hover{color:var(--text)}
+.tb-sub button.on{color:var(--text);border-bottom-color:var(--bar);font-weight:600}
+.tb-crumb{align-self:center;font:600 13px/1 var(--font-head);text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+/* actividade: cartão flutuante por baixo da barra, à direita */
+#busy{position:fixed;top:92px;right:14px;width:330px;max-width:calc(100vw - 28px);z-index:25;display:none;flex-direction:column;gap:8px}
+#busy.on{display:flex}
+#busy .busy-item{box-shadow:var(--shadow);background:var(--panel)}
+/* menu recolhido (Ctrl+B): só ícones */
+.app.mini .tb-nav .nav-btn .lbl{display:none}
+.app.mini .tb-nav .nav-btn .ic{display:inline}
+.app.mini .tb-nav .nav-btn{padding:0 12px}
+/* larguras: o estado fica só com as luzes (texto no tooltip), depois os botões só com ícone */
+@media (max-width:1560px){.tb-status .lbl{display:none}.tb-status{gap:8px}#nav .dot{margin-right:0}}
+@media (max-width:1366px){.data-btn .lbl,.tb-brand .lbl{display:none}}
+@media (max-width:1180px){.tb-nav .nav-btn{padding:0 9px;font-size:14px;letter-spacing:.03em}}
+@media (max-width:760px){.tb-nav .nav-btn .lbl{display:none}.tb-nav .nav-btn .ic{display:inline}}
+
+/* ============================================================
+   v5: pele "Dark Paper" — folhas sobre a secretária, títulos condensados
+   ============================================================ */
+body{background:var(--desk)}
+main{background:var(--bg);background-image:radial-gradient(rgba(255,255,255,.018) 1px,transparent 1px);background-size:5px 5px;padding:18px 22px 60px}
+h1,h2{font-family:var(--font-head);font-weight:600;letter-spacing:.01em}
+h1{font-size:30px} h2{font-size:24px}
+.top h2{text-transform:none}
+.panel{border-radius:3px;border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow)}
+.panel>h3:first-child,.panel h3.pc-title{font:600 15px/1.2 var(--font-head);text-transform:uppercase;letter-spacing:.06em;padding-bottom:7px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.panel h4{font-family:var(--font-head);font-weight:600;letter-spacing:.03em}
+.btn{border-radius:3px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.seg{border-radius:3px}
+select,input[type=text],input[type=number],textarea{border-radius:3px}
+.chip{border-radius:3px}
+th{font-family:var(--font-head);font-size:12px;font-weight:600;letter-spacing:.05em;background:var(--panel)}
+tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--text) 2.5%,transparent)}
+tbody tr:hover>td{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.notice{border-radius:3px}
+.modal{border-radius:4px;border:1px solid var(--line)}
+.eyebrow{color:var(--bar);font-family:var(--font-head);letter-spacing:.14em}
+:root:not([data-theme="light"]) .eyebrow{color:#ff6b6b}
+:root[data-theme="light"] main>.top .muted,:root[data-theme="light"] main>.top p{color:#3b3328}
+/* atributos ao estilo do FM: verde alto, amarelo médio, cinzento baixo */
+.attr .v{display:inline-block;min-width:24px;padding:0 4px;border-radius:2px;text-align:center;font-weight:700;font-variant-numeric:tabular-nums}
+.attr .v.v4{background:var(--att-hi);color:#fff}
+.attr .v.v3{background:var(--att-mid);color:#1b1a17}
+.attr .v.v2{color:var(--text)}
+.attr .v.v1{color:var(--muted)}
+.attr{border-bottom:1px solid var(--line)}
 
 </style>
 </head>
 <body>
-<div class="app"><aside id="nav"></aside><main id="main"></main></div>
+<div class="app"><header id="nav"></header><main id="main"></main></div>
 <div id="dropov">Largue o ficheiro — plantel (CSV/HTML/JSON), tática .fmf ou cópia .json</div>
 <div id="topbar" aria-hidden="true"><i></i></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -403,11 +419,11 @@ function T(s) {
 }
 // mensagens com partes variáveis que não vêm de L() (erros devolvidos pela parte nativa da app)
 const EN_RX = [
-  [/^O Tactics Lab não responde na porta (\d+): ([\s\S]*)$/, 'Tactics Lab is not responding on port $1: $2'],
   [/^Não consegui correr o fmsave\. ([\s\S]*)$/, 'Could not run fmsave. $1'],
   [/^Não consegui copiar o save: ([\s\S]*)$/, 'Could not copy the save: $1'],
   [/^Save não encontrado: ([\s\S]*)$/, 'Save not found: $1'],
-  [/^Resposta inválida do Tactics Lab$/, 'Invalid response from Tactics Lab'],
+  [/^Não encontrei a pasta do FM27$/, 'FM27 folder not found'], [/^O BepInEx não está instalado no FM27$/, 'BepInEx is not installed in FM27'],
+  [/^Feche o FM27 e tente outra vez \(o plugin está em uso\)$/, 'Close FM27 and try again (the plugin is in use)'],
   [/^Caminho inválido$/, 'Invalid path'], [/^Método inválido$/, 'Invalid method'], [/^Link inválido$/, 'Invalid link'],
 ];
 const TR_ATTRS = ['title', 'placeholder', 'aria-label'];
@@ -696,7 +712,6 @@ const ROLE_BY_ID = Object.fromEntries(ROLES.map(r => [r.id, r]));
 // Casa exacta: no FM26/27 alguns papéis só existem na casa central ('C': DM, MC, AMC, ST)
 // ou só nas deslocadas ('S': DML/DMR, MCL/MCR, AMCL/AMCR, STL/STR) da mesma linha.
 // Fontes: jogo (relato do utilizador) e guias FM26 — o Box-to-Box Midfielder só em DM deslocado.
-// Com o Tactics Lab ligado, a disponibilidade pode ser confirmada pelo catálogo do motor.
 const ROLE_SLOT = { b2b: 'S' };
 ROLES.forEach(r => { if (ROLE_SLOT[r.id]) r.slot = ROLE_SLOT[r.id]; });
 
@@ -2747,7 +2762,7 @@ function scoutRowReader(head) {
     const lf = num(g(C.left_foot)), rf = num(g(C.right_foot));
     const endStr = g(C.contract_end) || '';
     const p = {
-      id: 'db' + (g(C.uid) || rows), uid: g(C.uid) || null, name, age: num(g(C.age)), nat: num(g(C.nation_id)), height: num(g(C.height_cm)),
+      id: 'db' + (g(C.uid) || rows), uid: g(C.uid) || null, uniq: g(C.unique_id) || null, name, age: num(g(C.age)), nat: num(g(C.nation_id)), height: num(g(C.height_cm)),
       ca: num(g(C.ability_current)), pa: pa != null ? pa : rng ? Math.round((rng[0] + rng[1]) / 2) : null, paRange: pa == null && rng ? rng : null,
       rep: num(g(C.reputation_current)), wrep: num(g(C.reputation_world)), club: g(C.club_name) || '', clubUid: g(C.club_uid) || '', clubNat: num(g(C.club_nation_id)), clubRep: num(g(C.club_reputation)),
       loan: /^true$/i.test(g(C.on_loan) || ''), loanFrom: g(C.loan_parent_club_name) || '', value: num(g(C.transfer_value)), wage: num(g(C.contract_wage)),
@@ -2979,111 +2994,6 @@ function enrichFromScout(players, text) {
     n++;
   });
   return n;
-}
-
-;
-// ---- core/lab.js
-// ============================================================
-// Laboratório: análise das experiências do FM Tactics Lab
-// (github.com/lqf0624/fm-tactics-lab, MIT). Formato lido do código
-// do servidor (fm27_tactics_server.py):
-//   job = { id, name, status, completed, total, mode: 'single'|'comparison',
-//           experiment_type?: 'save_opponents'|'setpiece_episode',
-//           schedule?: { variant: { group, tested_side, opponent, venue } },
-//           metrics: { variant|group: { n, wins, draws, losses, win_rate, win_interval, goals_for, goals_against, points } },
-//           runs: [ { variant, seed, result: { score: [casa, fora] },
-//                     statistics: { teams: [ { xg, shots, possession, passes, completed_passes, ... }, {...} ] } } ] }
-// No modo livre a equipa testada é a 0; 'A' = referência, 'B' = tática nova.
-// ============================================================
-
-const T95 = [0, 12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09, 2.08, 2.07, 2.07, 2.06, 2.06, 2.06, 2.05, 2.05, 2.05, 2.04];
-const tcrit = (df) => df <= 0 ? NaN : df < T95.length ? T95[df] : 1.96 + 2.4 / df;
-function meanCI(xs) {
-  const n = xs.length; if (!n) return null;
-  const m = xs.reduce((a, b) => a + b, 0) / n;
-  if (n < 2) return { n, mean: m, sd: null, lo: null, hi: null };
-  const sd = Math.sqrt(xs.reduce((a, x) => a + (x - m) * (x - m), 0) / (n - 1));
-  const h = tcrit(n - 1) * sd / Math.sqrt(n);
-  return { n, mean: m, sd, lo: m - h, hi: m + h };
-}
-// Wilson para taxas (vitórias)
-function wilson(k, n) {
-  if (!n) return null; const z = 1.959963984540054, p = k / n, den = 1 + z * z / n;
-  const c = (p + z * z / (2 * n)) / den, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den;
-  return { p, lo: Math.max(0, c - h), hi: Math.min(1, c + h) };
-}
-
-// orienta cada jogo para a equipa testada: devolve {gf, ga, xg, xga, shots, shotsA, poss, pass}
-function orientRun(job, run) {
-  const sched = job.schedule && job.schedule[run.variant];
-  const side = sched && sched.tested_side != null ? sched.tested_side : 0;
-  const sc = (run.result && run.result.score) || [0, 0];
-  const st = (run.statistics && run.statistics.teams) || [];
-  const me = st[side] || {}, op = st[1 - side] || {};
-  const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
-  return {
-    group: sched ? sched.group : run.variant, seed: run.seed, opponent: sched ? sched.opponent_key || sched.opponent : null, venue: sched ? sched.venue : null,
-    gf: sc[side], ga: sc[1 - side], xg: num(me.xg), xga: num(op.xg), shots: num(me.shots), shotsA: num(op.shots),
-    poss: num(me.possession), pass: me.passes ? (me.completed_passes || 0) / me.passes : null,
-  };
-}
-
-function summarize(rows) {
-  const n = rows.length; if (!n) return null;
-  const avg = (k) => { const v = rows.map(r => r[k]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-  const w = rows.filter(r => r.gf > r.ga).length, d = rows.filter(r => r.gf === r.ga).length;
-  return { n, w, d, l: n - w - d, win: wilson(w, n), pts: (3 * w + d) / n, gf: avg('gf'), ga: avg('ga'), xg: avg('xg'), xga: avg('xga'),
-    shots: avg('shots'), shotsA: avg('shotsA'), poss: avg('poss'), pass: avg('pass'),
-    gd: meanCI(rows.map(r => r.gf - r.ga)), xgd: rows.every(r => r.xg != null && r.xga != null) ? meanCI(rows.map(r => r.xg - r.xga)) : null };
-}
-
-// emparelha A e B pela mesma semente (e mesmo adversário/campo, no modo save)
-function pairedDiff(rows) {
-  const key = (r) => [r.seed, r.opponent || '', r.venue || ''].join('|');
-  const A = new Map(), B = new Map();
-  rows.forEach(r => { if (r.group === 'A') A.set(key(r), r); else if (r.group === 'B') B.set(key(r), r); });
-  const pairs = [...A.keys()].filter(k => B.has(k)).map(k => [A.get(k), B.get(k)]);
-  if (!pairs.length) return null;
-  const dGD = meanCI(pairs.map(([a, b]) => (b.gf - b.ga) - (a.gf - a.ga)));
-  const hasXG = pairs.every(([a, b]) => a.xg != null && b.xg != null && a.xga != null && b.xga != null);
-  const dXG = hasXG ? meanCI(pairs.map(([a, b]) => (b.xg - b.xga) - (a.xg - a.xga))) : null;
-  const dPts = meanCI(pairs.map(([a, b]) => ((b.gf > b.ga ? 3 : b.gf === b.ga ? 1 : 0) - (a.gf > a.ga ? 3 : a.gf === a.ga ? 1 : 0))));
-  // o xG tem muito menos ruído do que os golos: é a métrica principal do veredicto
-  const main = dXG || dGD, unit = dXG ? 'xG' : L('golos', 'goals');
-  let verdict, tone;
-  if (!main || main.n < 6 || main.lo == null) { verdict = L('Poucos jogos para concluir. Corre pelo menos 30 por tática.', 'Too few matches to conclude. Run at least 30 per tactic.'); tone = 'info'; }
-  else if (main.lo > 0) { verdict = L(`B é melhor do que A: +${main.mean.toFixed(2)} ${unit} de saldo por jogo (95%: ${main.lo.toFixed(2)} a ${main.hi.toFixed(2)}).`, `B is better than A: +${main.mean.toFixed(2)} ${unit} difference per match (95%: ${main.lo.toFixed(2)} to ${main.hi.toFixed(2)}).`); tone = 'good'; }
-  else if (main.hi < 0) { verdict = L(`A é melhor do que B: ${main.mean.toFixed(2)} ${unit} de saldo por jogo com B (95%: ${main.lo.toFixed(2)} a ${main.hi.toFixed(2)}).`, `A is better than B: ${main.mean.toFixed(2)} ${unit} difference per match with B (95%: ${main.lo.toFixed(2)} to ${main.hi.toFixed(2)}).`); tone = 'crit'; }
-  else { verdict = L(`Sem diferença clara (${main.mean >= 0 ? '+' : ''}${main.mean.toFixed(2)} ${unit}; 95%: ${main.lo.toFixed(2)} a ${main.hi.toFixed(2)}).`, `No clear difference (${main.mean >= 0 ? '+' : ''}${main.mean.toFixed(2)} ${unit}; 95%: ${main.lo.toFixed(2)} to ${main.hi.toFixed(2)}).`); tone = 'warn'; }
-  // jogos necessários para separar uma diferença do tamanho observada (mín. 0,15) com 95%
-  let needN = null;
-  if (main && main.sd) { const target = Math.max(0.15, Math.abs(main.mean)); needN = Math.ceil(Math.pow(1.96 * main.sd / target, 2)); }
-  return { n: pairs.length, dGD, dXG, dPts, verdict, tone, needN, unit };
-}
-
-function analyzeJob(job) {
-  const runs = (job.runs || []).filter(r => r && r.result && Array.isArray(r.result.score));
-  const rows = runs.map(r => orientRun(job, r));
-  const groups = [...new Set(rows.map(r => r.group))].sort();
-  const per = Object.fromEntries(groups.map(g => [g, summarize(rows.filter(r => r.group === g))]));
-  const comparison = groups.includes('A') && groups.includes('B') ? pairedDiff(rows) : null;
-  // por adversário (modo save)
-  let byOpp = null;
-  if (job.schedule) {
-    const opps = [...new Set(rows.map(r => r.opponent).filter(Boolean))];
-    byOpp = opps.map(o => ({ key: o, name: (Object.values(job.schedule).find(s => (s.opponent_key || s.opponent) === o) || {}).opponent || o,
-      A: summarize(rows.filter(r => r.opponent === o && r.group === 'A')), B: summarize(rows.filter(r => r.opponent === o && r.group === 'B')) }));
-  }
-  const names = job.variant_names || {};
-  return { id: job.id, name: job.name || job.id, status: job.status, completed: job.completed, total: job.total, mode: job.mode, type: job.experiment_type || 'free', per, comparison, byOpp, names, rows };
-}
-
-// pacote de exportação (/api/jobs/{id}/export) ou o próprio job
-function jobFromAny(d) {
-  if (!d || typeof d !== 'object') return null;
-  if (d.summary && Array.isArray(d.summary.runs)) return Object.assign({}, d.summary, { _scenarios: d.scenarios || null });
-  if (Array.isArray(d.runs) && (d.metrics || d.status)) return d;
-  return null;
 }
 
 ;
@@ -3379,11 +3289,8 @@ addEN({
   "Situações de jogo": "Game states",
   "Carregue F9 no FM27 e depois em “Carregar o último F9” — ou ligue o carregamento automático em Plantel.": "Press F9 in FM27 and then “Load the latest F9” — or turn on automatic loading in Squad.",
   "Exportar catálogo do motor (diagnóstico)": "Export the engine catalogue (diagnostics)",
-  "Ligado ao Tactics Lab": "Connected to Tactics Lab",
   "Desligado": "Disconnected",
   "Actualizar": "Refresh",
-  "Não encontrei o Tactics Lab. Abra-o primeiro (com o Steam aberto) e confirme a porta no endereço que ele mostra.": "Tactics Lab not found. Open it first (with Steam open) and check the port in the address it shows.",
-  "Esta experiência não tem a tática B exportável.": "This experiment has no exportable tactic B.",
   "Plano aplicado à tática": "Plan applied to the tactic",
   "Escolha o contexto e carregue em": "Pick the context and press",
   "Nenhum atributo pede instruções individuais.": "No attribute calls for player instructions.",
@@ -3394,7 +3301,6 @@ addEN({
   "Falta instalar o leitor de saves — veja Plantel.": "The save reader still needs installing — see Squad.",
   "Grave o jogo no FM27: a app lê o save sozinha.": "Save the game in FM27: the app reads the save by itself.",
   "Carregue F9 no ecrã do plantel no FM27.": "Press F9 on the squad screen in FM27.",
-  "Ainda não há experiências no Tactics Lab.": "There are no experiments in Tactics Lab yet.",
   "Correr mais": "Run more",
   "Não consegui montar o XI.": "Could not build the XI.",
   "Modelos disponíveis": "Available templates",
@@ -3419,10 +3325,8 @@ addEN({
   "Defesa": "Defending",
   "Ler o save agora": "Read the save now",
   "Sem plantel": "No squad",
-  "pelo jogo. Esta app não o decifra: para importar ou exportar .fmf use o": "by the game. This app does not decrypt it: to import or export .fmf files use the",
-  "(FM Tactics Lab). O inspector confirma o formato e mostra a estrutura; também pode recriar a tática no analisador (≈# minuto).": "(FM Tactics Lab). The inspector confirms the format and shows its structure; you can also recreate the tactic in the analyser (≈# minute).",
-  "esta app não lê o conteúdo. Para importar a tática use o Laboratório (FM Tactics Lab), ou recrie-a no analisador a partir do nome do ficheiro.": "this app does not read the content. To import the tactic use the Lab (FM Tactics Lab), or recreate it in the analyser starting from the file name.",
-  "Laboratório": "Lab",
+  "pelo jogo. Esta app não o decifra. O inspector confirma o formato e mostra a estrutura; também pode recriar a tática no analisador (≈# minuto).": "by the game. This app does not decrypt it. The inspector confirms the format and shows its structure; you can also recreate the tactic in the analyser (≈# minute).",
+  "esta app não lê o conteúdo: recrie a tática no analisador a partir do nome do ficheiro.": "this app does not read the content: recreate the tactic in the analyser starting from the file name.",
   "Na": "In the",
   "ou": "or",
   "Disponível na": "Available in the",
@@ -3457,7 +3361,6 @@ addEN({
   "(MIT) é descarregado sozinho na primeira leitura.": "(MIT) downloads itself on the first read.",
   "(Randal S. Olson, MIT — lê uma cópia do save, nunca o altera nem lê a memória do jogo), ou do F# do FM View Exporter. A app não gera .fmf (o FM# cifra-os): as táticas voltam ao jogo pela Ficha para o FM#.": "(Randal S. Olson, MIT — reads a copy of the save, never changes it and never reads the game’s memory), or from the FM View Exporter’s F#. The app does not create .fmf files (FM# encrypts them): tactics go back into the game via the FM27 Sheet.",
   "(Windows + Steam): descarregue o": "(Windows + Steam): download",
-  "(Windows) a app liga-se ao Tactics Lab, lista as experiências, corre mais jogos e exporta .fmf. No browser, importe o JSON exportado de uma experiência.": "(Windows) the app connects to Tactics Lab, lists experiments, runs more matches and exports .fmf. In the browser, import the JSON exported from an experiment.",
   "(alteração) e corra #–# jogos com “comparar”.": "(change) and run #–# matches with “compare”.",
   "(cruzar)": "(cross)",
   "(instala-se uma vez com": "(install it once with",
@@ -3472,18 +3375,15 @@ addEN({
   ". Depois, F# no ecrã do plantel exporta-o e a app carrega-o sozinha. F# no plantel de outro clube entra como adversário.": ". Then F# on the squad screen exports it and the app loads it by itself. F# on another club’s squad brings it in as the opponent.",
   ". Depois, F# no ecrã do plantel exporta-o. F# no plantel de outro clube entra como adversário.": ". Then F# on the squad screen exports it. F# on another club’s squad brings it in as the opponent.",
   ".fmf exportado e verificado pelo jogo — importe-o no FM#": ".fmf exported and verified by the game — import it into FM#",
-  "A abrir a experiência": "Opening the experiment",
   "A carregar a exportação F#": "Loading the F# export",
   "A exportar o .fmf da tática #": "Exporting the .fmf of tactic #",
   "A exportar o catálogo do motor": "Exporting the engine catalogue",
   "A gerar a tática": "Generating the tactic",
-  "A ler as experiências do Tactics Lab": "Reading Tactics Lab experiments",
   "A ler o save T.fm": "Reading save T.fm",
   "A ler o save T.fm — #% — # MB · lê uma cópia, o save não é alterado": "Reading save T.fm — #% — # MB · reads a copy, the save is not changed",
   "A minha equipa": "My team",
   "A pedir mais # jogos ao motor do FM#": "Asking the FM# engine for # more matches",
   "A perder ou empatado contra bloco baixo nos últimos #–# min.": "Losing or drawing against a low block in the last #–# min.",
-  "A procurar o Tactics Lab": "Looking for Tactics Lab",
   "A tua tática tal como está no jogo (screenshots de #/#), já com Winger/Wing-Back nos lados certos.": "Your tactic as it is in the game (screenshots from #/#), already with the Winger/Wing-Back on the right sides.",
   "A · referência": "A · reference",
   "A âncora da rest-defence. Em quase todas as táticas pelo menos um destes \"seguros\".": "The anchor of the rest-defence. Almost every tactic has at least one of these \"safe\" players.",
@@ -3491,7 +3391,6 @@ addEN({
   "Abre espaço central para AM/SS.": "Opens central space for the AM/SS.",
   "Abre para o corredor (ex-Mezzala/Carrilero na posse) dando largura a partir do meio.": "Moves out to the flank (the former Mezzala/Carrilero in possession), giving width from midfield.",
   "Abrir": "Open",
-  "Abrir Laboratório": "Open Lab",
   "Abrir fmsave online": "Open fmsave online",
   "Abrir no analisador": "Open in the analyser",
   "Abrir no campo animado completo": "Open in the full animated pitch",
@@ -3723,7 +3622,6 @@ addEN({
   "Desarmes mais agressivos sobre esse jogador.": "Harder tackles on that player.",
   "Desarmes mais agressivos.": "Harder tackles.",
   "Desarmes mais cautelosos.": "More careful tackles.",
-  "Descarregar o Tactics Lab": "Download Tactics Lab",
   "Descarregar o plugin": "Download the plugin",
   "Desde o FM#, cada jogador tem um papel com bola (IP) e outro sem bola (OOP), e a equipa tem uma formação para cada fase. Não existem duties nem fluidez: o comportamento vem do papel + instruções. O jogo avisa se a distância entre a posição IP e OOP de um jogador é demasiado grande — isso cria buracos nas transições.": "Since FM#, every player has an in-possession role (IP) and an out-of-possession role (OOP), and the team has a formation for each phase. There are no duties or fluidity: behaviour comes from the role + instructions. The game warns you if the distance between a player’s IP and OOP positions is too large — that creates holes in transitions.",
   "Desenvolvimento individual do XI": "Individual development of the XI",
@@ -3768,8 +3666,6 @@ addEN({
   "Excelente contra um médio ofensivo/falso #. Precisa de um Covering ao lado.": "Excellent against an attacking midfielder/false #. Needs a Covering partner.",
   "Exige subir os avançados e médios — mais espaço atrás.": "It means pushing strikers and midfielders up — more space in behind.",
   "Experimente as instruções": "Try the instructions",
-  "Experiência concluída no motor do FM#": "Experiment finished on the FM# engine",
-  "Experiências": "Experiments",
   "Exportar JSON": "Export JSON",
   "Exportar textos (.txt)": "Export texts (.txt)",
   "Exportar tudo": "Export everything",
@@ -3843,9 +3739,7 @@ addEN({
   "Idioma": "Language",
   "Importar": "Import",
   "Importar JSON": "Import JSON",
-  "Importar experiência (.json)": "Import experiment (.json)",
   "Importar tática JSON (desta app)": "Import tactic JSON (from this app)",
-  "Importe o JSON de uma experiência.": "Import the JSON of an experiment.",
   "Imprimir/PDF": "Print/PDF",
   "In Possession / Out of Possession — com e sem bola.": "In Possession / Out of Possession — with and without the ball.",
   "Individual Development com Role Training no papel exacto da tática; recrutar para o papel.": "Individual Development with Role Training in the tactic’s exact role; recruit for the role.",
@@ -3884,8 +3778,6 @@ addEN({
   "Jovens a desenvolver (≤ #) — ganham prioridade no XI": "Youngsters to develop (≤ #) — get priority in the XI",
   "Jovens: minutos > tudo. Se não joga, empréstimo a um clube que use papel parecido.": "Youngsters: minutes above everything. If he does not play, loan him to a club that uses a similar role.",
   "Keep Ball in Play mantém o ritmo mas desperdiça uma arma se fores forte no ar.": "Keep Ball in Play keeps the tempo but wastes a weapon if you are strong in the air.",
-  "Laboratório": "Lab",
-  "Laboratório — motor do FM#": "Lab — FM# engine",
   "Lados diferentes não são um defeito: lateral seguro (IFB) num lado e ala ofensivo (WB/AWB) no outro é das estruturas mais estáveis. Faça corresponder o lado ofensivo ao seu melhor jogador.": "Different sides are not a flaw: a safe full-back (IFB) on one side and an attacking wing-back (WB/AWB) on the other is one of the most stable structures. Put the attacking side on your best player’s flank.",
   "Lançamentos longos": "Long throws",
   "Largo dificulta a reacção à perda (counter-press). Estreito facilita o fecho do adversário ao meio.": "Wide makes reacting to a turnover harder (counter-press). Narrow makes it easier for the opponent to close the middle.",
@@ -3913,8 +3805,6 @@ addEN({
   "Ligação": "Connection",
   "Ligação directa": "Direct connection",
   "Ligue a leitura do save ou instale o plugin do F# — veja Plantel.": "Turn on save reading or install the F# plugin — see Squad.",
-  "Ligue-se ao Tactics Lab e escolha uma experiência à esquerda.": "Connect to Tactics Lab and pick an experiment on the left.",
-  "Ligue-se para ver as experiências.": "Connect to see the experiments.",
   "Limite do formato:": "Format limit:",
   "Limpar": "Clear",
   "Limpar XI": "Clear XI",
@@ -4162,7 +4052,6 @@ addEN({
   "Sem corredores (IF/CHM/SS) a área fica vazia.": "Without runners (IF/CHM/SS) the box stays empty.",
   "Sem dados do pé preferido o efeito do canto não é indicado. Exportações com a coluna do pé (FM View Exporter, fmsave) mostram-no.": "Without preferred-foot data the corner’s swing is not shown. Exports with the foot column (FM View Exporter, fmsave) show it.",
   "Sem efeito": "No effect",
-  "Sem experiência aberta": "No experiment open",
   "Sem plantel": "No squad",
   "Semana com # jogos: Recuperação + Match Preparation; sem sessões pesadas.": "A week with # matches: Recovery + Match Preparation; no heavy sessions.",
   "Semana-tipo sugerida": "Suggested typical week",
@@ -4200,7 +4089,6 @@ addEN({
   "Tenta passes de ruptura.": "Tries defence-splitting passes.",
   "Testa todos os pares de formações, escolhe o papel de cada posição com regras de equilíbrio (rest-defence, largura, área, criadores, outlets) e o XI exacto pelo algoritmo húngaro.": "Tests every pair of formations, picks each position’s role with balance rules (rest-defence, width, box, creators, outlets) and the exact XI with the Hungarian algorithm.",
   "Testa táticas com o motor de jogo original através do": "Tests tactics with the original match engine through",
-  "Testar no motor do FM# — FM Tactics Lab": "Test on the FM# engine — FM Tactics Lab",
   "Teste pressão alta": "High press test",
   "Teu XI: #": "Your XI: #",
   "Texto legível": "Readable text",
@@ -4349,7 +4237,6 @@ addEN({
   "outlet": "outlet",
   "pares de jogos.": "pairs of matches.",
   "parte da ala e entra para organizar": "starts wide and comes inside to organise",
-  "pelo jogo (blocos com nonce e tag de autenticação, padrão AES-GCM). Nenhuma ferramenta externa consegue ler formação, papéis ou instruções sem a chave do jogo. O inspector confirma o formato e mostra a estrutura; a análise faz-se recriando a tática no analisador (≈# minuto).": "by the game (blocks with a nonce and an authentication tag, the AES-GCM pattern). This app does not decrypt it; to import or export .fmf files use the Lab (FM Tactics Lab). The inspector confirms the format and shows its structure; you can also recreate the tactic in the analyser (≈# minute).",
   "plugin encontrado": "plugin found",
   "plugin não encontrado": "plugin not found",
   "posiciona-se alto para varrer bolas nas costas": "positions himself high to sweep balls in behind",
@@ -4492,7 +4379,7 @@ function roleName(r) { return r ? (LANG === 'pt' && PT_ROLE_ID[r.id] ? PT_ROLE_I
 // ============================================================
 // Estado, persistência e utilitários
 // ============================================================
-const VERSION = '4.13.4';
+const VERSION = '5.0.0';
 
 const STORE_KEY = 'fm27tb.v1';
 
@@ -4505,14 +4392,14 @@ const EMPTY_SQUAD = () => ({ players: [], source: '', warnings: [], mapped: [], 
 const ST = {
   view: 'home', tabs: { team: 'squad', tactic: 'analyze', bible: 'roles' },
   tactic: newTactic(), squad: EMPTY_SQUAD(), opp: EMPTY_SQUAD(), myClub: null,
-  saved: [], sel: null, pitchMode: 'IP', rq: '', rg: '', rp: '', fmf: null, sugg: null, theme: 'auto',
+  saved: [], sel: null, pitchMode: 'IP', rq: '', rg: '', rp: '', fmf: null, sugg: null, theme: 'dark',
   auto: { on: false, dir: '', mtime: 0, last: '', save: false, saveDir: '', saveMtime: 0, saveErr: '', saveLast: '', v: 45 },   // carregamento automático (app instalada)
-  lastSave: null, gen: null, lab: null, ui: { collapsed: {}, navMini: false }, lang: 'en',
+  lastSave: null, gen: null, ui: { collapsed: {}, navMini: false }, lang: 'en',
 };
 const DESKTOP = typeof window !== 'undefined' && !!(window.__TAURI__ && window.__TAURI__.core);
 
 function save() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({ tactic: ST.tactic, squad: ST.squad, opp: ST.opp, myClub: ST.myClub, saved: ST.saved, theme: ST.theme, auto: ST.auto, tabs: ST.tabs, gen: ST.gen, lab: ST.lab ? { port: ST.lab.port, more: ST.lab.more } : null, ui: ST.ui, lang: ST.lang, sheetNames: ST.sheetNames, planK: ST.planK, scout: ST.scout ? { F: ST.scout.F, preset: ST.scout.preset, tab: ST.scout.tab, weak: ST.scout.weak } : null, shortlist: ST.shortlist || [], sqMode: ST.sqMode, sqSort: ST.sqSort, bridge: ST.bridge || null })); } catch (e) {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ tactic: ST.tactic, squad: ST.squad, opp: ST.opp, myClub: ST.myClub, saved: ST.saved, theme: ST.theme, auto: ST.auto, tabs: ST.tabs, gen: ST.gen, ui: ST.ui, lang: ST.lang, sheetNames: ST.sheetNames, fmDir: ST.fmDir, planK: ST.planK, scout: ST.scout ? { F: ST.scout.F, preset: ST.scout.preset, tab: ST.scout.tab, weak: ST.scout.weak } : null, shortlist: ST.shortlist || [], sqMode: ST.sqMode, sqSort: ST.sqSort, bridge: ST.bridge || null })); } catch (e) {}
 }
 
 function load() {
@@ -4536,6 +4423,7 @@ function load() {
     if (d.bridge) ST.bridge = d.bridge;
     if (d.lang === 'pt' || d.lang === 'en') ST.lang = d.lang;
     if (d.sheetNames) ST.sheetNames = d.sheetNames;
+    if (d.fmDir) ST.fmDir = d.fmDir;
     if (d.planK) ST.planK = d.planK;
     if (d.scout) ST.scout = { F: Object.assign(SCOUT_DEFAULT(), d.scout.F || {}), preset: d.scout.preset || '', page: 0, tab: d.scout.tab || 'results', open: null, weak: d.scout.weak || '' };
     if (Array.isArray(d.shortlist)) ST.shortlist = d.shortlist;
@@ -4545,14 +4433,14 @@ function load() {
     ST.saved = ST.saved.filter(t => !isCenas(t));
     if (isCenas(ST.tactic)) { ST.tactic = newTactic(); }
     if (d.ui) ST.ui = { collapsed: d.ui.collapsed || {}, navMini: !!d.ui.navMini };
-    if (d.lab) ST.lab = { port: d.lab.port || 8765, more: d.lab.more || 100, status: null, jobs: [], job: null, err: '', busy: false };
     [ST.tactic, ...ST.saved].forEach(t => { if (t && t.ti && t.ti.loe > 2) t.ti.loe = 2; if (t && t.ti && t.ti.short_gk > 1) t.ti.short_gk = 1; });
   } catch (e) {}
 }
 
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = T(msg); t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2200); }
 
-function applyTheme() { if (ST.theme === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', ST.theme); }
+// 'dark' = Dark Paper (por defeito), 'light' = Paper; 'auto' segue o sistema
+function applyTheme() { const t = ST.theme === 'auto' ? (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : ST.theme; document.documentElement.setAttribute('data-theme', t); }
 
 function players() { return ST.squad.players || []; }
 function oppPlayers() { return ST.opp.players || []; }
@@ -5093,7 +4981,7 @@ function vGen() {
         <div class="table-wrap" style="margin-top:10px;max-height:none"><table><thead><tr><th>Pos</th><th>Jogador</th><th>In Possession</th><th>Out of Possession</th><th>Adequação</th></tr></thead><tbody>
         ${t.slots.map(s => { const p = pm[s.pid]; return `<tr><td><b>${esc(s.ipCode)}</b>${s.oopCode !== s.ipCode ? ` <span class="muted small">→ ${esc(s.oopCode)}</span>` : ''}</td><td>${p ? esc(p.name) : '—'}${p && g.youth.includes(p.id) ? ' <span class="chip new">jovem</span>' : ''}${p && g.star === p.id ? ' <span class="chip new">estrela</span>' : ''}</td><td>${esc(roleName(ROLE_BY_ID[s.ip]))}</td><td>${esc(roleName(ROLE_BY_ID[s.oop]))}</td><td>${fitBadge(p ? slotScore(p, t, s) : null)}</td></tr>`; }).join('')}
         </tbody></table></div>`)}
-      ${sec(3, L('Sinergia entre papéis — todas as fases', 'Role synergy — every phase'), synergyPanel(t, ps, { labHint: true }))}
+      ${sec(3, L('Sinergia entre papéis — todas as fases', 'Role synergy — every phase'), synergyPanel(t, ps))}
       ${sec(4, 'Instruções de equipa', FM_SECTIONS.map(([n, keys]) => `<h4 style="margin:10px 0 4px">${esc(n)}</h4><table><tbody>${keys.map(k => { const d = TI_BY_KEY[k], v = tiVal(t, k), ch = v !== d.def;
           return `<tr class="${ch ? '' : 'dim'}"><td style="width:34%">${esc(d.n)}</td><td style="width:22%">${ch ? `<b>${esc(d.opts[v])}</b>` : esc(d.opts[v])}</td><td class="small muted">${esc(r.reasons[k] || '')}</td></tr>`; }).join('')}</tbody></table>`).join(''))}
       ${sec(5, 'Instruções individuais', pis.length ? `<table><tbody>${pis.map(x => `<tr><td><b>${esc(x.s.ipCode)}</b> ${esc(x.p.name)}</td><td>${x.rec.map(r2 => `<span class="chip" title="${esc(r2.why)}">${esc(r2.pi)}</span>`).join('')}</td><td class="small muted">${esc(x.rec[0].why)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Nenhum atributo pede instruções individuais.</p>')}
@@ -5149,7 +5037,6 @@ function synergyPanel(t, players, opts = {}) {
     ${rep.links.length ? `<details class="small" style="margin-top:10px"><summary>${L('Ligações principais', 'Main links')} (${rep.links.length})</summary><ul class="clean">${rep.links.map(l => `<li><span class="chip">${esc(PH[l.phase])}</span> ${esc(l.why)} <span class="muted">(${Math.round(l.v * 100)})</span></li>`).join('')}</ul></details>` : ''}
     ${byPhase.length ? `<h4 style="margin:12px 0 4px">${L('O que está a falhar entre papéis', 'What is not working between roles')}</h4>${byPhase.map(([ph, list]) => `<div class="small muted" style="margin:8px 0 2px;text-transform:uppercase;letter-spacing:.05em">${esc(PH[ph])}</div>${list.map(i => `<div class="finding"><div class="sev warn">!</div><div><b class="small">${esc(i.t)}</b><div class="small" style="color:var(--accent)">→ ${esc(i.fix)}</div></div></div>`).join('')}`).join('')}`
       : `<p class="small" style="margin-top:10px">${L('Os papéis encaixam em todas as fases. 👍', 'The roles fit together in every phase. 👍')}</p>`}
-    ${opts.labHint ? `<p class="small muted" style="margin-top:10px">${L('A sinergia é um modelo de estrutura e atributos. Para confirmar no motor do FM27, compare no Laboratório (Tactics Lab) esta tática com a anterior: xG criado e xG sofrido.', 'Synergy is a model of structure and attributes. To confirm it on the FM27 engine, compare this tactic with the previous one in the Lab (Tactics Lab): xG created and xG conceded.')}</p>` : ''}
   </div>`;
 }
 
@@ -5343,7 +5230,7 @@ function vScout() {
   const open = S.open ? SCOUT.db.players.find(p => p.id === S.open) : null;
   const list = (ST.shortlist || []).map(x => SCOUT.db.players.find(p => p.id === x.id) || x);
   return `<div class="top"><div><h2>${L('Prospeção', 'Scouting')}</h2><p class="muted small" style="margin:0">${L(`${SCOUT.db.players.length.toLocaleString(LOCALE())} jogadores · ${esc(SCOUT.save)} · data do jogo ${SCOUT.date ? fmtDate(SCOUT.date) : '—'}${SCOUT.dateGuess ? ' (estimada)' : ''} · ${SCOUT.cached ? 'da cache' : 'lido em ' + (SCOUT.ms / 1000).toFixed(1) + ' s'}`, `${SCOUT.db.players.length.toLocaleString(LOCALE())} players · ${esc(SCOUT.save)} · game date ${SCOUT.date ? fmtDate(SCOUT.date) : '—'}${SCOUT.dateGuess ? ' (estimated)' : ''} · ${SCOUT.cached ? 'from cache' : 'read in ' + (SCOUT.ms / 1000).toFixed(1) + ' s'}`)}</p></div>
-    <div class="row">${DESKTOP ? `<button class="btn" data-busy="scout" onclick="A.scoutLoad(true)">${L('Actualizar do save', 'Refresh from save')}</button>` : ''}<button class="btn" onclick="A.scoutExport()">${L('Exportar CSV', 'Export CSV')}</button></div></div>
+    <div class="row">${DESKTOP ? `<button class="btn" data-busy="scout" onclick="A.scoutLoad(true)">${L('Actualizar do save', 'Refresh from save')}</button>` : ''}<button class="btn" onclick="A.scoutExport()">${L('Exportar CSV', 'Export CSV')}</button>${(ST.shortlist || []).length ? fmButton('shortlist') : ''}${fmButton('focus')}</div></div>
   <div class="plan-tabs" role="tablist" aria-label="${L('Pesquisas pré-definidas', 'Preset searches')}">${presets.map(p => `<button class="${S.preset === p.k ? 'on' : ''}" onclick="A.scoutPreset('${p.k}')" title="${esc(p.d)}" ${(p.needSquad && !ctx.squad.length) || (p.needMyClub && ctx.myRep == null) ? `disabled title="${esc(L('Carregue primeiro o seu plantel.', 'Load your squad first.'))}"` : ''}><span aria-hidden="true">${p.ic}</span> ${esc(p.n)}</button>`).join('')}</div>
   ${S.preset ? `<p class="small muted" style="margin:8px 0 0">${esc((presets.find(p => p.k === S.preset) || {}).d || '')}${S.weak ? ' ' + L(`Posição: ${S.weak}.`, `Position: ${S.weak}.`) : ''} ${L('Pode afinar com os filtros.', 'You can refine it with the filters.')}</p>` : ''}
   <div class="grid scout-grid" style="margin-top:12px">
@@ -5355,7 +5242,38 @@ function vScout() {
         : res.length ? scoutTable(res.slice(page * PAGE, page * PAGE + PAGE), extra) : `<p class="small muted">${L('Nenhum jogador com estes filtros. Alargue a pesquisa.', 'No players match these filters. Widen the search.')}</p>`}
     </div>
   </div>
-  ${open ? scoutCard(open) : ''}`;
+  ${open ? scoutCard(open) : ''}${S.focus ? focusDialog(res) : ''}`;
+}
+
+// ---- "Scout in FM": create a Recruitment Focus (scouting assignment) in FM from the current search
+// The countries come from the current results (where these players are from); FM's star filters are relative to the club.
+function focusAreas(res) {
+  const n = {}; res.forEach(p => { if (p.nat != null && SCOUT.nations[p.nat]) n[p.nat] = (n[p.nat] || 0) + 1; });
+  return Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, c]) => ({ nat: +k, name: SCOUT.nations[k], count: c }));
+}
+function focusDefaults(res) {
+  const S = scoutState(), F = S.F, pre = scoutPresets(scoutCtx()).find(p => p.k === S.preset);
+  const ageMin = Math.max(15, +F.ageMin || 15), ageMax = Math.max(ageMin, +F.ageMax || (pre && /wonder/.test(pre.k) ? 19 : 30));
+  return { name: ((pre && pre.n) || L('Prospe\u00e7\u00e3o', 'Scouting')).slice(0, 25), ageMin, ageMax, caStars: 1, paStars: +F.paMin >= 140 ? 4 : 3,
+    areas: focusAreas(res).slice(0, 3).map(a => a.nat) };
+}
+function focusDialog(res) {
+  const S = scoutState(), d = S.focus, areas = focusAreas(res);
+  const stars = (k) => `<select onchange="A.focusSet('${k}', +this.value)" aria-label="${k}">${[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map(v => `<option value="${v}" ${d[k] === v ? 'selected' : ''}>${'\u2605'.repeat(Math.floor(v))}${v % 1 ? '\u00bd' : ''} (${v})</option>`).join('')}</select>`;
+  return `<div class="modal-back" onclick="if(event.target===this)A.focusClose()"><div class="modal" role="dialog" aria-modal="true" aria-label="${L('Observa\u00e7\u00e3o no FM', 'Scout in FM')}" style="max-width:620px">
+    <div class="row" style="justify-content:space-between"><h3 style="margin:0">${L('Criar Recruitment Focus no FM', 'Create a Recruitment Focus in FM')}</h3><button class="btn sm" onclick="A.focusClose()" aria-label="${L('Fechar', 'Close')}">\u2715</button></div>
+    <p class="small muted">${L('Os teus olheiros passam a procurar jogadores assim nestes pa\u00edses. As estrelas do FM s\u00e3o relativas ao n\u00edvel do teu clube.', 'Your scouts start looking for players like these in these countries. FM\u2019s stars are relative to your club\u2019s level.')}</p>
+    <div class="grid g2">
+      <label class="f">${L('Nome (m\u00e1x. 25)', 'Name (max 25)')}<input type="text" maxlength="25" value="${esc(d.name)}" oninput="A.focusSet('name', this.value)"></label>
+      <div class="pair"><label class="f">${L('Idade m\u00ednima', 'Minimum age')}<input type="number" min="15" max="45" value="${d.ageMin}" onchange="A.focusSet('ageMin', +this.value)"></label><label class="f">${L('Idade m\u00e1xima', 'Maximum age')}<input type="number" min="15" max="45" value="${d.ageMax}" onchange="A.focusSet('ageMax', +this.value)"></label></div>
+      <label class="f">${L('Capacidade actual m\u00ednima', 'Minimum current ability')}${stars('caStars')}</label>
+      <label class="f">${L('Potencial m\u00ednimo', 'Minimum potential ability')}${stars('paStars')}</label>
+    </div>
+    <h4 style="margin-top:12px">${L('Pa\u00edses (de onde v\u00eam os resultados desta pesquisa)', 'Countries (where this search\u2019s results come from)')}</h4>
+    ${areas.length ? `<div class="chips" style="max-height:none">${areas.map(a => `<button class="chip pick ${d.areas.includes(a.nat) ? 'on' : ''}" onclick="A.focusArea(${a.nat})" aria-pressed="${d.areas.includes(a.nat)}">${esc(a.name)} \u00b7 ${a.count}</button>`).join('')}</div>`
+      : `<p class="small muted">${L('Sem resultados: ajuste a pesquisa primeiro.', 'No results: adjust the search first.')}</p>`}
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" onclick="A.focusClose()">${L('Cancelar', 'Cancel')}</button><button class="btn primary" data-busy="bridge-focus" ${d.areas.length ? '' : 'disabled'} onclick="A.focusCreate()">${L('Criar no FM', 'Create in FM')}</button></div>
+  </div></div>`;
 }
 
 ;
@@ -5413,6 +5331,7 @@ function vTactic() {
   const cats = Object.entries(au.scores);
   return `<div class="top"><div><h2>${esc(tName(ST.tactic))}</h2><p class="muted small" style="margin:0">Clique num jogador do campo para mudar papéis, jogador e instruções individuais.</p></div>
     <div class="row no-print">
+      ${fmButton('xi')}
       <button class="btn primary" onclick="A.simOpen()">▶ Ver em campo</button>
       <button class="btn" onclick="A.newTactic()">Nova</button>
       <button class="btn" onclick="A.saveTactic()">Guardar</button>
@@ -5498,7 +5417,7 @@ function vImport() {
       <div class="drop" id="drop" ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="event.preventDefault();this.classList.remove('over');A.fmf(event.dataTransfer.files[0])">
         <p><b>Arraste o .fmf para aqui</b> ou</p><label class="btn primary">Escolher ficheiro<input type="file" accept=".fmf" hidden onchange="A.fmf(this)"></label>
         <p class="small muted">Os ficheiros ficam em Documentos/Sports Interactive/Football Manager 27/tactics</p></div>
-      <div class="notice warn"><b>Limite do formato:</b> no FM27, o conteúdo da tática dentro do .fmf está <b>comprimido e cifrado</b> pelo jogo. Esta app não o decifra: para importar ou exportar .fmf use o <a href="#" onclick="A.go('lab');return false">Laboratório</a> (FM Tactics Lab). O inspector confirma o formato e mostra a estrutura; também pode recriar a tática no analisador (≈1 minuto).</div>
+      <div class="notice warn"><b>Limite do formato:</b> no FM27, o conteúdo da tática dentro do .fmf está <b>comprimido e cifrado</b> pelo jogo. Esta app não o decifra. O inspector confirma o formato e mostra a estrutura; também pode recriar a tática no analisador (≈1 minuto).</div>
       <h4>Outras opções</h4>
       <div class="row"><label class="btn">Importar tática JSON (desta app)<input type="file" accept=".json" hidden onchange="A.importJSON(this)"></label><button class="btn" onclick="A.tab('tactic','analyze')">Recriar manualmente →</button></div>
     </div>
@@ -5510,7 +5429,7 @@ function vImport() {
       <span>Outras assinaturas</span><b>${r.magic.length ? esc(r.magic.join(', ')) : '—'}</b>
       <span>Textos encontrados</span><b>${r.strings.length}</b></div>
       ${r.container && r.container.recognized ? `<div class="notice" style="margin-top:12px"><b>✓ Formato .fmf do FM27 reconhecido.</b> ${r.container.sections.length} secções (${r.container.sections.map(x => esc(x.name) + ' ' + x.len + 'B' + (x.kind === 'zstd' ? ' — índice zstd' : '')).join(', ')}) e ${r.container.blocks.length} ficheiros internos cifrados (${r.container.blocks.map(b => b.cipher + 'B').join(', ')}). O maior (${r.container.largest.cipher}B cifrados) é a tática.
-        <br><b>Resultado:</b> esta app não lê o conteúdo. Para importar a tática use o Laboratório (FM Tactics Lab), ou recrie-a no analisador a partir do nome do ficheiro.
+        <br><b>Resultado:</b> esta app não lê o conteúdo: recrie a tática no analisador a partir do nome do ficheiro.
         <div class="row" style="margin-top:8px"><button class="btn primary" onclick="A.fmfApplyHints()">${L(`Criar “${esc(r.name.replace(/\.fmf$/i, ''))}” no analisador`, `Create “${esc(r.name.replace(/\.fmf$/i, ''))}” in the analyser`)}</button></div></div>` : ''}
       <h4 style="margin-top:12px">Texto legível</h4>
       ${r.decoded || r.matches.mentality.length || r.matches.formations.length ? `
@@ -5607,7 +5526,6 @@ function spPitch(rows, layout, title, gk) {
     ${dots}</svg><figcaption class="small muted">${esc(title)}</figcaption></figure>`;
 }
 function vSetPieces() {
-  if (DESKTOP) fmbRefresh('tactic');
   const ps = players();
   if (ps.length < 11) return `<div class="panel empty"><h3>Carregue o plantel primeiro</h3><p>As bolas paradas são escolhidas a partir dos atributos dos jogadores do teu XI.</p><div class="row" style="justify-content:center">${dataButtons()} <button class="btn" onclick="A.sampleSquad();A.tab('tactic','setpieces')">Usar exemplo</button></div></div>`;
   const r = setPiecePlan(ST.tactic, ps, oppPlayers()); ST._sp = r;
@@ -5615,8 +5533,8 @@ function vSetPieces() {
   const row = (label, x, extra) => `<tr><td>${esc(label)}</td><td>${x ? `<b>${esc(x.p.name)}</b> <span class="muted small">${esc(x.code)}</span>` : '—'}</td><td class="small muted">${extra || ''}</td></tr>`;
   const a = (x, ks) => ks.map(k => `${attrName(k)} ${Math.round(x.p.a[k] ?? 0)}`).join(' · ');
   return `<div class="top"><div><h2>Bolas paradas & capitães</h2><p class="muted small" style="margin:0"><span>Escolhidos entre o XI de</span> “${esc(tName(ST.tactic))}”. <span>${oppPlayers().length ? 'Marcações individuais contra os mais fortes no ar do adversário carregado.' : 'Carregue o adversário para marcações individuais nominais.'}</span></p></div>
-    <div class="row"><button class="btn" onclick="A.tab('tactic','sheet')">Ver na Ficha para o FM27</button>${DESKTOP && FMB.state && FMB.state.ok && FMB.state.ready ? `<button class="btn primary" data-busy="bridge-sp" onclick="A.bridgeSetPieces()" title="${esc(L('Marcadores de cantos e livres directos (por pé) e curva dos cantos. Precisa do Tactical Bible Bridge.', 'Corner and direct free-kick takers (per foot) and corner swing. Needs the Tactical Bible Bridge.'))}">${L('Aplicar no FM', 'Apply in FM')}</button>` : ''}</div></div>
-  ${ST.spDone ? `<div class="notice small">${ST.spDone.map(esc).join('<br>')}<br><span class="muted">${L('Zonas, marcações e penáltis: siga a ficha (ainda não aplicados automaticamente).', 'Zones, marking and penalties: follow the sheet (not applied automatically yet).')}</span></div>` : ''}
+    <div class="row"><button class="btn" onclick="A.tab('tactic','sheet')">Ver na Ficha para o FM27</button>${fmButton('sp')}</div></div>
+  ${ST.spDone ? `<div class="notice small">${ST.spDone.map(esc).join('<br>')}<br><span class="muted">${L('Penáltis e lançamentos longos: siga a ficha (ainda não aplicados automaticamente).', 'Penalties and long throws: follow the sheet (not applied automatically yet).')}</span></div>` : ''}
   <div class="grid g2">
     <div class="panel"><h3>Marcadores</h3><table><tbody>
       ${row('Cantos do lado direito', r.corners.right.x, r.corners.right.swing ? 'curva ' + r.corners.right.swing : a(r.corners.right.x, ['cor', 'cro']))}
@@ -5750,7 +5668,6 @@ const LINKS = {
   fmsave: 'https://github.com/rhiever/fmsave',
   fmsaveWeb: 'https://rhiever.github.io/fmsave/app/',
   uv: 'https://docs.astral.sh/uv/getting-started/installation/',
-  lab: 'https://github.com/lqf0624/fm-tactics-lab/releases',
   bridge: 'https://github.com/n8bour/tatical-architect/releases',
 };
 // compact: versão curta (Plantel); completa nas Definições
@@ -5773,23 +5690,21 @@ function integrationsHTML(compact) {
      ${DESKTOP && !f9 ? '<div class="notice small">Ainda não encontrei a pasta do plugin (Documentos › Sports Interactive › FM View Exporter). Instale-o e carregue F9 uma vez no FM.</div>' : ''}
      ${DESKTOP && !compact ? `<label class="f">Pasta personalizada (opcional)<input type="text" value="${esc(ST.auto.dir)}" placeholder="ex.: D:\\Documentos\\Sports Interactive\\FM View Exporter" onchange="A.autoDir(this.value)"></label><div id="dirs" class="grid" style="gap:4px"></div>` : ''}`,
     `<a class="btn sm" href="${LINKS.fmve}" target="_blank" rel="noopener">Descarregar o plugin</a>${DESKTOP ? `<label class="row small"><input type="checkbox" ${ST.auto.on ? 'checked' : ''} onchange="A.autoToggle()"> Carregar cada F9 automaticamente</label><button class="btn sm" data-busy="f9" onclick="A.autoNow()">Carregar o último F9</button>` : ''}`);
-  const labCard = compact ? '' : card('Testar no motor do FM27 — FM Tactics Lab',
-    DESKTOP ? pill(!!(ST.lab && ST.lab.status), 'ligado', 'não ligado') : pill(false, '', 'só na app instalada'),
-    `<p class="small">${L(`<b>Requer</b> o <a href="${LINKS.lab}" target="_blank" rel="noopener">FM27 Tactics Lab</a> aberto, com o Steam aberto na conta que tem o FM27. Corre jogos com o motor original e exporta .fmf verificados pelo jogo.`, `<b>Requires</b> <a href="${LINKS.lab}" target="_blank" rel="noopener">FM27 Tactics Lab</a> open, with Steam open on the account that owns FM27. It runs matches on the original engine and exports .fmf files verified by the game.`)}</p>`,
-    `<a class="btn sm" href="${LINKS.lab}" target="_blank" rel="noopener">Descarregar o Tactics Lab</a><button class="btn sm" onclick="A.go('lab')">Abrir Laboratório</button>`);
   const fb = (typeof FMB !== 'undefined' && FMB.state) || {};
+  const plug = DESKTOP && !compact ? pluginHTML() : '';
   const bridgeCard = compact ? '' : card('Aplicar no FM — Tactical Bible Bridge',
     DESKTOP ? pill(fb.ok, fb.ok ? (fb.ready ? 'ligado' : 'a aguardar o jogo') : '', 'não encontrado') : pill(false, '', 'só na app instalada'),
-    `<p class="small">${L(`<b>Requer</b> o plugin <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> (BepInEx 6) dentro do FM27, só Windows. Se já tem o <b>FM27 Assistant</b> instalado, o plugin dele (FM27Bridge) também serve. Opcional: sem ele a app funciona igual e a Ficha para o FM27 continua a ser o caminho. Com ele, <b>Colocar o meu XI no FM</b> põe os jogadores na tática activa do jogo.`, `<b>Requires</b> the <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> plugin (BepInEx 6) inside FM27, Windows only. If you already have <b>FM27 Assistant</b> installed, its plugin (FM27Bridge) works too. Optional: without it the app works the same and the FM27 sheet stays the way in. With it, <b>Place my XI in FM</b> puts the players into the game's active tactic.`)}</p>
-     ${fb.ok ? `<div class="row"><button class="btn sm" onclick="A.bridgeRec()">${FMB.rec && FMB.rec.on ? '⏹ ' + L('Parar gravação', 'Stop recording') : '⏺ ' + L('Gravar uma acção no FM', 'Record an action in FM')}</button>${FMB.rec && FMB.rec.out ? `<button class="btn sm" onclick="A.bridgeRecCopy()">${L('Copiar', 'Copy')}</button>` : ''}<button class="btn sm" data-busy="bridge-dump" onclick="A.bridgeDumpSP()">📋 ${L('Copiar estado das bolas paradas', 'Copy set-piece state')}</button>${fb.port === 27027 ? `<button class="btn sm" onclick="A.bridgeSample()">${FMB.sampling ? '⏹ ' + L('Parar recolha', 'Stop sampling') : '🔎 ' + L('Recolher dados do ecrã', 'Sample screen data')}</button>` : ''}</div>
+    `${plug}<p class="small">${L(`<b>Requer</b> o plugin <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> (BepInEx 6) dentro do FM27, só Windows. Opcional: sem ele a app funciona igual e a Ficha para o FM27 continua a ser o caminho. Com ele, os botões <b>Colocar XI no FM</b> (Tática › Analisar) e <b>Aplicar no FM</b> (Tática › Bolas paradas) mudam o jogo directamente. O plugin FM27Bridge do FM27 Assistant só serve para o XI e os marcadores.`, `<b>Requires</b> the <a href="${LINKS.bridge}" target="_blank" rel="noopener">Tactical Bible Bridge</a> plugin (BepInEx 6) inside FM27, Windows only. Optional: without it the app works the same and the FM27 sheet stays the way in. With it, the <b>Place XI in FM</b> (Tactic › Analyse) and <b>Apply in FM</b> (Tactic › Set pieces) buttons change the game directly. FM27 Assistant's FM27Bridge plugin only covers the XI and the takers.`)}</p>
+     ${fb.ok ? `<div class="row"><button class="btn sm" onclick="A.bridgeRec()">${FMB.rec && FMB.rec.on ? '⏹ ' + L('Parar gravação', 'Stop recording') : '⏺ ' + L('Gravar uma acção no FM', 'Record an action in FM')}</button>${FMB.rec && FMB.rec.out ? `<button class="btn sm" onclick="A.bridgeRecCopy()">${L('Copiar', 'Copy')}</button>` : ''}</div>
        <p class="small muted">${L('Para acrescentar acções ou rever depois de um patch: carregue em Gravar, mude essa opção à mão no FM, e carregue em Parar.', 'To add actions or re-check after a patch: press Record, change that option by hand in FM, then press Stop.')}</p>
        ${FMB.rec && FMB.rec.out ? `<textarea readonly rows="6" style="width:100%;font-family:monospace;font-size:11px">${esc(FMB.rec.out)}</textarea>` : ''}` : ''}
      ${fb.ok ? `<p class="small muted">${esc((fb.plugin || '') + ' · ' + L('porta', 'port') + ' ' + (fb.port || '') + (fb.version ? ' · v' + fb.version + ' · FM ' + (fb.fm || '?') : ''))} · ${esc(FMB_IDS.builtFor)}</p>` : (DESKTOP && fb.err ? `<p class="small muted">${esc(fb.err)}</p>` : '')}`,
-    DESKTOP ? `<button class="btn sm" onclick="A.bridgeCheck()">${L('Verificar ligação', 'Check connection')}</button>${fb.ok && fb.ready ? `<button class="btn primary sm" data-busy="bridge" onclick="A.bridgeXI()">${L('Colocar o meu XI no FM', 'Place my XI in FM')}</button>` : ''}` : '');
-  return fmsaveCard + f9Card + labCard + bridgeCard;
+    DESKTOP ? `<button class="btn sm" onclick="A.bridgeCheck()">${L('Verificar ligação', 'Check connection')}</button>` : '');
+  return fmsaveCard + f9Card + bridgeCard;
 }
 function vSettings() {
   if (DESKTOP) fmbRefresh('settings');
+  if (DESKTOP && !FMB.pluginChecked) { FMB.pluginChecked = true; A.pluginCheck(); }
   if (DESKTOP) setTimeout(async () => {
     const el = document.getElementById('dirs'); if (!el) return;
     const ds = await desktopDirs(); const uniq = []; ds.forEach(([p, ok]) => { if (!uniq.some(u => u[0] === p)) uniq.push([p, ok]); });
@@ -5817,89 +5732,19 @@ function vSettings() {
   </div>`;
 }
 
-;
-// ---- ui/views_lab.js
-// ============================================================
-// Laboratório — ligação ao FM Tactics Lab (motor original do FM27)
-// ============================================================
-function labState() { if (!ST.lab) ST.lab = { port: 8765, status: null, jobs: [], job: null, err: '', busy: false }; return ST.lab; }
-async function labCall(method, path, body, timeoutMs) {
-  const LS = labState();
-  const r = await window.__TAURI__.core.invoke('lab_request', { port: LS.port, method, path, body: body == null ? null : JSON.stringify(body), timeoutMs: timeoutMs || 4000 });
-  let data = r.body; try { data = JSON.parse(r.body); } catch (e) {}
-  if (r.status >= 400 || r.status === 0) throw new Error((data && data.error) || ('HTTP ' + r.status));
-  return data;
-}
-let LAB_POLL = 0;
-function labPoll() {
-  clearTimeout(LAB_POLL); const LS = labState();
-  if (!LS.job || !['queued', 'running'].includes(LS.job.status)) { busyEnd('lab-job'); return; }
-  busyStart('lab-job', L('Motor do FM27: ', 'FM27 engine: ') + (LS.job.name || L('experiência', 'experiment')), { p: (LS.job.completed || 0) / Math.max(1, LS.job.total || 1),
-    detail: `${LS.job.completed || 0}/${LS.job.total || 0} jogos${LS.job.eta_seconds ? ' · faltam ~' + Math.ceil(LS.job.eta_seconds / 60) + ' min' : ''}` });
-  if (ST.view !== 'lab') return;
-  LAB_POLL = setTimeout(async () => { try { LS.job = await labCall('GET', '/api/jobs/' + LS.job.id);
-    const it = LS.jobs.find(j => j.id === LS.job.id); if (it) Object.assign(it, { status: LS.job.status, completed: LS.job.completed, total: LS.job.total });
-    if (!['queued', 'running'].includes(LS.job.status)) toast('Experiência concluída no motor do FM27');
-    render(); labPoll(); } catch (e) { LS.err = e.message; render(); } }, 3000);
-}
-const pct = (x) => x == null ? '—' : (x * 100).toFixed(0) + '%';
-const f2 = (x) => x == null ? '—' : x.toFixed(2);
-function ciBar(ci, unit) {
-  if (!ci || ci.lo == null) return '<span class="muted small">—</span>';
-  const span = Math.max(1, Math.abs(ci.lo), Math.abs(ci.hi)), X = (v) => 50 + v / span * 46;
-  const col = ci.lo > 0 ? 'var(--good)' : ci.hi < 0 ? 'var(--crit)' : 'var(--warn)';
-  return `<div class="cibar" title="95%: ${f2(ci.lo)} a ${f2(ci.hi)} ${unit}"><i class="zero"></i><b style="left:${X(ci.lo)}%;width:${X(ci.hi) - X(ci.lo)}%;background:${col}"></b><em style="left:${X(ci.mean)}%"></em></div>
-    <div class="small"><b>${ci.mean >= 0 ? '+' : ''}${f2(ci.mean)}</b> ${unit} <span class="muted">(95%: ${f2(ci.lo)} a ${f2(ci.hi)})</span></div>`;
-}
-function variantCard(label, s, name) {
-  if (!s) return '';
-  return `<div class="panel lab-var"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${label === 'A' ? 'A · referência' : label === 'B' ? 'B · nova' : esc(label)}</h3><span class="muted small">${esc(name || '')}</span></div>
-    <div class="kpis">
-      <div><span>Jogos</span><b>${s.n}</b></div><div><span>V-E-D</span><b>${s.w}-${s.d}-${s.l}</b></div>
-      <div><span>Vitórias</span><b>${pct(s.win && s.win.p)}</b><em>${s.win ? pct(s.win.lo) + '–' + pct(s.win.hi) : ''}</em></div>
-      <div><span>Pontos/jogo</span><b>${f2(s.pts)}</b></div>
-      <div><span>Golos</span><b>${f2(s.gf)} : ${f2(s.ga)}</b></div><div><span>xG</span><b>${f2(s.xg)} : ${f2(s.xga)}</b></div>
-      <div><span>Remates</span><b>${s.shots == null ? '—' : s.shots.toFixed(1)} : ${s.shotsA == null ? '—' : s.shotsA.toFixed(1)}</b></div><div><span>Posse</span><b>${s.poss == null ? '—' : s.poss.toFixed(0) + '%'}</b></div>
-    </div></div>`;
-}
-function vLabResults(job) {
-  const a = analyzeJob(job), LS = labState(), running = ['queued', 'running'].includes(job.status);
-  const groups = Object.keys(a.per);
-  const free = !job.experiment_type || job.experiment_type === 'free';
-  return `<div class="panel"><div class="row" style="justify-content:space-between;align-items:flex-start">
-      <div><h2 style="margin:0">${esc(a.name)}</h2><p class="small muted" style="margin:.2em 0 0"><span>${a.type === 'save_opponents' ? 'Contra adversários reais do save' : a.mode === 'comparison' ? 'Comparação A/B com as mesmas sementes' : 'Tática única'}</span> · ${L(`${a.completed || 0}/${a.total || a.rows.length} jogos`, `${a.completed || 0}/${a.total || a.rows.length} matches`)} · <span>estado:</span> <span>${esc(job.status || 'importado')}</span></p></div>
-      <div class="row">${DESKTOP && LS.status ? `${running ? `<button class="btn" onclick="A.labCancel('${esc(job.id)}')">Cancelar</button>` : ''}
-        ${free && !running && job.id ? `${selectHTML([[50, L('+50 jogos', '+50 matches')], [100, L('+100 jogos', '+100 matches')], [200, L('+200 jogos', '+200 matches')]], LS.more || 100, "A.labSet('more',+this.value)")}<button class="btn primary" data-busy="lab-more" onclick="A.labMore('${esc(job.id)}')">Correr mais</button>` : ''}
-        ${job.id ? groups.filter(g => g === 'A' || g === 'B').map(g => `<button class="btn" data-busy="lab-fmf" onclick="A.labFmf('${esc(job.id)}','${g}')">.fmf ${g}</button>`).join('') : ''}` : ''}</div></div>
-    ${running ? `<div class="progress"><i style="width:${(job.completed || 0) / Math.max(1, job.total || 1) * 100}%"></i></div><p class="small muted">A correr no motor do FM27… ${job.matches_per_minute ? job.matches_per_minute + ' jogos/min' : ''}${job.eta_seconds ? ' · faltam ~' + Math.ceil(job.eta_seconds / 60) + ' min' : ''}</p>` : ''}
-  </div>
-  ${a.comparison ? `<div class="panel verdict ${a.comparison.tone}"><h3 style="margin:0 0 6px">Veredicto (${a.comparison.n} pares de jogos com a mesma semente)</h3><p style="margin:0 0 10px">${esc(a.comparison.verdict)}</p>
-      <div class="grid g3"><div><span class="small muted">Saldo de xG por jogo (B − A)</span>${ciBar(a.comparison.dXG, 'xG')}</div><div><span class="small muted">Saldo de golos por jogo (B − A)</span>${ciBar(a.comparison.dGD, 'golos')}</div><div><span class="small muted">Pontos por jogo (B − A)</span>${ciBar(a.comparison.dPts, 'pts')}</div></div>
-      ${a.comparison.needN && a.comparison.tone === 'warn' ? `<p class="small" style="margin:10px 0 0">Para separar uma diferença deste tamanho são precisos ~<b>${a.comparison.needN}</b> pares de jogos${a.comparison.needN > a.comparison.n ? ` (faltam ${a.comparison.needN - a.comparison.n})` : ''}.</p>` : ''}</div>` : ''}
-  <div class="grid g2 lab-vars">${groups.map(g => variantCard(g, a.per[g], (a.names && a.names[g]) || '')).join('')}</div>
-  ${a.byOpp && a.byOpp.length ? `<div class="panel"><h3>Por adversário</h3><div class="table-wrap" style="max-height:none"><table><thead><tr><th>Adversário</th>${groups.map(g => `<th>${g}: pts/jogo</th><th>${g}: xG saldo</th>`).join('')}</tr></thead><tbody>
-      ${a.byOpp.map(o => `<tr><td>${esc(o.name)}</td>${groups.map(g => `<td>${o[g] ? f2(o[g].pts) : '—'}</td><td>${o[g] && o[g].xgd ? f2(o[g].xgd.mean) : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>` : ''}`;
-}
-function vLab() {
-  const LS = labState();
-  const howto = `<ol class="clean small"><li>Abra o <b>FM27 Tactics Lab</b> (o Steam tem de estar aberto com a conta do FM27).</li><li>Lá, carregue o save ou monte as equipas, defina a tática <b>A</b> (referência) e <b>B</b> (alteração) e corra 30–100 jogos com “comparar”.</li><li>Aqui aparecem os resultados com intervalo de confiança e veredicto; pode correr mais jogos ou exportar o .fmf da vencedora.</li></ol>`;
-  const left = DESKTOP ? `<div class="panel grid">
-      <h3>Ligação</h3>
-      <div class="row"><span class="dot ${LS.status ? 'ok' : ''}"></span><b>${LS.status ? 'Ligado ao Tactics Lab' : 'Desligado'}</b>${LS.status ? `<span class="small muted">${L(`motor ${esc(LS.status.engine || '')} · ${LS.status.roles || '?'} papéis`, `engine ${esc(LS.status.engine || '')} · ${LS.status.roles || '?'} roles`)}</span>` : ''}</div>
-      ${LS.err ? `<div class="notice warn small">${esc(LS.err)}</div>` : ''}
-      <div class="row"><label class="f" style="flex:1">Porta<input type="number" value="${LS.port}" min="1024" max="65535" onchange="A.labSet('port',+this.value)"></label><button class="btn primary" data-busy="lab-connect" onclick="A.labConnect()">${LS.status ? 'Actualizar' : 'Ligar'}</button></div>
-      ${LS.status ? `<button class="btn sm" data-busy="lab-cat" onclick="A.labCatalog()">Exportar catálogo do motor (diagnóstico)</button>` : ''}
-    </div>
-    <div class="panel"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Experiências</h3>${LS.status ? '<button class="btn sm" onclick="A.labJobs()">↻</button>' : ''}</div>
-      ${LS.jobs.length ? LS.jobs.map(j => { const st = { complete: L('concluída', 'finished'), running: L('a correr', 'running'), queued: L('em fila', 'queued'), error: L('erro', 'error'), cancelled: L('cancelada', 'cancelled') }[j.status] || j.status;
-        return `<button class="jobitem ${LS.job && LS.job.id === j.id ? 'on' : ''}" onclick="A.labOpen('${esc(j.id)}')"><b>${esc(j.name || j.id)}</b><span class="st ${esc(j.status)}">${esc(st)}</span><span class="small">${j.completed || 0}/${j.total || 0} jogos</span><div class="small muted">${j.created ? new Date(j.created * 1000).toLocaleString('pt-PT') : ''}</div></button>`; }).join('') : `<p class="small muted">${LS.status ? 'Ainda não há experiências no Tactics Lab.' : 'Ligue-se para ver as experiências.'}</p>`}
-    </div>` : `<div class="panel"><h3>Ligação directa</h3><p class="small">Na <b>app instalada</b> (Windows) a app liga-se ao Tactics Lab, lista as experiências, corre mais jogos e exporta .fmf. No browser, importe o JSON exportado de uma experiência.</p></div>`;
-  return `<div class="top"><div><h2>Laboratório — motor do FM27</h2><p class="muted small" style="margin:0">Testa táticas com o motor de jogo original através do <a href="https://github.com/lqf0624/fm-tactics-lab" target="_blank" rel="noopener">FM Tactics Lab</a> (MIT) e decide com estatística, não com palpites.</p></div>
-    <label class="btn">Importar experiência (.json)<input type="file" accept=".json" hidden onchange="A.labImport(this)"></label></div>
-  <div class="grid" style="grid-template-columns:minmax(280px,340px) 1fr;gap:16px;align-items:start">
-    <div class="grid">${left}<div class="panel"><h3>Como usar</h3>${howto}</div></div>
-    <div class="grid">${LS.job ? vLabResults(LS.job) : `<div class="panel empty"><h3>Sem experiência aberta</h3><p>${DESKTOP ? 'Ligue-se ao Tactics Lab e escolha uma experiência à esquerda' : 'Importe o JSON de uma experiência'}.</p></div>`}</div>
-  </div>`;
+// Plugin inside FM: the app installs it (the DLL ships inside the app). FMB.plugin = result of the native plugin_status.
+function pluginHTML() {
+  const p = FMB.plugin;
+  if (!p) return '';
+  const msg = !p.fm_dir ? L('Não encontrei o FM27 nas pastas do Steam.', 'FM27 not found in the Steam folders.')
+    : !p.bepinex ? L('Falta o BepInEx 6 no FM27 (o instalador do FM27 Assistant instala-o).', 'BepInEx 6 is missing in FM27 (the FM27 Assistant installer sets it up).')
+    : p.up_to_date ? L(`Plugin v${p.version} instalado no FM27.`, `Plugin v${p.version} installed in FM27.`)
+    : p.installed ? L(`Há uma versão mais recente do plugin (v${p.version}).`, `A newer plugin is available (v${p.version}).`)
+    : L('O plugin ainda não está instalado no FM27.', 'The plugin is not installed in FM27 yet.');
+  const can = p.fm_dir && p.bepinex && !p.up_to_date;
+  return `<div class="notice small${p.up_to_date ? '' : ' warn'}"><b>${msg}</b>${p.fm_dir ? ` <span class="muted">${esc(p.fm_dir)}</span>` : ''}
+    ${can ? `<div class="row" style="margin-top:6px"><button class="btn primary sm" data-busy="plugin" onclick="A.pluginInstall()">${p.installed ? L('Actualizar o plugin', 'Update the plugin') : L('Instalar o plugin no FM27', 'Install the plugin in FM27')}</button><span class="muted">${L('Com o FM fechado; depois abra o FM.', 'With FM closed; then start FM.')}</span></div>` : ''}
+    ${!p.fm_dir ? `<label class="f" style="margin-top:6px">${L('Pasta do FM27', 'FM27 folder')}<input type="text" value="${esc(ST.fmDir || '')}" placeholder="D:\\SteamLibrary\\steamapps\\common\\Football Manager 27" onchange="A.pluginDir(this.value)"></label>` : ''}</div>`;
 }
 
 ;
@@ -5910,7 +5755,7 @@ function vLab() {
 // Capture new ids with the plugin's EVENTS command (do the action by hand in FM, then read what FM sent).
 // ============================================================
 const FMB_IDS = {
-  builtFor: 'FM27 (ids captured with fm27-assistant 3.1.x)',
+  builtFor: 'FM27 27.1 (verified with Tactical Bible Bridge 0.4)',
   prop: { name: 1851878757, slots: 1919628150, selection: 1098208873 },
   ev: { place: 826434931 },
   key: { slot: 1414752632, pos: 1835167823, person: 1886157170, sel: 1883858041, personId: 1685218662, number: 1886680684, payload: 1903577654, selIdx: 1635149634 },
@@ -5931,18 +5776,37 @@ const FMB_IDS = {
     ev2: { target: 1249537108 },
     target: { mixed: 0, short: 1, nearPost: 2, farPost: 3, edge: 4, centre: 5 },
     targetLabel: { 0: 'Mixed', 1: 'Short', 2: 'Near Post', 3: 'Far Post', 4: 'Edge of Area', 5: 'Centre' },   // FM English
-    // decoded, not wired yet (need the current state: see bridge/README.md)
+    // ---- routines (corner instructions per slot). Read with READAT auto (plugin ≥ 0.3, Set Pieces screen open in FM).
+    routine: {
+      prop: 1867869768,                       // the routine shown on FM's Set Pieces screen (tab + attacking/defending)
+      kind: 1398883404, side: 1919054668,     // routine kind (5 att corners, 0 def corners, 6 att FK, 1 def FK, 9 throw-ins); side 1 att / 2 def
+      inBox: 1750096198, outBox: 945304884,   // lists of groups
+      group: 1114920816, slots: 1752528242,   // group id; its slots
+      slot: 1883858041, name: 1851878757, person: 1886157170, current: 1750627616, options: 1833723970, optItem: 1383036740, option: 1750627616,
+      ev: 1633039705,                         // set one slot's instruction: { label, { group, slot, option, kind, 1279880290: 0 } }
+      flag: 1279880290,
+    },
+    kinds: { attCorner: 5, defCorner: 0, attFK: 6, defFK: 1, throwIn: 9 },
+    // app plan role -> FM option ids, in order of preference (ids are language-independent; verified FM27 EN, see bridge/README.md)
+    attRole: { far: [6, 9, 4], near: [5, 8, 4], centre: [4], spot: [4, 11], edge: [7, 10], short: [12], back: [2, 3] },
+    defRole: { zn: [7, 3], zc: [9, 8, 10], zf: [11, 4], m: [6], de: [12], o0: [2, 13, 14], o1: [14, 13, 2] },
+    // decoded, not wired yet
     todo: {
       penaltyMove: 1649488964,   // { 1277188162: { sel: currentIndex, person }, 1782997593: newIndex }
       listMove: 1144009829,      // { 1277188162: { kind, list, sel: currentIndex, person }, 1782997593: newIndex } (kind 9 = long throws)
-      slotSwap: 1449477207,      // swaps two corner slots (full slot state): not replayed
-      slotInstruction: 1633039705, // { label, { 1114920816: group, 1883858041: slot, 1750627616: option, 1398883404: kind (5 att / 0 def corners), 1279880290: 0 } }
-      kinds: { corner: 5, freeKick: 6, longThrow: 9, defCorner: 0 },
-      // state of the set-piece tab currently open in FM (found with SAMPLE)
-      read: { routine: 1867869768, takers: 1786266473, pool: 1852847988, type: 1668375608 },
-      attOptions: { goForward: 4, attackNearPost: 5, attackEdge: 7 },          // others in the list: Attack Far Post, Lurk Near/Far Post, Mark Keeper (ids unconfirmed)
-      defOptions: { goBack: 1, stayForwardCentre: 2, playerMark: 6, zonalFarPost6yd: 11, edgeOfArea: 12 },
+      slotMove: 1449477207,      // move an instruction to another group/position (see bridge/README.md)
     },
+  },
+  // ---- recruitment (decoded and verified from the bridge, see bridge/README.md)
+  search: { pairs: '825307168=98;1198877028=1;1719300978=1;1954115685=0', text: 1851878757, people: 1886547059, uniqueId: 1970170212 },
+  action: { ev: 44, pairs: (id) => `825307168=1;1198877028=1;1633904996=${id}`, shortlistAdd: 1097488485, shortlistRemove: 1500280650 },
+  focus: {
+    pairs: (c, id) => `825307168=85;1198877028=1;1348620377=${c.manager};1769566810=${c.team};1919314276=${id}`,
+    info: (c) => `825307168=97;1198877028=1;1348620377=${c.manager};1769566810=${c.team}`,
+    name: 1851878757, ageMin: 1394625906, ageMax: 929909872, ca: 1346584898, pa: 1347436866, level: 1298233430,
+    caStep: 1517250124, paStep: 1431517038, area: 1817143629, addArea: 0, areas: 1986161206, confirm: 55,
+    list: 1953983593, remove: 53, id: 1919314276,
+    nation: (natId) => 167772160 + natId,   // FM NationReference id = fmsave nation_id + 0x0A000000
   },
   // FM position bits (low 20 bits) -> app slot base
   posBits: [[1, 'GK'], [2, 'SW'], [4, 'DR'], [8, 'DL'], [16, 'DC'], [32, 'WBR'], [64, 'WBL'], [128, 'DM'], [256, 'MR'], [512, 'ML'], [1024, 'MC'], [2048, 'AMR'], [4096, 'AML'], [8192, 'AMC'], [16384, 'ST']],
@@ -5979,11 +5843,13 @@ const FMB = {
       return (FMB.state = { ok: true, ready: /ready|prêt/.test(p), version, fm, plugin: FMB.pluginName(), port: FMB.port });
     } catch (e) { return (FMB.state = { ok: false, err: String(e.message || e) }); }
   },
-  async read(reqs) {   // reqs: [[type, pairs, prop]] -> [json|null]
+  // reqs: [[type, pairs, prop]] -> [json|null]. at = 'auto': read under the node of FM's own open screen (plugin ≥ 0.3),
+  // needed for data that depends on the screen's view (e.g. the set-piece routine).
+  async read(reqs, at) {
     const out = [];
     for (let i = 0; i < reqs.length; i += 60) {
       const chunk = reqs.slice(i, i + 60);
-      const r = await FMB.ok('READ ' + chunk.map(q => `FM.UI.${q[0]}|${q[1]}|${q[2]}`).join(';;'), 20000);
+      const r = await FMB.ok((at ? `READAT ${at} ` : 'READ ') + chunk.map(q => `FM.UI.${q[0]}|${q[1]}|${q[2]}`).join(';;'), 20000);
       const parts = r.split('\u001e');
       chunk.forEach((_, j) => {
         let p = parts[j] || 'ERR';
@@ -5994,34 +5860,6 @@ const FMB = {
     return out;
   },
   send(ev, refType, pairs, rec) { return FMB.ok(`SENDJ ${ev} FM.UI.${refType} ${pairs} ${JSON.stringify(rec)}`); },
-  /** Full state of each set-piece tab (switches the tab itself, reads twice, restores the tab). For mapping. */
-  async dumpSetPieces() {
-    const c = await FMB.context(), S = FMB_IDS.sp, R = S.todo.read, pairs = S.pairs(c), sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    const NOISE = new Set([1110849335, 1648775545, 1932870466, 1227978093, 1748388691, 1498624628, 1850421847]);   // help texts + pitch layout
-    const strip = (v) => Array.isArray(v) ? v.map(strip) : (v && typeof v === 'object')
-      ? (v.entries ? { ...v, entries: v.entries.filter(e => !NOISE.has(e[0])).map(e => [e[0], e[1], strip(e[2])]) } : v) : v;
-    const flagProps = [1094150473, 1684567637, 846214501, 1128877878, 1633050961, 1664177205];
-    const tabs = [[0, 'Corners'], [1, 'Shooting Range'], [2, 'Attacking Third']];
-    const setType = (n, label) => FMB.ok(`WRITE FM.UI.SetPieceReference|${pairs}|${R.type} ${JSON.stringify({ type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.number, 'SI.Core.DynamicNumber', String(n)], [FMB_IDS.key.payload, 'System.String', label]] })}`);
-    const empty = (routine) => { const g = FMB.field(routine, 1750096198); return !FMB.items(g).some(x => FMB.items(FMB.field(x, 1752528242)).length) && !FMB.items(FMB.field(routine, 945304884)).some(x => FMB.items(FMB.field(x, 1752528242)).length); };
-    const read = () => FMB.read([['SetPieceReference', pairs, R.routine], ['SetPieceReference', pairs, R.takers], ['SetPieceReference', pairs, R.type], ...flagProps.map(f => ['SetPieceReference', pairs, f])]);
-    const before = (await FMB.read([['SetPieceReference', pairs, R.type]]))[0];
-    const out = { version: 2, tabs: {} };
-    try {
-      for (const [n, label] of tabs) {
-        await setType(n, label); await sleep(900);
-        await read(); await sleep(900);                 // first read may be FM's placeholder
-        const [routine, takers, type, ...flags] = await read();
-        out.tabs[label] = { emptyRoutine: empty(routine), flags: Object.fromEntries(flagProps.map((f, i) => [f, flags[i]])), type, takers: strip(takers), routine: strip(routine) };
-      }
-    } finally {
-      const n = before && FMB.num(FMB.field(before, FMB_IDS.key.number), 0), l = before && FMB.field(before, FMB_IDS.key.payload);
-      if (before) { try { await setType(n, l); } catch (e) {} }
-    }
-    return JSON.stringify(out);
-  },
-  // ---- screen sampling (FM27Bridge only: SAMPLE 1 logs every channel the FM UI shows to %APPDATA%\\FM27Scout\\bridge_data.txt)
-  async sample(on) { if (FMB.port !== 27027) throw new Error(L('Só com o FM27Bridge (FM27 Assistant).', 'Only with FM27Bridge (FM27 Assistant).')); await FMB.ok('SAMPLE ' + (on ? 1 : 0)); FMB.sampling = on; },
   // ---- recorder: capture what FM sends while you change a setting by hand (to add new actions / re-check after a patch)
   async recStart() { await FMB.ok('RECORD 1'); await FMB.ok('EVENTS'); FMB.rec = { on: true, since: Date.now(), out: '' }; },
   async recStop() {
@@ -6091,9 +5929,9 @@ const FMB = {
     if (right.length) await FMB.send(S.ev.addRight, 'SetPieceReference', pairs, asList(right));
   },
   /** Applies the set-piece plan: corner + direct free-kick takers per foot, corner technique. Returns lines describing what was done. */
-  async applySetPieces(plan) {
-    const c = await FMB.context(), S = FMB_IDS.sp;
-    const personOf = await FMB.personsOf(c);
+  /** Takers (corners + direct free kicks, per foot), corner technique and aim. Returns lines describing what was done. */
+  async applyTakers(c, plan, personOf) {
+    const S = FMB_IDS.sp;
     const field = plan.xi.filter(x => x.group !== 'GK' && x.p.meta && personOf[x.p.meta.uid]);
     if (!field.length) throw new Error(L('Nenhum jogador do XI encontrado no FM: o plantel tem de vir do save do clube que treina.', 'No XI player found in FM: the squad must come from the save of the club you manage.'));
     // best 2 per foot (players with "either" foot count for both); without foot data, the best overall go in both lists
@@ -6119,6 +5957,169 @@ const FMB = {
       [FMB_IDS.key.payload, 'System.String', S.targetLabel[tz]], [FMB_IDS.key.number, 'SI.Core.DynamicNumber', String(tz)]] });
     done.push(air ? L('Cantos: procurar o 2.º poste', 'Corners: aim for the far post') : L('Cantos: curtos', 'Corners: short'));
     return done;
+  },
+  /** Routines need our plugin (READAT, 0.3+); FM27Bridge (27027) or older plugins can only do the takers. */
+  canRoutines() {
+    const st = FMB.state || {}; if (FMB.port === 27027 || !st.version) return false;
+    const [a, b] = String(st.version).split('.').map(Number); return a > 0 || b >= 3;
+  },
+  /** The routine shown on FM's Set Pieces screen: { kind, side, slots: [{ group, slot, name, person, option, label, options: [{ id, label }] }] }
+   *  or null when the screen isn't open (FM answers with its empty default, kind -1). */
+  async readRoutine(c) {
+    const R = FMB_IDS.sp.routine;
+    const [r] = await FMB.read([['SetPieceReference', FMB_IDS.sp.pairs(c), R.prop]], 'auto');
+    const kind = FMB.num(FMB.field(r, R.kind), -1);
+    if (!r || kind < 0) return null;
+    const optOf = (rec) => { const inner = FMB.field(rec, FMB_IDS.key.number); return { id: FMB.num(FMB.field(inner, R.option), -1), label: FMB.field(rec, FMB_IDS.key.payload) || '' }; };
+    const slots = [];
+    [R.inBox, R.outBox].forEach(k => FMB.items(FMB.field(r, k)).forEach(g => {
+      const group = FMB.num(FMB.field(g, R.group), -1);
+      FMB.items(FMB.field(g, R.slots)).forEach(s => {
+        const cur = optOf(FMB.field(s, R.current));
+        slots.push({ group, slot: FMB.num(FMB.field(s, R.slot), -1), name: FMB.field(s, R.name) || '', person: FMB.pair(FMB.field(s, R.person), FMB_IDS.key.personId),
+          option: cur.id, label: cur.label, options: FMB.items(FMB.field(s, R.options)).map(o => optOf(FMB.field(o, R.optItem))).filter(o => o.id >= 0) });
+      });
+    }));
+    return { kind, side: FMB.num(FMB.field(r, R.side), 0), slots };
+  },
+  /** Sets one slot's instruction. kind = routine kind (5 att corners, 0 def corners): writes don't depend on the view FM shows. */
+  setInstruction(c, kind, s, opt) {
+    const R = FMB_IDS.sp.routine, N = (k, v) => [k, 'SI.Core.DynamicNumber', String(v)];
+    return FMB.send(R.ev, 'SetPieceReference', FMB_IDS.sp.pairs(c), { type: 'SI.Bindable.DynamicReference', entries: [
+      [FMB_IDS.key.payload, 'System.String', opt.label],
+      [FMB_IDS.key.number, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [
+        N(R.group, s.group), N(R.slot, s.slot), N(R.option, opt.id), N(R.kind, kind), N(R.flag, 0)] }]] });
+  },
+  /** Applies the app's corner plan to the routine FM shows (attacking or defending corners), slot by slot:
+   *  FM fills each slot with a player from its own rankings, so each slot gets the instruction the app planned for that player. */
+  async applyRoutine(c, plan, routine, personOf) {
+    const S = FMB_IDS.sp, att = routine.kind === S.kinds.attCorner;
+    const rows = att ? plan.attack : plan.defend, prefs = att ? S.attRole : S.defRole;
+    const roleOf = {};     // FM person -> { prefs, row }
+    rows.forEach(r => {
+      if (r.k === 'taker' || !r.x || !r.x.p.meta) return;
+      const person = personOf[r.x.p.meta.uid]; if (!person) return;
+      const key = r.k.replace(/^back\d$/, 'back').replace(/^m\d$/, 'm');
+      if (prefs[key]) roleOf[person] = { ids: prefs[key], row: r };
+    });
+    const done = [], kept = [];
+    for (const s of routine.slots) {
+      const want = roleOf[s.person]; if (!want) continue;
+      delete roleOf[s.person];
+      const opt = want.ids.map(id => s.options.find(o => o.id === id)).find(Boolean);
+      const who = shortName(want.row.x.p);
+      if (!opt) { kept.push(`${who} (${want.row.n})`); continue; }
+      if (opt.id !== s.option) await FMB.setInstruction(c, routine.kind, s, opt);
+      done.push(`${who}: ${opt.label}`);
+    }
+    const title = att ? L('Canto ofensivo', 'Attacking corner') : L('Canto defensivo', 'Defending corner');
+    const out = [`${title}: ${done.join(' · ') || L('nada a mudar', 'nothing to change')}`];
+    if (kept.length) out.push(L(`${title}: sem instrução compatível na categoria do FM para `, `${title}: no matching instruction in FM's category for `) + kept.join(', '));
+    const missing = Object.values(roleOf).map(v => shortName(v.row.x.p));   // planned players FM didn't put in any slot
+    if (missing.length) out.push(L(`${title}: o FM não escalou `, `${title}: FM didn't put `) + missing.join(', ') + L(' nesta rotina (escolhe pelos seus rankings)', ' in this routine (it picks from its own rankings)'));
+    return out;
+  },
+  /** Set pieces in FM: takers, then the attacking and defending corner routines. The routines are read from FM's Set Pieces
+   *  screen, so the user opens it and switches Attacking/Defending when asked (say(text) shows the prompt). */
+  async applySetPieces(plan, say = () => {}) {
+    await FMB.status(true);
+    const c = await FMB.context(), S = FMB_IDS.sp, sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const personOf = await FMB.personsOf(c);
+    say(L('A aplicar os marcadores', 'Applying the takers'));
+    const done = await FMB.applyTakers(c, plan, personOf);
+    if (!FMB.canRoutines()) { done.push(L('Rotinas dos cantos: precisam do Tactical Bible Bridge 0.3 ou mais recente.', 'Corner routines: need Tactical Bible Bridge 0.3 or newer.')); return done; }
+    const need = new Set([S.kinds.attCorner, S.kinds.defCorner]);
+    const t0 = Date.now();
+    while (need.size && Date.now() - t0 < 120000) {
+      const r = await FMB.readRoutine(c);
+      if (r && need.has(r.kind)) { say(r.kind === S.kinds.attCorner ? L('A aplicar o canto ofensivo', 'Applying the attacking corner') : L('A aplicar o canto defensivo', 'Applying the defending corner'));
+        done.push(...await FMB.applyRoutine(c, plan, r, personOf)); need.delete(r.kind); continue; }
+      say(!r ? L('No FM, abra Táticas › Bolas paradas › Cantos', 'In FM, open Tactics › Set Pieces › Corners')
+        : need.has(S.kinds.defCorner) && r.kind === S.kinds.attCorner ? L('No FM, carregue em Defender (cantos)', 'In FM, click Defending (corners)')
+        : need.has(S.kinds.attCorner) && r.kind === S.kinds.defCorner ? L('No FM, carregue em Atacar (cantos)', 'In FM, click Attacking (corners)')
+        : L('No FM, abra o separador Cantos', 'In FM, open the Corners tab'));
+      await sleep(1200);
+    }
+    if (need.size) done.push(L('Rotinas: o tempo acabou antes de abrir ', 'Routines: timed out before opening ') + [...need].map(k => k === S.kinds.attCorner ? L('o canto ofensivo', 'the attacking corner') : L('o canto defensivo', 'the defending corner')).join(L(' e ', ' and ')) + L(' no FM.', ' in FM.'));
+    return done;
+  },
+  // ---- recruitment: FM search, shortlist, recruitment focus (scout assignment)
+  /** FM person id for a player of the save: FM's own search by name, confirmed by fmsave's unique_id. null if not found. */
+  async findPerson(name, uniq) {
+    const S = FMB_IDS.search, sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    await FMB.ok(`WRITE FM.UI.SearchReference|${S.pairs}|${S.text} ${JSON.stringify(['System.String', name])}`);
+    for (let i = 0; i < 10; i++) {
+      await sleep(350);
+      const [list] = await FMB.read([['SearchReference', S.pairs, S.people]]);
+      const ids = FMB.items(list).map(x => FMB.pair(x, FMB_IDS.key.personId)).filter(Boolean);
+      if (!ids.length) continue;
+      if (!uniq) return ids.length === 1 ? ids[0] : null;
+      const uq = await FMB.read(ids.map(id => ['PersonReference', `825307168=28;1198877028=1;${FMB_IDS.key.personId}=${id}`, S.uniqueId]));
+      const k = uq.findIndex(v => String(v) === String(uniq));
+      return k >= 0 ? ids[k] : null;
+    }
+    return null;
+  },
+  shortlistAdd(c, person) {
+    const A = FMB_IDS.action, P = (id) => ({ type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.personId, 'SI.Core.DynamicNumber', String(id)]] });
+    return FMB.send(A.ev, 'ActionReference', A.pairs(A.shortlistAdd), { type: 'SI.Bindable.DynamicReference', entries: [
+      [1853189474, 'SI.Core.DynamicNumber', '1'], [2004054900, 'System.Collections.Generic.List`1', [['System.String', '']]],
+      [1214805357, 'SI.Bindable.DynamicReference', P(c.manager)], [FMB_IDS.key.personId, 'SI.Bindable.DynamicReference', P(person)],
+      [1685218636, 'System.Collections.Generic.List`1', [['SI.Bindable.DynamicReference', P(person)]]],
+      [1936223853, 'System.String', ''], [1954115685, 'SI.Core.DynamicNumber', '0'], [1818719336, 'SI.Core.DynamicNumber', '0']] });
+  },
+  /** Adds the app's shortlist to FM's shortlist. say(text) shows progress. Returns { added: [names], missing: [names] }. */
+  async pushShortlist(list, say = () => {}) {
+    const c = await FMB.context(), out = { added: [], missing: [] };
+    for (const [i, p] of list.entries()) {
+      say(`${i + 1}/${list.length} · ${p.name}`, i / list.length);
+      const person = await FMB.findPerson(p.name, p.uniq);
+      if (!person) { out.missing.push(p.name); continue; }
+      await FMB.shortlistAdd(c, person); out.added.push(p.name);
+    }
+    return out;
+  },
+  /** FM's recruitment focuses: [{ id, name }]. */
+  async focusList(c) {
+    const F = FMB_IDS.focus;
+    const [list] = await FMB.read([['ScoutingInfoReference', F.info(c), F.list]]);
+    const ids = FMB.items(list).map(x => FMB.pair(x, F.id)).filter(x => x != null);
+    const names = ids.length ? await FMB.read(ids.map(id => ['RecruitmentFocusItemReference', F.pairs(c, id), F.name])) : [];
+    return ids.map((id, k) => ({ id, name: names[k] || '' }));
+  },
+  /** Creates a recruitment focus (scout assignment) in FM. o: { name, ageMin, ageMax, caStars, paStars, areas: [{ id, label }] }.
+   *  Fills FM's "new focus" form in the game (any position) and confirms it. Returns the new focus { id, name }. */
+  async createFocus(o, say = () => {}) {
+    const c = await FMB.context(), F = FMB_IDS.focus, P = F.pairs(c, -1), sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const W = (prop, v) => FMB.ok(`WRITE FM.UI.RecruitmentFocusItemReference|${P}|${prop} ${JSON.stringify(v)}`);
+    const E = (ev, v) => FMB.send(ev, 'RecruitmentFocusItemReference', P, v);
+    const num = (n) => ({ type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.number, 'SI.Core.DynamicNumber', String(n)], [FMB_IDS.key.payload, 'System.String', String(n)]] });
+    const [areas] = await FMB.read([['RecruitmentFocusItemReference', P, F.areas]]);
+    if (FMB.items(areas).length) throw new Error(L('Há um Recruitment Focus a meio no FM (com áreas escolhidas): termine-o ou cancele-o primeiro.', 'There is a Recruitment Focus half-created in FM (with areas chosen): finish or cancel it first.'));
+    const before = new Set((await FMB.focusList(c)).map(f => f.id));
+    say(L('Idade e capacidade', 'Age and ability'));
+    await W(F.ageMin, num(o.ageMin)); await W(F.ageMax, num(o.ageMax));
+    const stepTo = async (prop, ev, stars) => {      // half-star steps: value = 10 + 2 × stars
+      const target = Math.round(10 + 2 * stars);
+      for (let i = 0; i < 14; i++) {
+        const [r] = await FMB.read([['RecruitmentFocusItemReference', P, prop]]);
+        const v = FMB.num(FMB.field(r, F.level), target); if (v === target) return;
+        await E(ev, ['SI.Core.DynamicNumber', v < target ? '1' : '0']); await sleep(200);
+      }
+    };
+    await stepTo(F.ca, F.caStep, o.caStars); await stepTo(F.pa, F.paStep, o.paStars);
+    say(L('Áreas', 'Areas'));
+    for (const a of o.areas) {
+      await W(F.area, { type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.payload, 'System.String', a.label],
+        [FMB_IDS.key.number, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [[FMB_IDS.key.personId, 'SI.Core.DynamicNumber', String(a.id)]] }]] });
+      await E(F.addArea, null); await sleep(250);
+    }
+    await W(F.name, ['System.String', String(o.name).slice(0, 25)]); await sleep(300);
+    say(L('A confirmar', 'Confirming'));
+    await E(F.confirm, null); await sleep(900);
+    const made = (await FMB.focusList(c)).find(f => !before.has(f.id));
+    if (!made) throw new Error(L('O FM não criou o Recruitment Focus.', 'FM did not create the Recruitment Focus.'));
+    return made;
   },
   /** Places the app's XI into FM's active tactic, matching by position. Returns { placed, skipped[] }. */
   async applyXI(tactic, squad) {
@@ -6163,6 +6164,23 @@ const FMB = {
   },
 };
 
+// "Apply in FM" button for a screen (only in the installed app). Connected: primary button. Not connected: grey, opens
+// Settings and the tooltip says what is missing. kind: 'xi' (place the XI) | 'sp' (set pieces).
+function fmButton(kind) {
+  if (!DESKTOP) return '';
+  fmbRefresh(ST.view);
+  const st = FMB.state || {}, ready = !!(st.ok && st.ready);
+  const K = {
+    xi: ['bridge', 'A.bridgeXI()', L('Colocar XI no FM', 'Place XI in FM'), L('Põe os jogadores do teu XI na tática activa do FM.', 'Puts your XI into the active tactic in FM.')],
+    sp: ['bridge-sp', 'A.bridgeSetPieces()', L('Aplicar no FM', 'Apply in FM'), L('Aplica os marcadores e as rotinas de bolas paradas no FM. No FM, abra Táticas › Bolas paradas.', 'Applies the takers and set-piece routines in FM. In FM, open Tactics › Set Pieces.')],
+    shortlist: ['bridge-sl', 'A.fmShortlist()', L('Lista → FM', 'Shortlist → FM'), L('Junta os jogadores da tua lista à shortlist do FM.', 'Adds the players on your list to FM\'s shortlist.')],
+    focus: ['bridge-focus', 'A.focusOpen()', L('Observação no FM', 'Scout in FM'), L('Cria um Recruitment Focus (missão de observação) no FM a partir desta pesquisa.', 'Creates a Recruitment Focus (scouting assignment) in FM from this search.')],
+  }[kind];
+  const off = st.ok ? L('O FM está aberto mas ainda não carregou um jogo.', 'FM is open but has not loaded a game yet.')
+    : L('Precisa do plugin Tactical Bible Bridge dentro do FM (Definições › Integrações).', 'Needs the Tactical Bible Bridge plugin inside FM (Settings › Integrations).');
+  return `<button class="btn fm-btn${ready ? ' primary' : ''}" data-busy="${K[0]}" onclick="${ready ? K[1] : "A.go('settings')"}" title="${esc(ready ? K[3] : off)}"><span class="dot ${ready ? 'ok' : ''}" aria-hidden="true"></span>${K[2]}</button>`;
+}
+
 // called from views: refresh the bridge status in the background; re-render only if it changed and we're still on that view
 function fmbRefresh(view) {
   const before = JSON.stringify(FMB.state);
@@ -6179,7 +6197,21 @@ const A = {
   tab(v, tab) { ST.view = v; ST.tabs[v] = tab; save(); render(true); },
   theme(v) { ST.theme = v; applyTheme(); save(); render(); },
   // tática
-  async bridgeCheck() { await FMB.status(true); render(); },
+  async bridgeCheck() { await FMB.status(true); FMB.pluginChecked = false; render(); },
+  // the bridge plugin inside FM: status and install/update (the app carries the DLL)
+  async pluginCheck() {
+    if (!DESKTOP) return;
+    try { FMB.plugin = await window.__TAURI__.core.invoke('plugin_status', { customDir: ST.fmDir || null }); } catch (e) { FMB.plugin = null; }
+    if (ST.view === 'settings') render();
+  },
+  async pluginInstall() {
+    try {
+      FMB.plugin = await withBusy('plugin', L('A instalar o plugin no FM27', 'Installing the plugin in FM27'), () => window.__TAURI__.core.invoke('plugin_install', { customDir: ST.fmDir || null }));
+      toast(L('Plugin instalado. Abra o FM27 (ou reinicie-o) para o carregar.', 'Plugin installed. Start (or restart) FM27 to load it.'));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
+  pluginDir(v) { ST.fmDir = String(v || '').trim(); save(); A.pluginCheck(); },
   async bridgeXI() {
     if (players().length < 11) return toast(L('Precisa de pelo menos 11 jogadores no plantel', 'You need at least 11 players in the squad'));
     if (ST.tactic.slots.every(s => !s.pid)) return toast(L('Escolha o XI primeiro (Tática › Analisar).', 'Pick the XI first (Tactic › Analyse).'));
@@ -6196,25 +6228,12 @@ const A = {
     } catch (e) { toast(String(e.message || e)); }
     render();
   },
-  async bridgeSample() {
-    try { await FMB.sample(!FMB.sampling); toast(FMB.sampling ? L('A recolher: abra os ecrãs de bolas paradas no FM (todas as abas) e depois carregue em Parar.', 'Sampling: open the set-piece screens in FM (every tab), then press Stop.') : L('Feito: envie o ficheiro %APPDATA%\\FM27Scout\\bridge_data.txt', 'Done: send the file %APPDATA%\\FM27Scout\\bridge_data.txt')); }
-    catch (e) { toast(String(e.message || e)); }
-    render();
-  },
-  async bridgeDumpSP() {
-    try {
-      const out = await withBusy('bridge-dump', L('A ler o ecrã de bolas paradas', 'Reading the set-piece screen'), () => FMB.dumpSetPieces());
-      FMB.rec = { on: false, out }; await navigator.clipboard.writeText(out).catch(() => {});
-      toast(L('Copiado: estado do separador aberto no FM', 'Copied: state of the tab open in FM'));
-    } catch (e) { toast(String(e.message || e)); }
-    render();
-  },
   bridgeRecCopy() { navigator.clipboard.writeText((FMB.rec && FMB.rec.out) || '').then(() => toast(L('Copiado', 'Copied'))); },
   async bridgeSetPieces() {
     const plan = setPiecePlan(ST.tactic, players(), oppPlayers());
     if (!plan) return toast(L('Escolha o XI primeiro (Tática › Analisar).', 'Pick the XI first (Tactic › Analyse).'));
     try {
-      const done = await withBusy('bridge-sp', L('A aplicar as bolas paradas no FM', 'Applying set pieces in FM'), () => FMB.applySetPieces(plan));
+      const done = await withBusy('bridge-sp', L('A aplicar as bolas paradas no FM', 'Applying set pieces in FM'), () => FMB.applySetPieces(plan, (t) => busyUpdate('bridge-sp', { detail: t })), { detail: L('No FM, abra Táticas › Bolas paradas', 'In FM, open Tactics › Set Pieces') });
       ST.spDone = done; toast(L('Bolas paradas aplicadas no FM', 'Set pieces applied in FM'));
     } catch (e) { toast(String(e.message || e)); }
     render();
@@ -6279,54 +6298,6 @@ const A = {
   genUse(sim, tab) { const t = A.genTactic(); ST.tactic = t; ST.saved = ST.saved.filter(x => x.name !== t.name); ST.saved.unshift(JSON.parse(JSON.stringify(t))); ST.sugg = null; save();
     if (sim) return A.simOpen(); if (tab === 'training') return A.go('training'); A.tab('tactic', tab || 'analyze'); toast('Tática gerada carregada e guardada'); },
   genCopy() { const txt = sheetText(A.genTactic()); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Tática copiada — pronta para colar no fórum/Discord'), () => download('tatica-gerada.txt', txt, 'text/plain')); },
-  labSet(k, v) { labState()[k] = v; save(); },
-  async labConnect() {
-    const LS = labState(); if (BUSY['lab-connect']) return; LS.busy = true; LS.err = ''; render();
-    const ports = [LS.port, ...Array.from({ length: 16 }, (_, i) => 8765 + i)].filter((p, i, a) => a.indexOf(p) === i);
-    busyStart('lab-connect', 'A procurar o Tactics Lab', { p: 0 });
-    for (const [i, p] of ports.entries()) {
-      LS.port = p; busyUpdate('lab-connect', { p: i / ports.length, detail: 'porta ' + p });
-      try { const s = await labCall('GET', '/api/status', null, 400); if (s && s.engine) { LS.status = s; break; } } catch (e) { /* tenta a seguinte */ }
-    }
-    LS.busy = false; busyEnd('lab-connect');
-    if (!LS.status) { LS.err = 'Não encontrei o Tactics Lab. Abra-o primeiro (com o Steam aberto) e confirme a porta no endereço que ele mostra.'; LS.port = ports[0]; render(); return; }
-    save(); await A.labJobs();
-  },
-  async labJobs() { const LS = labState(); busyStart('lab-jobs', 'A ler as experiências do Tactics Lab'); try { const j = await labCall('GET', '/api/jobs?brief=1'); LS.jobs = (Array.isArray(j) ? j : []).sort((a, b) => (b.created || 0) - (a.created || 0)); LS.err = ''; } catch (e) { LS.err = e.message; LS.status = null; } busyEnd('lab-jobs'); render(); },
-  async labOpen(id) { const LS = labState(); try { LS.job = await withBusy('lab-open', 'A abrir a experiência', () => labCall('GET', '/api/jobs/' + id, null, 15000)); LS.err = ''; } catch (e) { LS.err = e.message; } render(); },
-  async labCancel(id) { try { await labCall('POST', '/api/cancel', { id }); toast('Cancelamento pedido'); setTimeout(() => A.labOpen(id), 800); } catch (e) { toast(e.message); } },
-  async labMore(id) {
-    const LS = labState(), n = LS.more || 100; if (BUSY['lab-more']) return;
-    busyStart('lab-more', L(`A pedir mais ${n} jogos ao motor do FM27`, `Asking the FM27 engine for ${n} more matches`), { detail: L('a preparar as táticas A e B', 'preparing tactics A and B') });
-    try {
-      const pkg = await labCall('GET', '/api/jobs/' + id + '/export', null, 8000);
-      const sc = pkg.scenarios || {}; if (!sc.B) throw new Error('Esta experiência não tem a tática B exportável.');
-      const used = ((pkg.provenance && pkg.provenance.seeds) || []); const start = used.length ? Math.max(...used) + 1 : 1;
-      const seeds = Array.from({ length: n }, (_, i) => start + i);
-      const body = { scenario: sc.B, seeds, event_details: false, name: `${(pkg.summary && pkg.summary.name) || 'Experiência'} · +${n}` };
-      if (sc.A) body.reference = sc.A;
-      const r = await labCall('POST', '/api/run', body, 15000);
-      busyEnd('lab-more'); toast(`${n} jogos em fila no motor do FM27`); await A.labJobs(); await A.labOpen(r.id);
-    } catch (e) { busyEnd('lab-more'); toast(e.message); LS.err = e.message; render(); }
-  },
-  async labFmf(id, g) {
-    if (BUSY['lab-fmf']) return;
-    busyStart('lab-fmf', L(`A exportar o .fmf da tática ${g}`, `Exporting tactic ${g}’s .fmf`), { detail: L('o próprio jogo gera e verifica o ficheiro', 'the game itself writes and verifies the file'), slow: L('o motor do FM27 está a serializar e a reler a tática — até 45 s', 'the FM27 engine is serialising and re-reading the tactic — up to 45 s'), slowAfter: 8 });
-    try {
-      const pkg = await labCall('GET', '/api/jobs/' + id + '/export', null, 8000);
-      const sc = pkg.scenarios && pkg.scenarios[g]; if (!sc) throw new Error(L('Tática ' + g + ' indisponível', 'Tactic ' + g + ' unavailable'));
-      const r = await labCall('POST', '/api/export-fmf', { side: 0, scenario: sc, name: `${(pkg.summary && pkg.summary.name) || 'Tatica'} ${g}`.slice(0, 90) }, 60000);
-      const bin = Uint8Array.from(atob(r.file_base64), c => c.charCodeAt(0));
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bin], { type: 'application/octet-stream' })); a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
-      toast('.fmf exportado e verificado pelo jogo — importe-o no FM27');
-    } catch (e) { toast(e.message); } finally { busyEnd('lab-fmf'); }
-  },
-  async labCatalog() {
-    busyStart('lab-cat', 'A exportar o catálogo do motor');
-    try { const cat = await labCall('GET', '/api/catalog', null, 8000), def = await labCall('GET', '/api/defaults', null, 8000);
-      download('tactics-lab-catalogo.json', JSON.stringify({ catalog: cat, defaults: def }, null, 1)); toast('Catálogo exportado'); } catch (e) { toast(e.message); } finally { busyEnd('lab-cat'); }
-  },
-  labImport(input) { const f = input.files[0]; if (!f) return; f.text().then(t => { try { ingestJSON(JSON.parse(t), f.name); } catch (e) { toast('JSON inválido'); } }); },
   lang(l) {
     ST.lang = LANG = l;
     // o relatório do gerador guarda as razões no idioma em que foi feito: recalcula-as no novo idioma
@@ -6379,10 +6350,32 @@ const A = {
   scoutTab(t) { scoutState().tab = t; save(); render(); },
   scoutOpen(id) { scoutState().open = id; render(); },
   scoutClose() { scoutState().open = null; render(); },
+  // ---- shortlist and scouting in FM (Tactical Bible Bridge)
+  async fmShortlist() {
+    const list = ST.shortlist || []; if (!list.length) return toast(L('A lista está vazia: use ☆ nos resultados.', 'The list is empty: use ☆ in the results.'));
+    try {
+      const r = await withBusy('bridge-sl', L('A juntar a lista à shortlist do FM', 'Adding the list to FM’s shortlist'), (prog) => FMB.pushShortlist(list, (t, p) => prog(p, t)));
+      toast(L(`${r.added.length} na shortlist do FM`, `${r.added.length} added to FM’s shortlist`) + (r.missing.length ? L(` · não encontrados: ${r.missing.join(', ')}`, ` · not found: ${r.missing.join(', ')}`) : ''));
+    } catch (e) { toast(String(e.message || e)); }
+  },
+  focusOpen() { if (!SCOUT.db) return; scoutState().focus = focusDefaults(scoutResults()); render(); },
+  focusClose() { scoutState().focus = null; render(); },
+  focusSet(k, v) { const d = scoutState().focus; if (!d) return; d[k] = v; if (k === 'ageMin' && d.ageMax < v) d.ageMax = v; if (k === 'ageMax' && d.ageMin > v) d.ageMin = v; if (k !== 'name') render(); },
+  focusArea(nat) { const d = scoutState().focus; if (!d) return; d.areas = d.areas.includes(nat) ? d.areas.filter(x => x !== nat) : [...d.areas, nat]; render(); },
+  async focusCreate() {
+    const d = scoutState().focus; if (!d || !d.areas.length) return;
+    const o = { name: d.name || 'Tactical Bible', ageMin: d.ageMin, ageMax: d.ageMax, caStars: d.caStars, paStars: d.paStars,
+      areas: d.areas.map(n => ({ id: FMB_IDS.focus.nation(n), label: SCOUT.nations[n] || '' })) };
+    try {
+      const made = await withBusy('bridge-focus', L('A criar a observação no FM', 'Creating the scouting assignment in FM'), (prog) => FMB.createFocus(o, (t) => prog(null, t)));
+      scoutState().focus = null; toast(L(`Recruitment Focus “${made.name}” criado no FM`, `Recruitment Focus “${made.name}” created in FM`));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
   scoutStar(id) {
     ST.shortlist = ST.shortlist || []; const i = ST.shortlist.findIndex(x => x.id === id);
     if (i >= 0) ST.shortlist.splice(i, 1);
-    else { const p = SCOUT.db && SCOUT.db.players.find(x => x.id === id); if (p) ST.shortlist.push({ id: p.id, name: p.name, age: p.age, club: p.club, posRaw: p.posRaw, ca: p.ca, pa: p.pa, value: p.value, wage: p.wage, end: p.end, pos: p.pos, natPos: p.natPos, a: {}, pers: {}, hid: {} }); }
+    else { const p = SCOUT.db && SCOUT.db.players.find(x => x.id === id); if (p) ST.shortlist.push({ id: p.id, uniq: p.uniq, nat: p.nat, name: p.name, age: p.age, club: p.club, posRaw: p.posRaw, ca: p.ca, pa: p.pa, value: p.value, wage: p.wage, end: p.end, pos: p.pos, natPos: p.natPos, a: {}, pers: {}, hid: {} }); }
     save(); render();
   },
   scoutExport() {
@@ -6474,7 +6467,6 @@ const NAV = [
   ['team', 'A minha equipa', '☰'],
   ['scout', 'Prospeção', '🔭'],
   ['tactic', 'Tática', '◎'],
-  ['lab', 'Laboratório', '⚗'],
   ['training', 'Treino', '◷'],
   ['bible', 'Bíblia', '◆'],
   ['settings', 'Definições', '⚙'],
@@ -6485,25 +6477,33 @@ const TABS = {
   bible: [['roles', 'Papéis'], ['ti', 'Instruções'], ['concepts', 'Conceitos & adversários'], ['btraining', 'Treino & Effectiveness']],
 };
 
+// Barra de topo ao estilo do FM: menu principal + estado + dados do jogo; por baixo, os separadores do ecrã (como no FM).
 function renderNav() {
-  const sq = players().length, op = oppPlayers().length;
-  return `<div class="brand"><div class="logo">FM27</div><div class="lbl"><b>Tactical Bible</b><span>v${VERSION}${DESKTOP ? ' · app' : ' · browser'}</span></div>
-      <button class="nav-mini" onclick="A.navMini()" title="${ST.ui.navMini ? 'Expandir menu' : 'Recolher menu'} (Ctrl+B)" aria-label="${ST.ui.navMini ? 'Expandir menu' : 'Recolher menu'}">${ST.ui.navMini ? '»' : '«'}</button></div>` +
-    NAV.map(([id, label, ic]) => `<button class="nav-btn ${ST.view === id ? 'active' : ''}" onclick="A.go('${id}')" title="${label}" aria-label="${label}"><span class="ic">${ic}</span><span class="lbl">${label}</span></button>`).join('') +
-    `<div id="busy" aria-live="polite"></div>
-    ${dataCard()}
-    <div class="aside-status">
-      <div><span class="dot ${sq ? 'ok' : ''}"></span>${sq ? `${L(`${sq} jogadores`, `${sq} players`)}${ST.myClub ? ' · ' + esc(ST.myClub) : ''}` : 'Sem plantel'}</div>
-      <div><span class="dot ${op ? 'ok' : ''}"></span>${op ? 'Adversário carregado' : 'Sem adversário'}</div>
-      ${DESKTOP ? `<div><span class="dot ${ST.auto.save && !ST.auto.saveErr ? 'ok' : ''}"></span>Save: ${SAVE_BUSY ? 'a ler…' : ST.auto.saveErr ? 'erro (ver Definições)' : ST.auto.save ? 'automático' : 'manual'}</div>
-      <div><span class="dot ${ST.auto.on && ST.f9Found ? 'ok' : ''}"></span>F9: ${!ST.f9Found ? 'plugin não encontrado' : ST.auto.on ? 'automático' : 'manual'}</div>` : ''}
+  const sq = players().length, op = oppPlayers().length, v = ST.view;
+  const fb = (typeof FMB !== 'undefined' && FMB.state) || {};
+  const stat = (on, label, tip) => `<span class="tb-stat" title="${esc(tip || label)}"><span class="dot ${on ? 'ok' : ''}"></span><span class="lbl">${label}</span></span>`;
+  const saveTip = DESKTOP ? 'Save: ' + (SAVE_BUSY ? L('a ler…', 'reading…') : ST.auto.saveErr ? L('erro (ver Definições)', 'error (see Settings)') : ST.auto.save ? L('automático', 'automatic') : 'manual')
+    + ' · F9: ' + (!ST.f9Found ? L('plugin não encontrado', 'plugin not found') : ST.auto.on ? L('automático', 'automatic') : 'manual') : '';
+  const fmTip = fb.ok ? (fb.ready ? L('FM ligado (Tactical Bible Bridge)', 'FM connected (Tactical Bible Bridge)') : L('FM aberto, à espera do jogo', 'FM open, waiting for the game')) : L('FM não ligado (plugin opcional, ver Definições)', 'FM not connected (optional plugin, see Settings)');
+  const main = NAV.filter(([id]) => id !== 'settings');
+  const tabs = TABS[v] ? TABS[v].map(([k, n]) => `<button role="tab" aria-selected="${ST.tabs[v] === k}" class="${ST.tabs[v] === k ? 'on' : ''}" onclick="A.tab('${v}','${k}')">${n}</button>`).join('')
+    : `<span class="tb-crumb">${(NAV.find(([id]) => id === v) || [, ''])[1]}</span>`;
+  return `<div class="tb-row">
+      <button class="tb-brand" onclick="A.go('home')" title="FM27 Tactical Bible v${VERSION}${DESKTOP ? ' · app' : ' · browser'}" aria-label="FM27 Tactical Bible"><span class="logo">FM27</span><span class="lbl">Tactical Bible</span></button>
+      <nav class="tb-nav" aria-label="${L('Menu', 'Menu')}">${main.map(([id, label, ic]) => `<button class="nav-btn ${v === id ? 'active' : ''}" onclick="A.go('${id}')" title="${label}" aria-label="${label}"${v === id ? ' aria-current="page"' : ''}><span class="ic" aria-hidden="true">${ic}</span><span class="lbl">${label}</span></button>`).join('')}</nav>
+      <div class="tb-right">
+        <div class="tb-status">
+          ${stat(sq, sq ? `${L(`${sq} jogadores`, `${sq} players`)}${ST.myClub ? ' · ' + esc(ST.myClub) : ''}` : 'Sem plantel', saveTip)}
+          ${stat(op, op ? 'Adversário carregado' : 'Sem adversário')}
+          ${DESKTOP ? stat(fb.ok && fb.ready, 'FM', fmTip) : ''}
+        </div>
+        ${dataCard()}
+        <div class="seg lang-seg" role="group" aria-label="Idioma">${[['en', 'EN'], ['pt', 'PT']].map(([k, n]) => `<button class="${LANG === k ? 'on' : ''}" onclick="A.lang('${k}')" aria-pressed="${LANG === k}">${n}</button>`).join('')}</div>
+        <button class="tb-icon ${v === 'settings' ? 'on' : ''}" onclick="A.go('settings')" title="Definições" aria-label="Definições">⚙</button>
+      </div>
     </div>
-    <div class="aside-foot"><div class="seg lang-seg" role="group" aria-label="Idioma">${[['en', 'EN'], ['pt', 'PT']].map(([k, n]) => `<button class="${LANG === k ? 'on' : ''}" onclick="A.lang('${k}')" aria-pressed="${LANG === k}">${n}</button>`).join('')}</div>
-      <div class="lbl" style="margin-top:8px">Arraste qualquer ficheiro (CSV, HTML, .fmf, .json) para a janela.</div></div>`;
-}
-
-function tabsHTML(view) {
-  return `<div class="tabs" role="tablist">${TABS[view].map(([k, n]) => `<button role="tab" aria-selected="${ST.tabs[view] === k}" class="${ST.tabs[view] === k ? 'on' : ''}" onclick="A.tab('${view}','${k}')">${n}</button>`).join('')}</div>`;
+    <div class="tb-sub" role="tablist">${tabs}</div>
+    <div id="busy" aria-live="polite"></div>`;
 }
 
 function render(scrollTop) {
@@ -6514,12 +6514,11 @@ function render(scrollTop) {
   if (!isSim) cancelAnimationFrame(SIM.raf);
   let body;
   if (v === 'home') body = vHome();
-  else if (v === 'team') body = tabsHTML('team') + (tab === 'squad' ? vSquad() : tab === 'gen' ? vGen() : tab === 'xi' ? vXI() : vOpp());
-  else if (v === 'tactic') body = tabsHTML('tactic') + (tab === 'analyze' ? vTactic() : tab === 'sim' ? vSim() : tab === 'plans' ? vGamePlans() : tab === 'setpieces' ? vSetPieces() : tab === 'sheet' ? vSheet() : vImport());
+  else if (v === 'team') body = (tab === 'squad' ? vSquad() : tab === 'gen' ? vGen() : tab === 'xi' ? vXI() : vOpp());
+  else if (v === 'tactic') body = (tab === 'analyze' ? vTactic() : tab === 'sim' ? vSim() : tab === 'plans' ? vGamePlans() : tab === 'setpieces' ? vSetPieces() : tab === 'sheet' ? vSheet() : vImport());
   else if (v === 'training') body = vTraining();
-  else if (v === 'lab') body = vLab();
   else if (v === 'scout') body = vScout();
-  else if (v === 'bible') body = tabsHTML('bible') + (tab === 'roles' ? vRoles() : tab === 'ti' ? vTI() : tab === 'concepts' ? vConcepts() : vBTraining());
+  else if (v === 'bible') body = (tab === 'roles' ? vRoles() : tab === 'ti' ? vTI() : tab === 'concepts' ? vConcepts() : vBTraining());
   else body = vSettings();
   main.innerHTML = body;
   document.querySelector('.app').classList.toggle('mini', !!ST.ui.navMini);
@@ -6530,7 +6529,6 @@ function render(scrollTop) {
   document.documentElement.lang = LANG;
   main.scrollTop = scrollTop ? 0 : y;
   if (isSim) simStart();
-  if (v === 'lab') labPoll();
   if (v === 'bible') initClips(); else stopClips();
 }
 
@@ -6579,12 +6577,12 @@ function dataButtons(size = '') {
 }
 function dataCard() {
   const at = ST.squad && ST.squad.at, sq = (ST.squad && ST.squad.players || []).length;
-  return `<div class="data-card" aria-label="${L('Dados do jogo', 'Game data')}">
-    <div class="data-h lbl">${L('Dados do jogo', 'Game data')}</div>
-    ${DESKTOP ? `<button class="btn primary sm data-btn" data-busy="save" onclick="A.saveNow()" title="${L('Ler o save agora (Ctrl+Shift+L)', 'Read the save now (Ctrl+Shift+L)')}" aria-label="${L('Ler o save agora', 'Read the save now')}"><span class="ic" aria-hidden="true">📥</span><span class="lbl">${L('Ler o save agora', 'Read the save now')}</span></button>
+  const when = sq ? L(`Plantel lido ${relTime(at)}`, `Squad read ${relTime(at)}`) : L('Ainda sem plantel', 'No squad yet');
+  const drop = L('Também pode arrastar qualquer ficheiro (CSV, HTML, .fmf, .json) para a janela.', 'You can also drag any file (CSV, HTML, .fmf, .json) into the window.');
+  return `<div class="data-card" role="group" aria-label="${L('Dados do jogo', 'Game data')}">
+    ${DESKTOP ? `<button class="btn primary sm data-btn" data-busy="save" onclick="A.saveNow()" title="${esc(L('Ler o save agora (Ctrl+Shift+L)', 'Read the save now (Ctrl+Shift+L)') + ' — ' + when)}" aria-label="${L('Ler o save agora', 'Read the save now')}"><span class="ic" aria-hidden="true">📥</span><span class="lbl">${L('Ler o save agora', 'Read the save now')}</span></button>
       <button class="btn sm data-btn" data-busy="f9" onclick="A.autoNow()" title="${L('Carregar último F9', 'Load latest F9')}" aria-label="${L('Carregar último F9', 'Load latest F9')}"><span class="ic" aria-hidden="true">⌨</span><span class="lbl">${L('Último F9', 'Latest F9')}</span></button>`
-    : `<button class="btn primary sm data-btn" onclick="A.pickFile()" title="${L('Abrir ficheiro do plantel (Ctrl+Shift+L)', 'Open squad file (Ctrl+Shift+L)')}" aria-label="${L('Abrir ficheiro do plantel', 'Open squad file')}"><span class="ic" aria-hidden="true">📂</span><span class="lbl">${L('Abrir ficheiro', 'Open file')}</span></button>`}
-    <div class="small muted lbl">${sq ? L(`Plantel lido ${relTime(at)}`, `Squad read ${relTime(at)}`) : L('Ainda sem plantel', 'No squad yet')}</div>
+    : `<button class="btn primary sm data-btn" onclick="A.pickFile()" title="${esc(L('Abrir ficheiro do plantel (Ctrl+Shift+L)', 'Open squad file (Ctrl+Shift+L)') + ' — ' + when + '. ' + drop)}" aria-label="${L('Abrir ficheiro do plantel', 'Open squad file')}"><span class="ic" aria-hidden="true">📂</span><span class="lbl">${L('Abrir ficheiro', 'Open file')}</span></button>`}
   </div>`;
 }
 
@@ -6607,8 +6605,6 @@ function decoratePanels(scope) {
 
 // ---------- ficheiros: rota única para tudo o que entra ----------
 function ingestJSON(d, name) {
-  const job = jobFromAny(d);
-  if (job) { labState().job = job; ST.view = 'lab'; render(true); toast(L('Experiência importada: ', 'Experiment imported: ') + (job.name || job.id)); return; }
   if (d.kind === 'fm27tb-tactic' && d.tactic) { ST.tactic = d.tactic; save(); A.go('tactic', 'analyze'); toast('Tática importada'); }
   else if (d.kind === 'fm27tb-all') { Object.assign(ST, { tactic: d.tactic || ST.tactic, squad: d.squad || ST.squad, opp: d.opp || ST.opp, saved: d.saved || [], myClub: d.myClub || ST.myClub }); save(); render(true); toast('Dados restaurados'); }
   else if (Array.isArray(d) || Array.isArray(d.players)) {
