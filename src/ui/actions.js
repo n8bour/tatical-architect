@@ -6,6 +6,46 @@ const A = {
   tab(v, tab) { ST.view = v; ST.tabs[v] = tab; save(); render(true); },
   theme(v) { ST.theme = v; applyTheme(); save(); render(); },
   // tática
+  async bridgeCheck() { await FMB.status(true); render(); },
+  async bridgeXI() {
+    if (players().length < 11) return toast(L('Precisa de pelo menos 11 jogadores no plantel', 'You need at least 11 players in the squad'));
+    if (ST.tactic.slots.every(s => !s.pid)) return toast(L('Escolha o XI primeiro (Tática › Analisar).', 'Pick the XI first (Tactic › Analyse).'));
+    try {
+      const r = await withBusy('bridge', L('A colocar o XI no FM', 'Placing the XI in FM'), () => FMB.applyXI(ST.tactic, players()));
+      toast(L(`XI colocado no FM (${r.placed} trocas)`, `XI placed in FM (${r.placed} swaps)`) + (r.skipped.length ? ' — ' + r.skipped.slice(0, 2).join('; ') : ''));
+    } catch (e) { toast(String(e.message || e)); }
+    FMB.status(true).then(() => render());
+  },
+  async bridgeRec() {
+    try {
+      if (FMB.rec && FMB.rec.on) { const n = await FMB.recStop(); toast(L(`${n} ordens gravadas`, `${n} orders recorded`)); }
+      else { await FMB.recStart(); toast(L('A gravar: mude a opção no FM e depois carregue em Parar.', 'Recording: change the option in FM, then press Stop.')); }
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
+  async bridgeSample() {
+    try { await FMB.sample(!FMB.sampling); toast(FMB.sampling ? L('A recolher: abra os ecrãs de bolas paradas no FM (todas as abas) e depois carregue em Parar.', 'Sampling: open the set-piece screens in FM (every tab), then press Stop.') : L('Feito: envie o ficheiro %APPDATA%\\FM27Scout\\bridge_data.txt', 'Done: send the file %APPDATA%\\FM27Scout\\bridge_data.txt')); }
+    catch (e) { toast(String(e.message || e)); }
+    render();
+  },
+  async bridgeDumpSP() {
+    try {
+      const out = await withBusy('bridge-dump', L('A ler o ecrã de bolas paradas', 'Reading the set-piece screen'), () => FMB.dumpSetPieces());
+      FMB.rec = { on: false, out }; await navigator.clipboard.writeText(out).catch(() => {});
+      toast(L('Copiado: estado do separador aberto no FM', 'Copied: state of the tab open in FM'));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
+  bridgeRecCopy() { navigator.clipboard.writeText((FMB.rec && FMB.rec.out) || '').then(() => toast(L('Copiado', 'Copied'))); },
+  async bridgeSetPieces() {
+    const plan = setPiecePlan(ST.tactic, players(), oppPlayers());
+    if (!plan) return toast(L('Escolha o XI primeiro (Tática › Analisar).', 'Pick the XI first (Tactic › Analyse).'));
+    try {
+      const done = await withBusy('bridge-sp', L('A aplicar as bolas paradas no FM', 'Applying set pieces in FM'), () => FMB.applySetPieces(plan));
+      ST.spDone = done; toast(L('Bolas paradas aplicadas no FM', 'Set pieces applied in FM'));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
+  },
   setName(v) { ST.tactic.name = v; save(); },
   setMent(v) { ST.tactic.ment = v; save(); render(); },
   setForm(phase, v) {

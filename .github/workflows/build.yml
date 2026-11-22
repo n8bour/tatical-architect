@@ -42,8 +42,9 @@ jobs:
           VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
           PKG=$(node -p "require('./package.json').version")
           CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
-          if [ "$VER" != "$PKG" ] || [ "$VER" != "$CARGO" ]; then
-            echo "::error::Versões diferentes: tauri.conf.json=$VER package.json=$PKG Cargo.toml=$CARGO"; exit 1
+          UI=$(sed -n "s/^const VERSION = '\(.*\)';/\1/p" src/ui/state.js)
+          if [ "$VER" != "$PKG" ] || [ "$VER" != "$CARGO" ] || [ "$VER" != "$UI" ]; then
+            echo "::error::Versões diferentes: tauri.conf.json=$VER package.json=$PKG Cargo.toml=$CARGO src/ui/state.js=$UI"; exit 1
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           if gh release view "v$VER" >/dev/null 2>&1; then
@@ -58,10 +59,6 @@ jobs:
         run: node tests/engine.test.cjs
       - name: Gerar app/index.html
         run: node build.mjs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: FM27-Tactical-Bible-HTML
-          path: app/index.html
       - id: p
         name: Escolher plataformas
         run: |
@@ -73,6 +70,7 @@ jobs:
 
   build:
     needs: test
+    timeout-minutes: 20
     if: needs.test.outputs.exists == 'false'
     strategy:
       fail-fast: false
@@ -122,11 +120,12 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # Portão de layout: percorre todos os ecrãs (6 larguras × 3 modos) com um plantel de 62 jogadores.
-  # Se houver uma sobreposição ou um erro de JavaScript, este job falha e o Release não é publicado.
+  # Testes de interface (Playwright), em paralelo com o build (~3 min vs ~4 min: não atrasam o release).
+  # Limite de 10 min: se algo encravar, falha em vez de bloquear.
   layout:
     needs: test
     if: needs.test.outputs.exists == 'false'
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -159,7 +158,8 @@ jobs:
       - name: Auditoria de idioma nos dois sentidos (vocabulário tirado do código)
         run: python tests/ui_lang_audit.py
 
-  # Publica o Release v<versão> (só se ainda não existir; build e layout têm de passar).
+
+  # Publica o Release v<versão> (só se ainda não existir; testes, build e layout têm de passar).
   release:
     needs: [test, build, layout]
     runs-on: ubuntu-24.04

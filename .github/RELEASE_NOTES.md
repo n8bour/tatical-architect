@@ -1,6 +1,6 @@
-## FM27 Tactical Bible 4.12.0
+## FM27 Tactical Bible 4.13.4
 
-- (descreva aqui as novidades desta versão)
+- **Copy set-piece state** now switches FM to each set-piece tab itself (corners, free kicks, throw-ins), reads each twice to skip FM's placeholder data, flags empty tabs, and restores the tab you had open.
 
-### Instalação
-Descarregue `…setup.exe` (instalador) ou `FM27-Tactical-Bible-portatil.exe` (corre sem instalar). O ficheiro `index.html` é a versão HTML que funciona no navegador, offline.
+### Installation
+Download `…setup.exe` (installer) or `FM27-Tactical-Bible-portatil.exe` (runs without installing).
