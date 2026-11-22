@@ -114,3 +114,40 @@ Shooting Range 1, Attacking Third 2 (the full tab list, with Wide 3, Deep 4, Mid
   toggle event `879773492` {`1265792339` in/out of possession, `1349481321` position bits, `1330991441` slot} ·
   tactic `1750627946` · confirm event `55` (null). List: `ScoutingInfoReference|825307168=97;…|1953983593` (focus refs);
   delete: event `53` on `ScoutingInfoReference` with the id. Create/list/delete verified (`bridge/dev/_focus*.mjs`).
+
+### Next opponent (verified FM27, used by My team › Opponent › Next opponent from FM)
+`TeamReference|825307168=28;<session>;1685218662=<my team>` property `1852130921` = next fixture (`1668247142` = the previous
+one) → `FixtureReference` whose `1717663572` / `1718119764` are the two teams (`1717859429` the date). Opponent's players:
+`TeamReference|…=<their team>` property `926359584` (list of `PersonReference`; `1400137537` is the staff). Each player's
+`PersonReference` `1970170212` = fmsave `unique_id` → the save database gives the attributes (52/52 matched for RB Salzburg).
+
+### Tactics (work in progress, FM27 EN, recorded 22 Nov)
+Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;1685218662=<team>`.
+- **Verified from the bridge** (seen on FM's screen): mentality = `WRITE …|1162170689 {1886680684: n, 1903577654: label}`
+  (options in `1280014444`: Very Defensive 1 … Balanced 4, Positive 5 …); move a position = event `21`
+  {`929121399` {`929121399` from-bits, `1769491558` in-possession, `857762170` slot}, `944851554` {`944851554` to-bits, `1769491558`}}.
+  In-possession bits = the app's `posBits`, plus `2^21` (left of a central pair) / `2^20` (right), e.g. DCL 2097168.
+- Slots: `1919628150` (11 records: `1414752632` slot, `1835167823` IP position, `1668237639` OOP position, `1886157170` player).
+  Out-of-possession positions use another bit set (32768, 2^35, 2^42 …): mapping still to do.
+- **Role (in possession)**: event `1467503190` {`1414752632` slot, `1349481322` {`1886680684` 1, `1903577654` role record
+  {`1349481322` role bit, `909713440` name, `1464367445` rating}}, `1265792339` True}. Role bits are global (ST: Deep-Lying
+  Forward 1024, Centre Forward 2048, Target Forward 262144, Poacher 524288, Channel Forward 2^31, False Nine 2^40); the
+  selected slot's role list (with names) is `2033407086`. Out-of-possession role change produced no event: to redo.
+- Team instructions: changing directness / line of engagement / defensive line wrote `1381059181`, `1749303654` and events
+  `1515149153`, `879515246`: to decode one at a time. Name `1851878757`, style `1836216183` (presets `1214728517`).
+
+### Tactic › Apply in FM (verified on FM's screen, plugin 0.4.2)
+- Left/right of a central pair: **left = 2^20, right = 2^21** (DCL = 16 + 1048576).
+- Role event `1467503190` works in and out of possession (`1265792339` True/False); role bits are 64-bit (plugin ≥ 0.4.2).
+  Read back: IP role = `930166885`[slot].`1698852728`; OOP role = `1798391651`[slot].`1349481322` minus the flags 2^20..2^23.
+  The app's role → FM bits table is `FMB_IDS.tactic.roles` (68 of 77 roles; the others weren't on the positions clicked).
+- Team instructions: event `862931569` = › next option, `1249276755` = ‹ previous; value = instruction id (1–30). The arrows
+  stop at the ends, and FM drops presses that arrive too fast (150 ms between presses). Table: `FMB_IDS.tactic.ti`
+  (instruction id, number of FM options, app option → FM option). Ids 2, 13 and 14 never appeared.
+- Out-of-possession formation: same move event with `1769491558` False (slot id in `857762170`); the slot's OOP position is `927294289`.
+- Not done yet: creating a new tactic slot.
+- **Create a new tactic** (verified on FM's screen; sequence from FM27 Assistant's TacticFm.cs): event `1412787285` (new), write the
+  style `1381059181` (10 = Clean Slate), wait ~3.5 s, event `1515149153` twice (Next), event `879515246` (confirm); the app then
+  applies the tactic on it. **Do not send event `90` first**: replaying the recorded wizard with it replaced the active tactic.
+  FM keeps at most 3 tactics (with 3 the app refuses). The list of tactics = the tactic menu `1949648203`, item id 0 ("Copy
+  Tactic") submenu `876950356` (the recruitment screen's list stays stale after a delete).

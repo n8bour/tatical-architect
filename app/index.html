@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FM27 Tactical Bible</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚽</text></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23b3131d'/><rect x='15' y='13' width='70' height='74' rx='3' fill='none' stroke='%23f3ead8' stroke-width='2.2'/><g fill='%23f6eedd'><circle cx='50' cy='81' r='4.6'/><circle cx='26' cy='68' r='4.6'/><circle cx='43' cy='70' r='4.6'/><circle cx='57' cy='70' r='4.6'/><circle cx='74' cy='68' r='4.6'/><circle cx='32' cy='52' r='4.6'/><circle cx='50' cy='55' r='4.6'/><circle cx='68' cy='52' r='4.6'/><circle cx='28' cy='32' r='4.6'/><circle cx='50' cy='28' r='4.6'/><circle cx='72' cy='32' r='4.6'/></g></svg>">
 <style>
 /* ============================================================
    Tema "Dark Paper" (por defeito) e "Paper" (claro), ao estilo FM27 / Jonukas Skin:
@@ -14,8 +14,8 @@
   --font-head:"Bahnschrift SemiCondensed","Bahnschrift","Arial Narrow","Roboto Condensed","Segoe UI",sans-serif;
   --bar:#b3131d; --bar-ink:#ffffff; --sub:#211f1c; --desk:#141311;
   --bg:#1a1917; --panel:#282622; --panel2:#322f2b; --line:#45403a; --text:#ece5d6; --muted:#a69e90;
-  --accent:#3f8ad8; --accent2:#6aa7e6; --accent-ink:#ffffff; --pitch:#2c5a36; --pitch2:#275131; --pitchline:rgba(255,255,255,.6);
-  --good:#52b25a; --warn:#e3a83f; --crit:#e5553f; --info:#5b9be0; --chip:#3a3631;
+  --accent:#c8202b; --accent2:#ff8f96; --accent-ink:#ffffff; --pitch:#2c5a36; --pitch2:#275131; --pitchline:rgba(255,255,255,.6);
+  --good:#52b25a; --warn:#e3a83f; --crit:#e5553f; --info:#b8ab92; --chip:#3a3631;
   --att-hi:#2f9e4f; --att-mid:#c9a227; --att-lo:#5d5850;
   --shadow:0 1px 0 rgba(0,0,0,.4),0 8px 20px rgba(0,0,0,.28);
   color-scheme: dark;
@@ -23,8 +23,8 @@
 :root[data-theme="light"]{
   --bar:#b3131d; --bar-ink:#ffffff; --sub:#efe8d8; --desk:#8b7558;
   --bg:#c8b594; --panel:#f5f0e4; --panel2:#ebe3d1; --line:#d6cbb3; --text:#211e19; --muted:#6c6353;
-  --accent:#2f74c0; --accent2:#1f5a99; --accent-ink:#ffffff; --pitch:#3a7a45; --pitch2:#347040; --pitchline:rgba(255,255,255,.8);
-  --good:#2e8b3e; --warn:#b7791f; --crit:#c2412d; --info:#3b6ea8; --chip:#e6dcc6;
+  --accent:#b3131d; --accent2:#8c0f17; --accent-ink:#ffffff; --pitch:#3a7a45; --pitch2:#347040; --pitchline:rgba(255,255,255,.8);
+  --good:#2e8b3e; --warn:#b7791f; --crit:#c2412d; --info:#7a6f5c; --chip:#e6dcc6;
   --att-hi:#2f8f48; --att-mid:#c79a1c; --att-lo:#cfc4ad;
   --shadow:0 1px 0 rgba(0,0,0,.18),0 8px 20px rgba(0,0,0,.18);
   color-scheme: light;
@@ -36,7 +36,7 @@ button,select,input,textarea{font:inherit;color:inherit}
 h1,h2,h3,h4{margin:0 0 .4em;line-height:1.2}
 h1{font-size:28px} h2{font-size:21px} h3{font-size:16px} h4{font-size:14px}
 p{margin:.3em 0 .7em}
-a{color:var(--accent)}
+a{color:var(--accent2)}
 main{overflow:auto;padding:22px 28px 60px}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;flex-wrap:wrap}
 .eyebrow{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700}
@@ -78,7 +78,7 @@ svg.pitch{width:100%;height:auto;display:block;border-radius:10px}
 .finding:first-child{border-top:0}
 .sev{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;color:#fff}
 .sev.crit{background:var(--crit)}.sev.warn{background:var(--warn)}.sev.info{background:var(--info)}.sev.good{background:var(--good)}
-.finding b{display:block}.finding .fix{font-size:12px;color:var(--accent);margin-top:2px}
+.finding b{display:block}.finding .fix{font-size:12px;color:var(--accent2);margin-top:2px}
 .ti-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
 .ti{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--panel)}
 .ti.changed{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
@@ -269,7 +269,7 @@ tr.cliprow td{background:var(--panel2)}
 .scout-table td:nth-child(2){white-space:normal;min-width:140px}
 .scout-table tr.click{cursor:pointer}.scout-table tr.click:hover td{background:var(--panel2)}
 .th-sort{background:none;border:0;font:inherit;font-weight:700;color:inherit;cursor:pointer;padding:0;text-transform:inherit;letter-spacing:inherit}
-.th-sort.on{color:var(--accent)}
+.th-sort.on{color:var(--accent2)}
 .star{background:none;border:0;font-size:16px;cursor:pointer;color:var(--muted);padding:0 4px}.star.on{color:#f5b301}
 .modal-back{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:40;display:grid;place-items:center;padding:20px}
 .modal{background:var(--panel);border-radius:14px;max-width:920px;width:100%;max-height:90vh;overflow:auto;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
@@ -4379,7 +4379,7 @@ function roleName(r) { return r ? (LANG === 'pt' && PT_ROLE_ID[r.id] ? PT_ROLE_I
 // ============================================================
 // Estado, persistência e utilitários
 // ============================================================
-const VERSION = '5.0.0';
+const VERSION = '5.1.0';
 
 const STORE_KEY = 'fm27tb.v1';
 
@@ -4543,7 +4543,7 @@ function pitchSVG(t, mode, selIdx, opts = {}) {
     const pos = mode === 'OOP' ? b : a;
     const role = ROLE_BY_ID[mode === 'OOP' ? s.oop : s.ip];
     const p = pmap[s.pid]; const sc = p ? slotScore(p, t, s) : null;
-    const fill = p ? fitColor(sc) : (mode === 'OOP' ? '#2d5f8f' : 'rgba(0,0,0,.42)');
+    const fill = p ? fitColor(sc) : (mode === 'OOP' ? '#3d4a5a' : 'rgba(0,0,0,.42)');
     if (mode === 'BOTH') g += `<line x1="${X(a.x)}" y1="${Y(a.y)}" x2="${X(b.x)}" y2="${Y(b.y)}" stroke="rgba(255,255,255,.5)" stroke-width=".5" stroke-dasharray="1.5 1"/>
       <circle cx="${X(b.x)}" cy="${Y(b.y)}" r="3.2" fill="none" stroke="#9cc9ff" stroke-width=".8"/>`;
     const sel = selIdx === i;
@@ -4822,14 +4822,15 @@ function vHome() {
   if (ps.length >= 11) { if (!ST.sugg) ST.sugg = suggestTactics(ps); const s0 = ST.sugg[0]; sugg = `<div class="panel"><h3>Sistema que melhor serve o plantel</h3><p><b>${esc(s0.tp.n)}</b> — pontuação ${s0.total} (XI ${s0.xiAvg}, estilo ${s0.fit}, profundidade ${s0.depth}).</p><div class="row"><button class="btn" onclick="A.tab('team','xi')">Ver ranking completo</button><button class="btn" onclick="A.useSuggestion(0)">Abrir no analisador</button></div></div>`; }
   let oppBox = '';
   if (op.length) { const rep = opponentReport(t, ps, op); ST._oppRep = rep; oppBox = `<div class="panel"><h3><span>Próximo adversário:</span> ${esc(rep.club || '')}</h3>${rep.plan.slice(0, 2).map(x => `<p class="small">• <b>${esc(TI_BY_KEY[x.ti].n)} → ${esc(TI_BY_KEY[x.ti].opts[x.v])}</b>: ${esc(x.why)}</p>`).join('') || '<p class="small muted">Sem ajustes necessários.</p>'}<button class="btn" onclick="A.tab('team','opp')">Ver relatório</button></div>`; }
-  return `<div class="top"><div><h1>Olá! Vamos preparar o próximo jogo.</h1><p class="muted">Três passos. Tudo corre neste computador${DESKTOP ? ' e o plantel actualiza sozinho quando carrega F9 no FM' : ''}.</p></div></div>
+  if (DESKTOP && !FMB.oppTried && SCOUT.db && FMB.state && FMB.state.ok && FMB.state.ready) { FMB.oppTried = true; setTimeout(() => A.oppFromFM(true), 0); }
+  return `<div class="top"><div><h1>Olá! Vamos preparar o próximo jogo.</h1><p class="muted">${DESKTOP ? L('Três passos. Tudo corre neste computador: o plantel vem do save e, com o FM aberto, o próximo adversário vem do jogo.', 'Three steps. Everything runs on this computer: the squad comes from your save and, with FM open, the next opponent comes from the game.') : 'Três passos. Tudo corre neste computador.'}</p></div></div>
   <div class="grid g3">
-    ${step(1, ps.length > 0, 'Plantel', ps.length ? `<b>${L(`${ps.length} jogadores`, `${ps.length} players`)}</b>${ST.myClub ? ' · ' + esc(ST.myClub) : ''}<br><span class="muted">${esc(ST.squad.source)}</span>` : (DESKTOP ? (ST.auto.save ? (ST.auto.saveErr ? 'Falta instalar o leitor de saves — veja Plantel.' : 'Grave o jogo no FM27: a app lê o save sozinha.') : ST.f9Found ? (ST.auto.on ? 'Carregue F9 no ecrã do plantel no FM27.' : 'Carregue F9 no FM27 e depois em “Carregar o último F9” — ou ligue o carregamento automático em Plantel.') : 'Ligue a leitura do save ou instale o plugin do F9 — veja Plantel.') : 'Leia o save com o fmsave online e arraste o CSV para aqui — ou experimente com o exemplo.'),
+    ${step(1, ps.length > 0, 'Plantel', ps.length ? `<b>${L(`${ps.length} jogadores`, `${ps.length} players`)}</b>${ST.myClub ? ' · ' + esc(ST.myClub) : ''}<br><span class="muted">${esc(ST.squad.source)}</span>` : (DESKTOP ? (ST.auto.save ? (ST.auto.saveErr ? 'Falta instalar o leitor de saves — veja Plantel.' : 'Grave o jogo no FM27: a app lê o save sozinha.') : L('Carregue em “Ler o save agora” (ou ligue a leitura automática em Plantel).', 'Press “Read the save now” (or turn on automatic reading in Squad).')) : 'Leia o save com o fmsave online e arraste o CSV para aqui — ou experimente com o exemplo.'),
       ps.length ? `<button class="btn" onclick="A.tab('team','xi')">Ver melhor XI</button>` : dataButtons() + `<button class="btn" onclick="A.tab('team','squad')">Como carregar</button>` + `<button class="btn" onclick="A.sampleSquad()">Usar exemplo</button>`)}
     ${step(2, true, 'Tática', `<div class="score-ring" style="gap:12px">${ring(au.overall, 64)}<div><b>${esc(tName(t))}</b><br><span class="muted">${esc(t.ipForm)} → ${esc(t.oopForm)} · ${esc(t.ment)}</span></div></div>`,
       (ps.length >= 11 ? `<button class="btn primary" onclick="A.tab('team','gen')">Gerar tática para o plantel</button>` : '') + `<button class="btn ${ps.length >= 11 ? '' : 'primary'}" onclick="A.tab('tactic','analyze')">Analisar</button><button class="btn" onclick="A.simOpen()">▶ Ver em campo</button>`)}
-    ${step(3, op.length > 0, 'Adversário', op.length ? `<b>${esc(ST._oppRep && ST._oppRep.club || ST.opp.source)}</b> carregado` : 'No FM27, abra o plantel do adversário e carregue <b>F9</b>. A app reconhece que é outro clube.',
-      `<button class="btn ${op.length ? '' : 'primary'}" onclick="A.tab('team','opp')">${op.length ? 'Ver relatório' : 'Como carregar'}</button>`)}
+    ${step(3, op.length > 0, 'Adversário', op.length ? `<b>${esc(ST._oppRep && ST._oppRep.club || ST.opp.source)}</b> carregado` : (DESKTOP ? L('Com o FM aberto, a app descobre o próximo jogo e lê o plantel do adversário do save.', 'With FM open, the app finds your next match and reads the opponent’s squad from the save.') : L('Carregue o plantel do adversário (CSV/HTML).', 'Load the opponent’s squad (CSV/HTML).')),
+      (DESKTOP ? `<button class="btn ${op.length ? '' : 'primary'}" data-busy="bridge-opp" onclick="A.oppFromFM()">${L('Próximo adversário do FM', 'Next opponent from FM')}</button>` : '') + `<button class="btn ${op.length || DESKTOP ? '' : 'primary'}" onclick="A.tab('team','opp')">${op.length ? 'Ver relatório' : 'Como carregar'}</button>`)}
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="panel"><h3>O que corrigir primeiro</h3>${top.length ? top.map(f => `<div class="finding"><div class="sev ${f.sev}">${f.sev === 'crit' ? '!' : '▲'}</div><div><b>${esc(f.title)}</b><span class="small">${esc(f.text)}</span>${f.fix ? `<div class="fix">→ ${esc(f.fix)}</div>` : ''}</div></div>`).join('') : '<p class="muted">Nada grave na tática. 👍</p>'}
@@ -4854,7 +4855,7 @@ function vSquad() {
       ${integrationsHTML(true)}
       <p class="small muted">Também aceita CSV/JSON do fmsave, FMPT Chief Analyst, FMLibreEditor, HTML com tabela e texto colado — basta arrastar para a janela.</p>
     </div>
-    <div class="panel"><textarea id="sqtext" placeholder="Arraste para aqui o CSV do plantel (fmsave ou F9 do FM View Exporter), ou cole o conteúdo…" ondragover="event.preventDefault()" ondrop="event.preventDefault();A.squadFile({files:event.dataTransfer.files})"></textarea>
+    <div class="panel"><textarea id="sqtext" placeholder="${L('Arraste para aqui o CSV do plantel (fmsave), ou cole o conteúdo…', 'Drag the squad CSV (fmsave) here, or paste its content…')}" ondragover="event.preventDefault()" ondrop="event.preventDefault();A.squadFile({files:event.dataTransfer.files})"></textarea>
       <div class="row" style="margin-top:8px"><button class="btn primary" onclick="A.squadText()">Ler texto</button>
       <label class="btn">Escolher ficheiro<input type="file" accept=".html,.htm,.txt,.csv,.tsv,.json" hidden onchange="A.squadFile(this)"></label>
       <label class="btn">Carregar como adversário<input type="file" accept=".html,.htm,.txt,.csv,.tsv" hidden onchange="A.squadFile(this,'opp')"></label></div>
@@ -4920,15 +4921,16 @@ function vXI() {
 // ---------- Relatório do adversário ----------
 function vOpp() {
   const op = oppPlayers();
+  if (DESKTOP && !FMB.oppTried && FMB.state && FMB.state.ok && FMB.state.ready) { FMB.oppTried = true; setTimeout(() => A.oppFromFM(true), 0); }
   if (!op.length) return `<div class="grid g2"><div class="panel"><h2>Relatório do adversário</h2>
       <p>Carrega o plantel do próximo adversário e a app compara setor a setor com o teu XI, diz quem são os perigosos e propõe ajustes à tua tática.</p>
-      <ol class="clean small"><li>No FM27, abre o plantel do adversário (com a mesma vista de atributos).</li><li>Carrega em <b>F9</b>. ${DESKTOP && ST.auto.on ? 'A app reconhece que é outro clube e carrega-o aqui sozinha.' : 'Arrasta o CSV para esta janela — se o clube for diferente do teu, entra como adversário.'}</li></ol>
-      <label class="btn primary">Escolher ficheiro do adversário<input type="file" accept=".csv,.html,.htm,.txt,.tsv" hidden onchange="A.squadFile(this,'opp')"></label></div>
+      ${DESKTOP ? `<p class="small">${L('Com o FM27 aberto (plugin em Definições › Integrações), a app descobre o teu próximo jogo e lê o plantel do adversário do save.', 'With FM27 open (plugin in Settings › Integrations), the app finds your next match and reads the opponent’s squad from the save.')}</p><div class="row"><button class="btn primary" data-busy="bridge-opp" onclick="A.oppFromFM()">${L('Próximo adversário do FM', 'Next opponent from FM')}</button></div>` : ''}
+      <p class="small muted" style="margin-top:10px">${L('Ou escolha um ficheiro (CSV/HTML) com o plantel deles.', 'Or choose a file (CSV/HTML) with their squad.')}</p><label class="btn">Escolher ficheiro do adversário<input type="file" accept=".csv,.html,.htm,.txt,.tsv" hidden onchange="A.squadFile(this,'opp')"></label></div>
       <div class="panel"><h3>O que vais ver</h3><ul class="clean small"><li>Velocidade e jogo aéreo dos centrais deles contra os teus avançados.</li><li>Laterais, criação no meio-campo, pressão, extremos, finalização e ataque aéreo.</li><li>Os 3 jogadores mais perigosos e as instruções de adversário a usar.</li><li>Um plano de ajustes que aplicas à tua tática com um clique e vês no campo animado.</li></ul></div></div>`;
   const rep = opponentReport(ST.tactic, players(), op); ST._oppRep = rep;
   const pct = (v) => v == null ? 0 : Math.max(0, Math.min(100, (v - 1) / 19 * 100));
   return `<div class="top"><div><h2><span>Relatório:</span> ${esc(rep.club || ST.opp.source)}</h2><p class="muted small" style="margin:0">${op.length} jogadores · onze provável escolhido pelos atributos (4-2-3-1). ${players().length ? 'O traço vertical é o teu XI.' : 'Carrega o teu plantel para comparar.'}</p></div>
-    <div class="row"><button class="btn" onclick="A.clearOpp()">Trocar adversário</button></div></div>
+    <div class="row">${DESKTOP ? `<button class="btn" data-busy="bridge-opp" onclick="A.oppFromFM()">${L('Actualizar do FM', 'Update from FM')}</button>` : ''}<button class="btn" onclick="A.clearOpp()">Trocar adversário</button></div></div>
   <div class="grid g2">
     <div class="panel"><h3>Setor a setor</h3>
       ${rep.sectors.map(s => `<div class="oppbar"><span>${esc(s.n)}</span><div class="t"><i style="width:${pct(s.tv)}%;background:${s.tv >= 14 ? 'var(--crit)' : s.tv <= 10.5 ? 'var(--good)' : 'var(--warn)'}"></i>${s.uv != null ? `<em style="left:${pct(s.uv)}%" title="Teu XI: ${s.uv.toFixed(1)}"></em>` : ''}</div><b>${s.tv != null ? s.tv.toFixed(1) : '—'}</b></div>`).join('')}
@@ -5297,7 +5299,7 @@ function squadTable(ps) {
   const th = (k, label) => `<th><button class="th-sort ${S.k === k ? 'on' : ''}" onclick="A.sqSort('${k}')">${label}${S.k === k ? (S.dir === 'asc' ? ' ▲' : ' ▼') : ''}</button></th>`;
   const badge = (v, inv) => v == null ? '<span class="muted">—</span>' : `<b class="v v${inv ? (v <= 6 ? 4 : v <= 10 ? 3 : v <= 14 ? 2 : 1) : (v >= 16 ? 4 : v >= 13 ? 3 : v >= 10 ? 2 : 1)}">${v}</b>`;
   const tabs = `<div class="seg" role="tablist" aria-label="${L('Colunas', 'Columns')}">${[['roles', L('Papéis', 'Roles')], ['ability', L('Habilidade e contrato', 'Ability and contract')], ['pers', L('Personalidade e ocultos', 'Personality and hidden')]].map(([k, n]) => `<button class="${mode === k ? 'on' : ''}" onclick="A.sqMode('${k}')" aria-pressed="${mode === k}">${n}</button>`).join('')}</div>`;
-  const note = (mode === 'ability' && !rich) || (mode === 'pers' && !richP) ? `<div class="notice small" style="margin:8px 0">${L('Estes dados vêm do save: leia o plantel com “Ler o save agora” (fmsave) para ver CA/PA, personalidade, atributos ocultos, contrato e valor. O F9 e outros CSV só trazem o que a vista exportar.', 'This data comes from the save: read the squad with “Read the save now” (fmsave) to see CA/PA, personality, hidden attributes, contract and value. F9 and other CSVs only include what the view exports.')}</div>` : '';
+  const note = (mode === 'ability' && !rich) || (mode === 'pers' && !richP) ? `<div class="notice small" style="margin:8px 0">${L('Estes dados vêm do save: leia o plantel com “Ler o save agora” (fmsave) para ver CA/PA, personalidade, atributos ocultos, contrato e valor. Outros CSV só trazem o que tiverem.', 'This data comes from the save: read the squad with “Read the save now” (fmsave) to see CA/PA, personality, hidden attributes, contract and value. Other CSVs only include what they contain.')}</div>` : '';
   let head, row;
   if (mode === 'ability') {
     head = `${th('ca', 'CA')}${th('pa', 'PA')}${th('lk', L('Prob. PA', 'PA chance'))}${th('value', L('Valor', 'Value'))}${th('wage', L('Salário', 'Wage'))}${th('end', L('Contrato até', 'Contract until'))}<th>${L('Estatuto', 'Status')}</th>`;
@@ -5331,7 +5333,7 @@ function vTactic() {
   const cats = Object.entries(au.scores);
   return `<div class="top"><div><h2>${esc(tName(ST.tactic))}</h2><p class="muted small" style="margin:0">Clique num jogador do campo para mudar papéis, jogador e instruções individuais.</p></div>
     <div class="row no-print">
-      ${fmButton('xi')}
+      ${fmButton('tacticnew')}${fmButton('tactic')}
       <button class="btn primary" onclick="A.simOpen()">▶ Ver em campo</button>
       <button class="btn" onclick="A.newTactic()">Nova</button>
       <button class="btn" onclick="A.saveTactic()">Guardar</button>
@@ -5339,6 +5341,7 @@ function vTactic() {
       <label class="btn">Importar JSON<input type="file" accept=".json" hidden onchange="A.importJSON(this)"></label>
       <button class="btn" onclick="A.print()">Imprimir/PDF</button>
     </div></div>
+  ${ST.tacDone ? `<div class="notice small">${ST.tacDone.map(esc).join('<br>')}</div>` : ''}
   <div class="split">
     <div class="grid">
       <div class="panel grid">
@@ -5546,7 +5549,7 @@ function vSetPieces() {
       ${row('Capitão', r.caps[0], r.caps[0] ? a(r.caps[0], ['ldr', 'det']) : '')}
       ${row('Vice-capitão', r.caps[1], r.caps[1] ? a(r.caps[1], ['ldr', 'det']) : '')}
     </tbody></table>
-    <p class="small muted">Sem dados do pé preferido o efeito do canto não é indicado. Exportações com a coluna do pé (FM View Exporter, fmsave) mostram-no.</p></div>
+    <p class="small muted">${L('Sem dados do pé preferido o efeito do canto não é indicado. O plantel lido do save (fmsave) tem o pé.', 'Without preferred-foot data the corner swing isn’t shown. The squad read from the save (fmsave) has it.')}</p></div>
     <div class="panel"><h3>Ideias para os cantos e livres</h3>
       ${r.tips.map((tp, i) => { const d = tp.ti && TI_BY_KEY[tp.ti], on = d && tiVal(ST.tactic, tp.ti) === tp.v;
         return `<div class="finding"><div class="sev ${on ? 'good' : 'info'}">${on ? '✓' : i + 1}</div><div><span class="small">${esc(tp.t)}</span>${d && !on ? `<div><button class="btn sm" style="margin-top:4px" onclick="A.applySpTip(${i})">${esc(d.n)} → ${esc(d.opts[tp.v])}</button></div>` : ''}</div></div>`; }).join('') || '<p class="muted small">Nada a destacar.</p>'}
@@ -5660,11 +5663,10 @@ function vBTraining() {
 // erros do fmsave traduzidos para o que o utilizador precisa de saber
 function saveErrText(err) {
   const e = String(err || '');
-  if (/UnsupportedGameError|unsupported|unverified/i.test(e)) return L('O fmsave ainda não lê o plantel nesta versão do FM27 (o jogo foi actualizado). A app usa sempre o fmsave mais recente: assim que sair uma versão que a suporte, volta a funcionar sozinha. Entretanto use o F9 ou o fmsave online.', 'fmsave cannot read the squad in this FM27 build yet (the game was updated). The app always uses the latest fmsave: as soon as a version supporting it is released, it works again on its own. Meanwhile, use F9 or fmsave online.') + ' (' + T(e).slice(0, 160) + ')';
+  if (/UnsupportedGameError|unsupported|unverified/i.test(e)) return L('O fmsave ainda não lê o plantel nesta versão do FM27 (o jogo foi actualizado). A app usa sempre o fmsave mais recente: assim que sair uma versão que a suporte, volta a funcionar sozinha. Entretanto use o fmsave online.', 'fmsave cannot read the squad in this FM27 build yet (the game was updated). The app always uses the latest fmsave: as soon as a version supporting it is released, it works again on its own. Meanwhile, use fmsave online.') + ' (' + T(e).slice(0, 160) + ')';
   return e;
 }
 const LINKS = {
-  fmve: 'https://github.com/ElectroHugin/FM-View-Exporter/releases',
   fmsave: 'https://github.com/rhiever/fmsave',
   fmsaveWeb: 'https://rhiever.github.io/fmsave/app/',
   uv: 'https://docs.astral.sh/uv/getting-started/installation/',
@@ -5672,7 +5674,7 @@ const LINKS = {
 };
 // compact: versão curta (Plantel); completa nas Definições
 function integrationsHTML(compact) {
-  const f9 = ST.f9Found, save = ST.auto.save, err = ST.auto.saveErr;
+  const save = ST.auto.save, err = ST.auto.saveErr;
   const pill = (ok, txtOk, txtNo) => `<span class="pill ${ok ? 'ok' : 'no'}">${ok ? txtOk : txtNo}</span>`;
   const card = (title, pills, body, actions) => `<div class="integ"><div class="integ-h"><b>${title}</b><span class="row" style="gap:6px">${pills}</span></div>${body}<div class="row" style="margin-top:8px">${actions}</div></div>`;
   const fmsaveCard = card('Ler o save (.fm) — fmsave',
@@ -5684,12 +5686,6 @@ function integrationsHTML(compact) {
      ${err && DESKTOP ? `<div class="notice warn small">${esc(saveErrText(err))}</div>` : ''}
      <p class="small muted">${L('A app usa sempre a versão mais recente do fmsave (verifica o PyPI a cada leitura; sem internet, usa a que já tem). Se instalou o fmsave com pip, actualize com', 'The app always uses the latest fmsave (it checks PyPI on every read; offline, it uses the one you already have). If you installed fmsave with pip, update it with')} <code>python -m pip install --upgrade fmsave</code>.</p>`,
     DESKTOP ? `<label class="row small"><input type="checkbox" ${save ? 'checked' : ''} onchange="A.saveToggle()"> Ler automaticamente sempre que o FM grava</label><button class="btn primary sm" data-busy="save" onclick="A.saveNow()">📥 ${L('Ler o save agora', 'Read the save now')}</button>` : `<a class="btn sm" href="${LINKS.fmsaveWeb}" target="_blank" rel="noopener">Abrir fmsave online</a>`);
-  const f9Card = card('F9 no jogo — FM View Exporter',
-    DESKTOP ? pill(f9, 'plugin encontrado', 'plugin não encontrado') + (f9 ? pill(ST.auto.on, 'automático', 'manual') : '') : '',
-    `<p class="small"><b>Requer</b> o plugin gratuito <a href="${LINKS.fmve}" target="_blank" rel="noopener">FM View Exporter</a> (Windows + Steam): descarregue o <code>setup.exe</code>, clique Install, e no FM importe a vista <code>FM27-PlayerAnalyzer-Squad-Standard.fmf</code>. Depois, F9 no ecrã do plantel exporta-o${DESKTOP ? ' e a app carrega-o sozinha' : ''}. F9 no plantel de outro clube entra como adversário.</p>
-     ${DESKTOP && !f9 ? '<div class="notice small">Ainda não encontrei a pasta do plugin (Documentos › Sports Interactive › FM View Exporter). Instale-o e carregue F9 uma vez no FM.</div>' : ''}
-     ${DESKTOP && !compact ? `<label class="f">Pasta personalizada (opcional)<input type="text" value="${esc(ST.auto.dir)}" placeholder="ex.: D:\\Documentos\\Sports Interactive\\FM View Exporter" onchange="A.autoDir(this.value)"></label><div id="dirs" class="grid" style="gap:4px"></div>` : ''}`,
-    `<a class="btn sm" href="${LINKS.fmve}" target="_blank" rel="noopener">Descarregar o plugin</a>${DESKTOP ? `<label class="row small"><input type="checkbox" ${ST.auto.on ? 'checked' : ''} onchange="A.autoToggle()"> Carregar cada F9 automaticamente</label><button class="btn sm" data-busy="f9" onclick="A.autoNow()">Carregar o último F9</button>` : ''}`);
   const fb = (typeof FMB !== 'undefined' && FMB.state) || {};
   const plug = DESKTOP && !compact ? pluginHTML() : '';
   const bridgeCard = compact ? '' : card('Aplicar no FM — Tactical Bible Bridge',
@@ -5700,16 +5696,11 @@ function integrationsHTML(compact) {
        ${FMB.rec && FMB.rec.out ? `<textarea readonly rows="6" style="width:100%;font-family:monospace;font-size:11px">${esc(FMB.rec.out)}</textarea>` : ''}` : ''}
      ${fb.ok ? `<p class="small muted">${esc((fb.plugin || '') + ' · ' + L('porta', 'port') + ' ' + (fb.port || '') + (fb.version ? ' · v' + fb.version + ' · FM ' + (fb.fm || '?') : ''))} · ${esc(FMB_IDS.builtFor)}</p>` : (DESKTOP && fb.err ? `<p class="small muted">${esc(fb.err)}</p>` : '')}`,
     DESKTOP ? `<button class="btn sm" onclick="A.bridgeCheck()">${L('Verificar ligação', 'Check connection')}</button>` : '');
-  return fmsaveCard + f9Card + bridgeCard;
+  return fmsaveCard + bridgeCard;
 }
 function vSettings() {
   if (DESKTOP) fmbRefresh('settings');
   if (DESKTOP && !FMB.pluginChecked) { FMB.pluginChecked = true; A.pluginCheck(); }
-  if (DESKTOP) setTimeout(async () => {
-    const el = document.getElementById('dirs'); if (!el) return;
-    const ds = await desktopDirs(); const uniq = []; ds.forEach(([p, ok]) => { if (!uniq.some(u => u[0] === p)) uniq.push([p, ok]); });
-    el.innerHTML = uniq.map(([p, ok]) => `<div class="small"><span class="dot ${ok ? 'ok' : ''}"></span><code>${esc(p)}</code>${ok ? L(' — encontrada', ' — found') : ''}</div>`).join('');
-  }, 0);
   return `<div class="top"><div><h2>Definições</h2></div></div>
   <div class="grid g2">
     <div class="panel grid">
@@ -5726,7 +5717,7 @@ function vSettings() {
       <div class="row"><button class="btn" onclick="A.exportAll()">Exportar tudo</button><label class="btn">Restaurar<input type="file" accept=".json" hidden onchange="A.importJSON(this)"></label><button class="btn" onclick="A.wipe()">Apagar tudo</button></div>
       <h3>Sobre</h3>
       <p class="small">Papéis e instruções seguem o sistema IP/OOP do FM26 com as novidades confirmadas do FM27. As pontuações (0–100) são médias ponderadas dos atributos-chave (peso 2) e preferidos (peso 1), ajustadas pela posição — uma segunda opinião transparente, não as estrelas do jogo.</p>
-      <p class="small"><b>De onde vêm os dados:</b> do save, através do <b>fmsave</b> (Randal S. Olson, MIT — lê uma cópia do save, nunca o altera nem lê a memória do jogo), ou do F9 do FM View Exporter. A app não gera .fmf (o FM27 cifra-os): as táticas voltam ao jogo pela Ficha para o FM27.</p>
+      <p class="small">${L('<b>De onde vêm os dados:</b> do save, através do <b>fmsave</b> (Randal S. Olson, MIT — lê uma cópia do save, nunca o altera nem lê a memória do jogo), e do FM aberto através do plugin opcional (próximo adversário, aplicar no jogo). A app não gera .fmf (o FM27 cifra-os).', '<b>Where the data comes from:</b> the save, through <b>fmsave</b> (Randal S. Olson, MIT — reads a copy of the save, never changes it or reads the game’s memory), and the running FM through the optional plugin (next opponent, applying in the game). The app doesn’t create .fmf files (FM27 encrypts them).')}</p>
       <p class="small muted">v${VERSION} · não afiliado à Sports Interactive/SEGA.</p>
     </div>
   </div>`;
@@ -5797,6 +5788,35 @@ const FMB_IDS = {
       slotMove: 1449477207,      // move an instruction to another group/position (see bridge/README.md)
     },
   },
+  // ---- tactic (verified FM27 EN 22 Nov, see bridge/README.md): active tactic = TeamTacticReference
+  tactic: {
+    pairs: (c) => `825307168=126;1198877028=1;1651271022=1;1685218662=${c.team}`,
+    slots: 1919628150, slotIdx: 1414752632, ipPos: 1835167823, oopPos: 927294289,
+    ipRoles: 930166885, ipRole: 1698852728, oopRoles: 1798391651, oopRole: 1349481322,
+    move: 21, moveFrom: 929121399, moveTo: 944851554, moveIP: 1769491558, moveSlot: 857762170,
+    setRole: 1467503190, roleRec: 1349481322, roleName: 909713440, roleIP: 1265792339,
+    mentality: 1162170689,
+    menu: 1949648203, menuCopy: 0, menuSub: 876950356,   // tactic menu: item 0 (Copy Tactic) submenu = every tactic
+    maxTactics: 3,   // FM27 keeps 3 tactics
+    wizard: { open: 1412787285, next: 1515149153, finish: 879515246, style: 1381059181, styleBase: 10 },   // styleBase 10 = Clean Slate
+    name: 1851878757,
+    tiPrev: 1249276755, tiNext: 862931569,   // value = instruction id; FM27's ‹ / › arrows (they stop at the ends)
+    left: 1048576, right: 2097152,           // added to central positions (DCL = DC + left); verified on FM's screen
+    roles: {acb: '16384', am_ip: '512', am_oop: '1073741824', ap: '131072', awb: '274877906944', b2b: '65536', b2bp: '70368744177664', bpcb: '16777216', bpgk: '4096', cb_ip: '2', cb_oop: '8', ccb: '32', cf_ip: '2048', cf_oop: '4398046511104', chf: '2147483648', chm: '72057594037927936', cm_ip: '32', cm_oop: '1048576', coam: '4294967296', cocf: '17592186044416', ddm: '65536', dlf: '1024', dlp: '32768', dm_ip: '16', dm_oop: '32768', f9: '1099511627776', fb_ip: '4', fb_oop: '512', gk_ip: '1', gk_oop: '1', hb: '34359738368', hfb: '2048', if_ip: '134217728', ifb: '4503599627370496', iow: '1099511627776', iw_ip: '562949953421312', iwb: '17592186044416', lhk: '4', mp: '144115188075855872', nncb: '536870912', nngk: '9007199254740992', pcm: '134217728', pdm: '131072', pfb: '1024', poa: '524288', pw: '8796093022208', pwb: '36028797018963968', scb: '16', scm: '268435456', sdm: '262144', socf: '35184372088832', swk: '2', tam: '2147483648', tcf: '8796093022208', tf: '262144', tw: '549755813888', twm: '68719476736', w_ip: '128', w_oop: '274877906944', wb_ip: '8', wb_oop: '8', wccm: '536870912', wcdm: '524288', wcm: '281474976710656', wf_ip: '35184372088832', wm_ip: '64', wm_oop: '34359738368', wow: '2199023255552', wowm: '137438953472'},
+    // app instruction key -> FM instruction id, number of FM options, app option index -> FM option index (null = no FM equivalent)
+    ti: {
+      passing: [1, 5, [0, 1, 2, 3, 4]], tempo: [21, 5, [0, 1, 2, 3, 4]], width: [4, 5, [0, 1, 2, 3, 4]], creative: [5, 3, [0, 1, 2]],
+      att_trans: [3, 3, [0, 1, 2]], set_pieces: [6, 2, [0, null, 1]], timewaste: [7, 3, [0, 1, 2]], reception: [20, 3, [2, 1, 0]],
+      buildup: [24, 3, [0, 1, 2]], goal_kicks: [29, 3, [0, 1, 2]], gk_speed: [17, 3, [0, 1, 2]], gk_target: [16, 7, [1, 2, 0, 3, 5]],
+      support_runs: [28, 4, [null, 0, 3]], dribbling: [19, 3, [0, 1, 2]], progress: [30, 5, [2, 0, 1, 3]], patience: [18, 3, [0, 1, 2]],
+      long_shots: [27, 3, [0, 1, 2]], crossing: [26, 4, [3, 0, 2, 1]], loe: [8, 3, [0, 1, 2]], dline: [9, 5, [0, 1, 2, 3, 4]],
+      trigger: [10, 5, [0, 1, 2, 3, 4]], def_trans: [11, 3, [0, 1, 2]], tackling: [12, 3, [0, 1, 2]], press_trap: [25, 3, [0, 1, 2]],
+      cross_eng: [22, 3, [2, 1, 0]], short_gk: [23, 2, [0, 1]], dl_behaviour: [15, 3, [2, 1, 0]],
+    },
+  },
+  // ---- next opponent (verified FM27: TeamReference props; fixture keys)
+  team: { pairs: (id) => `825307168=28;1198877028=1;1685218662=${id}`, nextFixture: 1852130921, players: 926359584, name: 1851878757 },
+  fixture: { opp: 1717663572, us: 1718119764, date: 1717859429 },
   // ---- recruitment (decoded and verified from the bridge, see bridge/README.md)
   search: { pairs: '825307168=98;1198877028=1;1719300978=1;1954115685=0', text: 1851878757, people: 1886547059, uniqueId: 1970170212 },
   action: { ev: 44, pairs: (id) => `825307168=1;1198877028=1;1633904996=${id}`, shortlistAdd: 1097488485, shortlistRemove: 1500280650 },
@@ -6043,6 +6063,19 @@ const FMB = {
     if (need.size) done.push(L('Rotinas: o tempo acabou antes de abrir ', 'Routines: timed out before opening ') + [...need].map(k => k === S.kinds.attCorner ? L('o canto ofensivo', 'the attacking corner') : L('o canto defensivo', 'the defending corner')).join(L(' e ', ' and ')) + L(' no FM.', ' in FM.'));
     return done;
   },
+  // FM display strings come as "\u0001<formatting>\u0002<text>\u0001": keep the text
+  text(v) { return typeof v === 'string' ? v.split('\u0002').pop().replace(/\u0001/g, '').trim() : ''; },
+  /** Next match of the managed team: { team, name, uniqs: [fmsave unique_id of each opponent player] } or null. */
+  async nextOpponent() {
+    const c = await FMB.context(), T = FMB_IDS.team, X = FMB_IDS.fixture;
+    const [fx] = await FMB.read([['TeamReference', T.pairs(c.team), T.nextFixture]]);
+    const p = FMB.pair(fx, X.opp), q = FMB.pair(fx, X.us), opp = p && p !== c.team ? p : q && q !== c.team ? q : 0;
+    if (!opp) return null;
+    const [name, list] = await FMB.read([['TeamReference', T.pairs(opp), T.name], ['TeamReference', T.pairs(opp), T.players]]);
+    const persons = FMB.items(list).map(x => FMB.pair(x, FMB_IDS.key.personId)).filter(Boolean);
+    const uq = await FMB.read(persons.map(id => ['PersonReference', `825307168=28;1198877028=1;${FMB_IDS.key.personId}=${id}`, FMB_IDS.search.uniqueId]));
+    return { team: opp, name: FMB.text(name), uniqs: uq.map(v => v == null ? '' : String(v)).filter(Boolean) };
+  },
   // ---- recruitment: FM search, shortlist, recruitment focus (scout assignment)
   /** FM person id for a player of the save: FM's own search by name, confirmed by fmsave's unique_id. null if not found. */
   async findPerson(name, uniq) {
@@ -6121,6 +6154,128 @@ const FMB = {
     if (!made) throw new Error(L('O FM não criou o Recruitment Focus.', 'FM did not create the Recruitment Focus.'));
     return made;
   },
+  // ---- tactic: formation (in possession), XI, roles, mentality, team instructions into FM's ACTIVE tactic
+  /** FM in-possession position bits for an app slot code (DCL = DC + left flag). */
+  ipBits(code) {
+    const T = FMB_IDS.tactic, m = /^(DC|DM|MC|AMC|ST)([LR])$/.exec(code), base = m ? m[1] : code;
+    const map = { GK: 1, DR: 4, DL: 8, DC: 16, WBR: 32, WBL: 64, DM: 128, MR: 256, ML: 512, MC: 1024, AMR: 2048, AML: 4096, AMC: 8192, ST: 16384 };
+    const b = map[base]; if (b == null) return null;
+    return b + (m ? (m[2] === 'L' ? T.left : T.right) : 0);
+  },
+  async readTacticSlots(c) {
+    const T = FMB_IDS.tactic, P = T.pairs(c);
+    const [slots, ips, oops] = await FMB.read([['TeamTacticReference', P, T.slots], ['TeamTacticReference', P, T.ipRoles], ['TeamTacticReference', P, T.oopRoles]]);
+    const ipR = {}, oopR = {}, side = 2097152n | 4194304n | 8388608n;   // OOP role field = role bits + flags 2^21..2^23 (2^20 is a real role: Central Midfielder)
+    FMB.items(ips).forEach(r => { ipR[FMB.num(FMB.field(r, T.slotIdx))] = String(FMB.field(r, T.ipRole)); });
+    FMB.items(oops).forEach(r => { const v = FMB.field(r, T.oopRole); if (v != null) oopR[FMB.num(FMB.field(r, T.slotIdx))] = (BigInt(v) & ~side).toString(); });
+    return FMB.items(slots).map(r => { const slot = FMB.num(FMB.field(r, T.slotIdx)); return { slot, ip: FMB.num(FMB.field(r, T.ipPos)), oop: FMB.num(FMB.field(r, T.oopPos)), ipRole: ipR[slot], oopRole: oopR[slot] }; });
+  },
+  /** FM's tactics (names): the "Copy Tactic" submenu of the tactic menu lists all of them (menu item id 0; read live,
+   *  unlike the recruitment screen's list, which stays stale after a delete). */
+  async tacticList(c) {
+    const T = FMB_IDS.tactic, [menu] = await FMB.read([['TeamTacticReference', T.pairs(c), T.menu]]);
+    const copy = FMB.items(menu).find(m => FMB.num(FMB.field(FMB.field(m, 1383036740), FMB_IDS.key.number), -1) === T.menuCopy);
+    return FMB.items(FMB.field(copy, T.menuSub)).map(x => String(FMB.field(x, FMB_IDS.key.payload) || ''));
+  },
+  /** Creates a NEW tactic in FM (the others are not touched) by replaying its "Create New Tactic" wizard, then applies on it.
+   *  Sequence from FM27 Assistant (TacticFm.cs): new, style, Next, Next, confirm. No event 90 (replaying it replaced the active tactic).
+   *  FM keeps at most 3 tactics: with 3 it refuses. Returns the new tactic's name. */
+  async createTactic(say = () => {}) {
+    const c = await FMB.context(), T = FMB_IDS.tactic, P = T.pairs(c), W = T.wizard, sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const have = await FMB.tacticList(c);
+    if (have.length >= T.maxTactics) throw new Error(L(`O FM j\u00e1 tem ${have.length} t\u00e1ticas (o m\u00e1ximo): apague uma no FM primeiro, ou use \u201cAplicar no FM\u201d, que escreve na t\u00e1tica activa.`, `FM already has ${have.length} tactics (the maximum): delete one in FM first, or use \u201cApply in FM\u201d, which writes into the active tactic.`));
+    say(L('A criar uma t\u00e1tica nova', 'Creating a new tactic'));
+    const ev = (e) => FMB.send(e, 'TeamTacticReference', P, null);
+    await ev(W.open); await sleep(600);
+    await FMB.ok(`WRITE FM.UI.TeamTacticReference|${P}|${W.style} ${JSON.stringify(['SI.Core.DynamicNumber', String(W.styleBase)])}`); await sleep(3500);
+    await ev(W.next); await sleep(400); await ev(W.next); await sleep(400); await ev(W.finish); await sleep(1500);
+    const now = await FMB.tacticList(c);
+    if (now.length !== have.length + 1) throw new Error(L('O FM n\u00e3o criou a t\u00e1tica nova.', 'FM did not create the new tactic.'));
+    return (await FMB.read([['TeamTacticReference', P, T.name]]))[0] || '';
+  },
+  /** Applies the app's tactic to FM's active tactic. say(text) shows progress. Returns lines describing what was done. */
+  async applyTactic(t, squad, say = () => {}, opts = {}) {
+    await FMB.status(true);
+    const v = String((FMB.state || {}).version || '0').split('.').map(Number);
+    if (FMB.port === 27027 || v[0] * 10000 + (v[1] || 0) * 100 + (v[2] || 0) < 402) throw new Error(L('Aplicar a tática precisa do Tactical Bible Bridge 0.4.2 ou mais recente (Definições › Integrações).', 'Applying the tactic needs Tactical Bible Bridge 0.4.2 or newer (Settings › Integrations).'));
+    const c = await FMB.context(), T = FMB_IDS.tactic, P = T.pairs(c), sleep = (ms) => new Promise(r => setTimeout(r, ms)), done = [];
+    const N = (k, v) => [k, 'SI.Core.DynamicNumber', String(v)], B = (k, v) => [k, 'System.Boolean', v ? 'True' : 'False'];
+    if (opts.create) { const nm = await FMB.createTactic(say); done.push(L(`Tática nova no FM: ${nm}`, `New tactic in FM: ${nm}`)); }
+    // 1. in-possession formation: move the FM slots that aren't on a target position to the free target positions
+    say(L('Formação', 'Formation'));
+    const want = t.slots.map(s => FMB.ipBits(s.ipCode));
+    if (want.some(b => b == null)) throw new Error(L('Posição da formação sem equivalente no FM.', 'Formation position with no FM equivalent.'));
+    let cur = await FMB.readTacticSlots(c);
+    const free = [...want], movers = [];
+    cur.forEach(s => { const i = free.indexOf(s.ip); if (i >= 0) free.splice(i, 1); else movers.push(s); });
+    for (const [i, s] of movers.entries()) {
+      const to = free[i]; if (to == null) break;
+      await FMB.send(T.move, 'TeamTacticReference', P, { type: 'SI.Core.Record', entries: [
+        [T.moveFrom, 'SI.Core.Record', { type: 'SI.Core.Record', entries: [N(T.moveFrom, s.ip), B(T.moveIP, true), N(T.moveSlot, s.slot)] }],
+        [T.moveTo, 'SI.Core.Record', { type: 'SI.Core.Record', entries: [N(T.moveTo, to), B(T.moveIP, true)] }]] });
+      await sleep(150);
+    }
+    done.push(L(`Formação com bola: ${t.ipForm} (${movers.length} posições mudadas)`, `In-possession formation: ${t.ipForm} (${movers.length} positions moved)`));
+    // 1b. out-of-possession formation: each FM slot (one player) goes to the OOP position the app pairs with its IP position.
+    //     Same move event with the out-of-possession flag; a slot whose target is taken waits, cycles go through a free spot.
+    cur = await FMB.readTacticSlots(c);
+    const wantOOP = {}, usedS = new Set();
+    for (const s of t.slots) { const fm = cur.find(x => x.ip === FMB.ipBits(s.ipCode) && !usedS.has(x.slot)); if (fm) { usedS.add(fm.slot); wantOOP[fm.slot] = FMB.ipBits(s.oopCode); } }
+    if (Object.values(wantOOP).some(b => b == null)) throw new Error(L('Posição sem bola sem equivalente no FM.', 'Out-of-possession position with no FM equivalent.'));
+    const moveOOP = (slot, from, to) => FMB.send(T.move, 'TeamTacticReference', P, { type: 'SI.Core.Record', entries: [
+      [T.moveFrom, 'SI.Core.Record', { type: 'SI.Core.Record', entries: [N(T.moveFrom, from), B(T.moveIP, false), N(T.moveSlot, slot)] }],
+      [T.moveTo, 'SI.Core.Record', { type: 'SI.Core.Record', entries: [N(T.moveTo, to), B(T.moveIP, false)] }]] });
+    const pos = Object.fromEntries(cur.map(x => [x.slot, x.oop]));
+    const spare = [256, 512, 32, 64, 2048, 4096, 8192, 16384, 1024, 128].filter(b => !Object.values(wantOOP).includes(b));
+    let movedOOP = 0;
+    for (let guard = 0; guard < 40; guard++) {
+      const todo = Object.keys(wantOOP).map(Number).filter(s => pos[s] !== wantOOP[s]); if (!todo.length) break;
+      const s = todo.find(x => !Object.values(pos).includes(wantOOP[x]));
+      if (s != null) { await moveOOP(s, pos[s], wantOOP[s]); pos[s] = wantOOP[s]; movedOOP++; }
+      else { const x = todo[0], tmp = spare.find(b => !Object.values(pos).includes(b)); if (tmp == null) break; await moveOOP(x, pos[x], tmp); pos[x] = tmp; }
+      await sleep(150);
+    }
+    const afterOOP = await FMB.readTacticSlots(c), okOOPpos = afterOOP.filter(x => wantOOP[x.slot] === x.oop).length;
+    done.push(L(`Formação sem bola: ${t.oopForm} (${movedOOP} mudadas, ${okOOPpos}/11 confirmadas)`, `Out-of-possession formation: ${t.oopForm} (${movedOOP} moved, ${okOOPpos}/11 confirmed)`));
+    // 2. XI
+    say('XI');
+    const xi = await FMB.applyXI(t, squad); done.push(L(`XI: ${xi.placed} trocas`, `XI: ${xi.placed} swaps`) + (xi.skipped.length ? ' — ' + xi.skipped.slice(0, 3).join('; ') : ''));
+    // 3. roles, per FM slot holding that position
+    say(L('Papéis', 'Roles'));
+    cur = await FMB.readTacticSlots(c);
+    const used = new Set(), missing = [];
+    const setRole = (slot, bits, name, ip) => FMB.send(T.setRole, 'TeamTacticReference', P, { type: 'SI.Core.Record', entries: [N(T.slotIdx, slot),
+      [T.roleRec, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [N(FMB_IDS.key.number, 1), [FMB_IDS.key.payload, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [
+        N(T.roleRec, bits), [1464367445, 'SI.Bindable.DynamicReference', { type: 'SI.Bindable.DynamicReference', entries: [N(1298233430, 14), N(1298755158, 14), B(1397715049, false)] }], B(1936487524, false), [T.roleName, 'System.String', name]] }]] }], B(T.roleIP, ip)] });
+    for (const s of t.slots) {
+      const bits = FMB.ipBits(s.ipCode), fm = cur.find(x => x.ip === bits && !used.has(x.slot)); if (!fm) continue; used.add(fm.slot);
+      for (const [rid, ip] of [[s.ip, true], [s.oop, false]]) {
+        const rb = rid && T.roles[rid], r = rid && ROLE_BY_ID[rid];
+        if (!rb) { if (rid) missing.push(roleName(r) || rid); continue; }
+        await setRole(fm.slot, rb, (r && (r.en || r.name)) || '', ip); await sleep(80);
+      }
+    }
+    const after = await FMB.readTacticSlots(c);
+    let okIP = 0, okOOP = 0, n = 0;
+    for (const s of t.slots) { const fm = after.find(x => x.ip === FMB.ipBits(s.ipCode)); if (!fm) continue; n++; if (fm.ipRole === T.roles[s.ip]) okIP++; if (fm.oopRole === T.roles[s.oop]) okOOP++; }
+    done.push(L(`Papéis: ${okIP}/${n} com bola e ${okOOP}/${n} sem bola confirmados no FM`, `Roles: ${okIP}/${n} in possession and ${okOOP}/${n} out of possession confirmed in FM`) + (missing.length ? L(' · sem equivalente: ', ' · no FM equivalent: ') + [...new Set(missing)].join(', ') : ''));
+    // 4. mentality
+    const mi = MENTALITIES.indexOf(t.ment);
+    if (mi >= 0) { await FMB.ok(`WRITE FM.UI.TeamTacticReference|${P}|${T.mentality} ${JSON.stringify({ type: 'SI.Bindable.DynamicReference', entries: [N(FMB_IDS.key.number, mi + 1), [FMB_IDS.key.payload, 'System.String', t.ment]] })}`); done.push(L('Mentalidade: ', 'Mentality: ') + t.ment); }
+    // 5. team instructions: ‹ to the first option, then › to the wanted one
+    say(L('Instruções de equipa', 'Team instructions'));
+    let nTI = 0; const noTI = [];
+    for (const [k, [id, count, map]] of Object.entries(T.ti)) {
+      const v = tiVal(t, k), target = v == null ? null : map[v];
+      if (target == null) { if (v != null && TI_BY_KEY[k]) noTI.push(TI_BY_KEY[k].n); continue; }
+      // FM drops arrow presses that arrive too fast: 150 ms between presses (verified on FM's screen)
+      for (let i = 0; i < count; i++) { await FMB.send(T.tiPrev, 'TeamTacticReference', P, ['SI.Core.DynamicNumber', String(id)]); await sleep(150); }
+      for (let i = 0; i < target; i++) { await FMB.send(T.tiNext, 'TeamTacticReference', P, ['SI.Core.DynamicNumber', String(id)]); await sleep(150); }
+      nTI++;
+    }
+    done.push(L(`Instruções de equipa: ${nTI} aplicadas`, `Team instructions: ${nTI} applied`) + (noTI.length ? L(' · sem opção igual no FM: ', ' · no matching FM option: ') + noTI.join(', ') : ''));
+    return done;
+  },
   /** Places the app's XI into FM's active tactic, matching by position. Returns { placed, skipped[] }. */
   async applyXI(tactic, squad) {
     const c = await FMB.context(), K = FMB_IDS.key, pairs = FMB_IDS.tacticPairs(c);
@@ -6172,6 +6327,8 @@ function fmButton(kind) {
   const st = FMB.state || {}, ready = !!(st.ok && st.ready);
   const K = {
     xi: ['bridge', 'A.bridgeXI()', L('Colocar XI no FM', 'Place XI in FM'), L('Põe os jogadores do teu XI na tática activa do FM.', 'Puts your XI into the active tactic in FM.')],
+    tacticnew: ['bridge-tac', 'A.bridgeTactic(true)', L('Criar nova no FM', 'Create new in FM'), L('Cria uma tática nova no FM (as outras ficam como estão) e aplica esta nela. O FM só aceita 3 táticas.', 'Creates a new tactic in FM (the others stay as they are) and applies this one to it. FM only holds 3 tactics.')],
+    tactic: ['bridge-tac', 'A.bridgeTactic()', L('Aplicar no FM', 'Apply in FM'), L('Escreve esta tática na tática activa do FM: formação com bola, XI, papéis, mentalidade e instruções de equipa.', 'Writes this tactic into FM’s active tactic: in-possession formation, XI, roles, mentality and team instructions.')],
     sp: ['bridge-sp', 'A.bridgeSetPieces()', L('Aplicar no FM', 'Apply in FM'), L('Aplica os marcadores e as rotinas de bolas paradas no FM. No FM, abra Táticas › Bolas paradas.', 'Applies the takers and set-piece routines in FM. In FM, open Tactics › Set Pieces.')],
     shortlist: ['bridge-sl', 'A.fmShortlist()', L('Lista → FM', 'Shortlist → FM'), L('Junta os jogadores da tua lista à shortlist do FM.', 'Adds the players on your list to FM\'s shortlist.')],
     focus: ['bridge-focus', 'A.focusOpen()', L('Observação no FM', 'Scout in FM'), L('Cria um Recruitment Focus (missão de observação) no FM a partir desta pesquisa.', 'Creates a Recruitment Focus (scouting assignment) in FM from this search.')],
@@ -6220,6 +6377,14 @@ const A = {
       toast(L(`XI colocado no FM (${r.placed} trocas)`, `XI placed in FM (${r.placed} swaps)`) + (r.skipped.length ? ' — ' + r.skipped.slice(0, 2).join('; ') : ''));
     } catch (e) { toast(String(e.message || e)); }
     FMB.status(true).then(() => render());
+  },
+  async bridgeTactic(create) {
+    if (players().length < 11) return toast(L('Precisa de pelo menos 11 jogadores no plantel', 'You need at least 11 players in the squad'));
+    try {
+      ST.tacDone = await withBusy('bridge-tac', L('A aplicar a tática no FM', 'Applying the tactic in FM'), (prog) => FMB.applyTactic(ST.tactic, players(), (t) => prog(null, t), { create: !!create }));
+      toast(L('Tática aplicada no FM', 'Tactic applied in FM'));
+    } catch (e) { toast(String(e.message || e)); }
+    render();
   },
   async bridgeRec() {
     try {
@@ -6311,7 +6476,7 @@ const A = {
   squadOpen(id) { ST.squadOpen = id; render(); },
   squadClose() { ST.squadOpen = null; render(); },
   // ---------- prospeção ----------
-  async scoutLoad() {
+  async scoutLoad(opts = {}) {
     if (BUSY.scout) return; SCOUT.err = '';
     try {
       const info = await window.__TAURI__.core.invoke('latest_save', { customDir: ST.auto.saveDir || null });
@@ -6320,7 +6485,7 @@ const A = {
       await withBusy('scout', L('A ler todos os jogadores de ', 'Reading every player in ') + info.name, async (prog) => {
         prog(null, L('o fmsave está a ler o save (sobre uma cópia)', 'fmsave is reading the save (from a copy)'));
         const r = await window.__TAURI__.core.invoke('export_save_db', { path: info.path });
-        await A.scoutIngest(r.players, { nations: r.nations, info: r.info, save: r.save, cached: r.cached, prog, t0 });
+        await A.scoutIngest(r.players, { nations: r.nations, info: r.info, save: r.save, cached: r.cached, prog, t0, stay: opts.stay });
       }, { slow: L('a primeira leitura da base de dados inteira pode demorar 1–3 minutos', 'the first read of the whole database can take 1–3 minutes'), slowAfter: 15 });
     } catch (e) { SCOUT.err = String((e && e.message) || e); toast(L('Não consegui ler a base de dados', 'Could not read the database')); }
     render();
@@ -6331,7 +6496,7 @@ const A = {
     SCOUT.db = db; SCOUT.nations = parseNations(o.nations || ''); SCOUT._val = null; SCOUT.cache = null; SCOUT.cacheKey = '';
     const d = o.info ? gameDateFromInfo(o.info) : null; SCOUT.date = d || inferGameDate(db.players); SCOUT.dateGuess = !d;
     SCOUT.save = o.save || L('ficheiro', 'file'); SCOUT.cached = !!o.cached; SCOUT.ms = performance.now() - t0;
-    const S = scoutState(); S.open = null; ST.view = 'scout'; save(); render();
+    const S = scoutState(); S.open = null; if (!o.stay) ST.view = 'scout'; save(); render();
     toast(L(`${db.players.length.toLocaleString(LOCALE())} jogadores carregados`, `${db.players.length.toLocaleString(LOCALE())} players loaded`));
   },
   scoutPreset(k) {
@@ -6397,10 +6562,27 @@ const A = {
   collapseAll(c) { document.querySelectorAll('#main .panel.collapsible').forEach(p => { if (p.classList.contains('collapsed') !== c) p.querySelector('.pc-toggle').click(); }); },
   clipToggle(id) { ST.openClips = ST.openClips || {}; if (ST.openClips[id]) delete ST.openClips[id]; else ST.openClips[id] = 1; render(); },
   clearOpp() { ST.opp = EMPTY_SQUAD(); save(); render(); },
+  /** Next opponent from the running FM (bridge): FM gives the fixture and the opponent's players (unique_id), the save
+   *  database gives their attributes. silent: background check, only acts if the opponent changed. */
+  async oppFromFM(silent) {
+    if (!DESKTOP || BUSY['bridge-opp'] || BUSY.scout) return;
+    const st = FMB.state || {}; if (!(st.ok && st.ready)) { if (!silent) toast(L('Abra o FM27 com o plugin (Definições › Integrações).', 'Open FM27 with the plugin (Settings › Integrations).')); return; }
+    try {
+      const nx = await withBusy('bridge-opp', L('A procurar o próximo adversário no FM', 'Finding the next opponent in FM'), () => FMB.nextOpponent());
+      if (!nx) { if (!silent) toast(L('O FM não tem um próximo jogo marcado.', 'FM has no next match scheduled.')); return; }
+      if (silent && ST.opp.fmTeam === nx.team && oppPlayers().length) return;
+      if (!SCOUT.db) await A.scoutLoad({ stay: true });
+      if (!SCOUT.db) return;
+      const by = new Map(SCOUT.db.players.filter(p => p.uniq).map(p => [String(p.uniq), p]));
+      const ps = nx.uniqs.map(u => by.get(u)).filter(Boolean).map(p => ({ ...p, club: nx.name, meta: { ...(p.meta || {}), club: nx.name } }));
+      if (ps.length < 11) throw new Error(L(`Só encontrei ${ps.length} jogadores do ${nx.name} no save: grave o jogo e volte a tentar.`, `Only found ${ps.length} ${nx.name} players in the save: save the game and try again.`));
+      ST.opp = { ...EMPTY_SQUAD(), players: ps, source: nx.name + L(' (próximo jogo, do FM)', ' (next match, from FM)'), at: new Date().toISOString(), fmTeam: nx.team };
+      ST._oppRep = null; save();
+      toast(L(`Próximo adversário: ${nx.name} (${ps.length} jogadores)`, `Next opponent: ${nx.name} (${ps.length} players)`));
+    } catch (e) { if (!silent) toast(String(e.message || e)); }
+    render();
+  },
   setMyClub(v) { ST.myClub = v || null; save(); render(); },
-  autoToggle() { ST.auto.on = !ST.auto.on; save(); render(); if (ST.auto.on) desktopPoll(true); },
-  autoDir(v) { ST.auto.dir = v.trim(); ST.auto.mtime = 0; save(); desktopPoll(true); },
-  autoNow() { ST.auto.mtime = 0; desktopPoll(true); },
   saveNow() { savePoll(true); },
   pickFile() { const i = document.createElement('input'); i.type = 'file'; i.accept = '.csv,.tsv,.txt,.html,.htm,.json,.fmf'; i.onchange = () => { if (i.files[0]) ingestFile(i.files[0]); }; i.click(); },
   saveToggle() { ST.auto.save = !ST.auto.save; save(); render(); if (ST.auto.save) savePoll(); },
@@ -6482,8 +6664,7 @@ function renderNav() {
   const sq = players().length, op = oppPlayers().length, v = ST.view;
   const fb = (typeof FMB !== 'undefined' && FMB.state) || {};
   const stat = (on, label, tip) => `<span class="tb-stat" title="${esc(tip || label)}"><span class="dot ${on ? 'ok' : ''}"></span><span class="lbl">${label}</span></span>`;
-  const saveTip = DESKTOP ? 'Save: ' + (SAVE_BUSY ? L('a ler…', 'reading…') : ST.auto.saveErr ? L('erro (ver Definições)', 'error (see Settings)') : ST.auto.save ? L('automático', 'automatic') : 'manual')
-    + ' · F9: ' + (!ST.f9Found ? L('plugin não encontrado', 'plugin not found') : ST.auto.on ? L('automático', 'automatic') : 'manual') : '';
+  const saveTip = DESKTOP ? 'Save: ' + (SAVE_BUSY ? L('a ler…', 'reading…') : ST.auto.saveErr ? L('erro (ver Definições)', 'error (see Settings)') : ST.auto.save ? L('automático', 'automatic') : 'manual') : '';
   const fmTip = fb.ok ? (fb.ready ? L('FM ligado (Tactical Bible Bridge)', 'FM connected (Tactical Bible Bridge)') : L('FM aberto, à espera do jogo', 'FM open, waiting for the game')) : L('FM não ligado (plugin opcional, ver Definições)', 'FM not connected (optional plugin, see Settings)');
   const main = NAV.filter(([id]) => id !== 'settings');
   const tabs = TABS[v] ? TABS[v].map(([k, n]) => `<button role="tab" aria-selected="${ST.tabs[v] === k}" class="${ST.tabs[v] === k ? 'on' : ''}" onclick="A.tab('${v}','${k}')">${n}</button>`).join('')
@@ -6564,15 +6745,14 @@ function paintBusy() {
   clearInterval(BUSY_TICK); if (keys.length) BUSY_TICK = setInterval(paintBusy, 500);
 }
 
-// ---------- dados do jogo: ler o save / F9 / abrir ficheiro — sempre à mão ----------
+// ---------- dados do jogo: ler o save / abrir ficheiro — sempre à mão ----------
 function relTime(ts) {
   const t0 = typeof ts === 'number' ? ts : Date.parse(ts); if (!t0) return ''; const s = (Date.now() - t0) / 1000;
   if (s < 90) return L('agora mesmo', 'just now'); const m = s / 60; if (m < 60) return L(`há ${Math.round(m)} min`, `${Math.round(m)} min ago`);
   const h = m / 60; if (h < 24) return L(`há ${Math.round(h)} h`, `${Math.round(h)} h ago`); const d = Math.round(h / 24); return L(`há ${d} dia(s)`, `${d} day(s) ago`);
 }
 function dataButtons(size = '') {
-  if (DESKTOP) return `<button class="btn primary ${size}" data-busy="save" onclick="A.saveNow()" title="${L('Ler o plantel do último save (Ctrl+Shift+L)', 'Read the squad from your latest save (Ctrl+Shift+L)')}">📥 ${L('Ler o save agora', 'Read the save now')}</button>
-    <button class="btn ${size}" data-busy="f9" onclick="A.autoNow()" title="${L('Carregar a última exportação F9 do FM View Exporter', 'Load the latest F9 export from FM View Exporter')}">⌨ ${L('Carregar último F9', 'Load latest F9')}</button>`;
+  if (DESKTOP) return `<button class="btn primary ${size}" data-busy="save" onclick="A.saveNow()" title="${L('Ler o plantel do último save (Ctrl+Shift+L)', 'Read the squad from your latest save (Ctrl+Shift+L)')}">📥 ${L('Ler o save agora', 'Read the save now')}</button>`;
   return `<button class="btn primary ${size}" onclick="A.pickFile()" title="${L('CSV/HTML/JSON do plantel (Ctrl+Shift+L)', 'Squad CSV/HTML/JSON (Ctrl+Shift+L)')}">📂 ${L('Abrir ficheiro do plantel', 'Open squad file')}</button>`;
 }
 function dataCard() {
@@ -6580,8 +6760,7 @@ function dataCard() {
   const when = sq ? L(`Plantel lido ${relTime(at)}`, `Squad read ${relTime(at)}`) : L('Ainda sem plantel', 'No squad yet');
   const drop = L('Também pode arrastar qualquer ficheiro (CSV, HTML, .fmf, .json) para a janela.', 'You can also drag any file (CSV, HTML, .fmf, .json) into the window.');
   return `<div class="data-card" role="group" aria-label="${L('Dados do jogo', 'Game data')}">
-    ${DESKTOP ? `<button class="btn primary sm data-btn" data-busy="save" onclick="A.saveNow()" title="${esc(L('Ler o save agora (Ctrl+Shift+L)', 'Read the save now (Ctrl+Shift+L)') + ' — ' + when)}" aria-label="${L('Ler o save agora', 'Read the save now')}"><span class="ic" aria-hidden="true">📥</span><span class="lbl">${L('Ler o save agora', 'Read the save now')}</span></button>
-      <button class="btn sm data-btn" data-busy="f9" onclick="A.autoNow()" title="${L('Carregar último F9', 'Load latest F9')}" aria-label="${L('Carregar último F9', 'Load latest F9')}"><span class="ic" aria-hidden="true">⌨</span><span class="lbl">${L('Último F9', 'Latest F9')}</span></button>`
+    ${DESKTOP ? `<button class="btn primary sm data-btn" data-busy="save" onclick="A.saveNow()" title="${esc(L('Ler o save agora (Ctrl+Shift+L)', 'Read the save now (Ctrl+Shift+L)') + ' — ' + when)}" aria-label="${L('Ler o save agora', 'Read the save now')}"><span class="ic" aria-hidden="true">📥</span><span class="lbl">${L('Ler o save agora', 'Read the save now')}</span></button>`
     : `<button class="btn primary sm data-btn" onclick="A.pickFile()" title="${esc(L('Abrir ficheiro do plantel (Ctrl+Shift+L)', 'Open squad file (Ctrl+Shift+L)') + ' — ' + when + '. ' + drop)}" aria-label="${L('Abrir ficheiro do plantel', 'Open squad file')}"><span class="ic" aria-hidden="true">📂</span><span class="lbl">${L('Abrir ficheiro', 'Open file')}</span></button>`}
   </div>`;
 }
@@ -6638,22 +6817,6 @@ function setupDnD() {
   window.addEventListener('drop', (e) => { e.preventDefault(); depth = 0; ov.classList.remove('on'); [...e.dataTransfer.files].forEach(ingestFile); });
 }
 
-// ---------- app instalada: apanha o último F9 do FM View Exporter ----------
-let POLLING = false;
-async function desktopPoll(force) {
-  if (!DESKTOP || (!ST.auto.on && !force) || POLLING) return;
-  POLLING = true;
-  try {
-    const r = await window.__TAURI__.core.invoke('latest_export', { customDir: ST.auto.dir || null, since: ST.auto.mtime || null });
-    if (r && r.content) {
-      ST.auto.mtime = r.modified; ST.auto.last = r.name;
-      busyStart('f9', 'A carregar a exportação F9', { detail: r.name }); await new Promise(res => setTimeout(res, 30));
-      let where; try { where = ingestSquadText(r.content, r.name + ' (F9)'); } finally { busyEnd('f9'); }
-      save(); if (where) render();
-    } else if (force) toast(L('Nenhuma exportação nova encontrada', 'No new export found'));
-  } catch (e) { if (force) toast(L('Não consegui ler a pasta de exportação', 'Could not read the export folder')); }
-  POLLING = false;
-}
 // ---------- app instalada: lê o save (.fm) com o fmsave sempre que o jogo grava ----------
 let SAVE_BUSY = false;
 async function savePoll(force) {
@@ -6674,11 +6837,6 @@ async function savePoll(force) {
   SAVE_BUSY = false; busyEnd('save'); save(); render();
 }
 
-async function desktopDirs() {
-  if (!DESKTOP) return [];
-  try { const d = await window.__TAURI__.core.invoke('export_dirs', { customDir: ST.auto.dir || null }); return Array.isArray(d) ? d : []; } catch (e) { return []; }
-}
-
 document.addEventListener('click', (e) => {
   const a = e.target.closest && e.target.closest('a[href^="https://"]');
   if (!a || !DESKTOP) return;
@@ -6691,9 +6849,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('DOMContentLoaded', () => {
   load(); LANG = ST.lang || 'en'; applyTheme(); render(); setupDnD();
   if (DESKTOP) {
-    desktopPoll(); setInterval(desktopPoll, 3000); savePoll(); setInterval(savePoll, 10000);
-    const chk = () => desktopDirs().then(d => { const f = d.some(x => x[1]); if (f !== ST.f9Found) { ST.f9Found = f; render(); } });
-    chk(); setInterval(chk, 30000);
+    savePoll(); setInterval(savePoll, 10000);
   }
 });
 
