@@ -417,7 +417,9 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             .background_executor()
             .spawn(async move {
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
-                client.read_squad(|_| {})
+                let squad_res = client.read_squad(|_| {});
+                let person_ids = client.person_id_cache().clone();
+                (squad_res, person_ids)
             })
             .await;
 
@@ -425,7 +427,8 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             this.state.clear_busy();
             let lang = this.state.lang;
             match res {
-                Ok(mut r) if !r.players.is_empty() => {
+                (Ok(mut r), person_ids) if !r.players.is_empty() => {
+                    this.state.bridge_person_ids.extend(person_ids);
                     // Preserve fmsave-only extras by unique_id from previous squad / scout DB
                     let mut prev_by_uid: HashMap<String, Player> = HashMap::new();
                     if let Some(db) = &this.state.scout_db {
@@ -491,7 +494,8 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         ToastKind::Success,
                     );
                 }
-                Ok(_) => {
+                (Ok(_), person_ids) => {
+                    this.state.bridge_person_ids.extend(person_ids);
                     this.state.set_toast(
                         l(
                             lang,
@@ -501,7 +505,7 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         ToastKind::Warn,
                     );
                 }
-                Err(err) => {
+                (Err(err), _) => {
                     this.state.set_toast(err.to_string(), ToastKind::Error);
                 }
             }
@@ -530,7 +534,9 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             .background_executor()
             .spawn(async move {
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
-                client.next_opponent()
+                let next_res = client.next_opponent();
+                let person_ids = client.person_id_cache().clone();
+                (next_res, person_ids)
             })
             .await;
 
@@ -538,7 +544,8 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             this.state.clear_busy();
             let lang = this.state.lang;
             match res {
-                Ok(None) => {
+                (Ok(None), person_ids) => {
+                    this.state.bridge_person_ids.extend(person_ids);
                     this.state.set_toast(
                         l(
                             lang,
@@ -548,7 +555,8 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         ToastKind::Warn,
                     );
                 }
-                Ok(Some(nx)) => {
+                (Ok(Some(nx)), person_ids) => {
+                    this.state.bridge_person_ids.extend(person_ids);
                     let Some(db) = &this.state.scout_db else {
                         this.state.set_toast(
                             format!(
@@ -617,7 +625,7 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         );
                     }
                 }
-                Err(err) => {
+                (Err(err), _) => {
                     this.state.set_toast(err.to_string(), ToastKind::Error);
                 }
             }
