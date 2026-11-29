@@ -63,6 +63,8 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb setpiece move SRC_GROUP SRC_SLOT group DST_GROUP` / `… slot DST_GROUP DST_SLOT` **writes** | move a routine slot |
 | `fmb setpiece routine [--keep]` **writes** | end-to-end corner routine: apply a fake plan, read back, restore every slot |
 | `fmb search NAME [UNIQUE_ID]` **writes** | FM's person search (writes the search text into FM's search box), lists person ids with their `unique_id`, marks the match |
+| `fmb probe-search` | read-only probe of FM's open Player Search screen (`REFS` + `TAP Search` via `probe_player_search_screen`), printing captured refs/records and candidate `person_id`s |
+| `fmb refresh-players … [--lookup]` (**writes** with `--lookup`) | targeted live refresh by `unique_id` via `refresh_players_by_uniq` using the session `unique_id → person_id` cache and batched `read_persons` (0 writes); `--lookup` falls back to FM's person search (`find_person`) for uncached targets and requires `--yes` |
 | `fmb focus list` / `read [--id N] [--at …]` | recruitment focuses: ids and names / one item's properties (default item `-1`, the one being created) |
 | `fmb focus write` / `create [--confirm]` / `diff EVENT VALUE` / `delete ID` **writes** | set age and CA/PA ranges / create a focus step by step / send one event and show the properties that changed / delete a focus |
 | `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
@@ -186,6 +188,10 @@ visible attributes in 5 lists: physical `1095920457`, technical `1198541656`, se
 goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-independent attribute id `1095398731.1768169504`, 0–46).
 30 players (330 properties) read in ~450 ms; preserves `fmsave`-only extras (CA/PA, personality, hidden attributes, contract) by `unique_id`.
 
+### Live targeted scouting refresh (`crates/core/src/live/fmbridge.rs`)
+- **`FmbClient::read_persons(person_ids, default_club)`:** deduplicates non-zero FM `person_id`s in order, batch-reads the 11 core `PersonReference` properties above in one `READ` call, skips incomplete entries (empty name or fewer than 3 attributes), seeds the session `person_ids` cache (`unique_id -> person_id`), and returns `Vec<BridgeLivePerson>`.
+- **`FmbClient::refresh_players_by_uniq(targets, allow_search_lookup, say)`:** resolves each target's `unique_id` through the session `person_ids` cache first (seeded by `read_squad`, `next_opponent`, `find_person`, `read_persons`, and `seed_person_ids`) so warm refreshes issue zero `WRITE` commands. When `allow_search_lookup` is `true`, uncached targets fall back to `find_person` (`WRITE SearchReference` + `unique_id` confirmation); when `false`, uncached targets are returned in `missing` with `search_lookups = 0` and no writes. All resolved `person_id`s are then batch-fetched in one `read_persons` call and can be merged into `ScoutDb` via `merge_live_players_into_scout_db` (updating visible attributes, positions, age, height, foot, name, and club while keeping `fmsave`-only fields intact).
+
 ### Tactics (work in progress, FM27 EN, recorded 22 Nov)
 Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;1685218662=<team>`.
 - **Verified from the bridge** (seen on FM's screen): mentality = `WRITE …|1162170689 {1886680684: n, 1903577654: label}`
@@ -240,3 +246,4 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 2. **App instructions with no FM tile:** player instructions Hold position, Move into channels, Arrive Late, Attack the Defensive Line; team instruction "Play for Set Pieces → Balanced". Hold Up Ball (5), Attack Box Side/Depth, Marking Target options and the second option of Marking (12) were never mapped.
 3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions, captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
 4. **Opposition report and live match data:** not started. Leads: FM's opposition analysis screen and `MatchTacticReference` (same event ids as the tactic).
+5. **Player Search screen channel/reference property:** the exact table/channel property id for FM27's Player Search results is not yet confirmed from a live session. `probe_player_search_screen` (exposed via `fmb probe-search`) and `read_player_search_screen` (`FmbIds::SEARCH_SCREEN_TAP_FILTER = "Search"`) read-only probe `REFS` + `TAP Search` and extract candidate `KEY_PERSON_ID` (`1685218662`) values from `PersonReference` / `SearchResultReference` payloads to batch-read visible players with `read_persons` and discover the exact live screen reference.
