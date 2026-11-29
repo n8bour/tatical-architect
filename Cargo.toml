@@ -2,6 +2,7 @@
 members = [
     "crates/core",
     "crates/backend",
+    "crates/bridge-cli",
     "crates/app",
 ]
 resolver = "2"
@@ -16,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
 thiserror = "2"
+clap = { version = "4", features = ["derive", "env"] }
 rfd = "0.18"
 # gpui-kit 0.11 bundles gpui-pre 0.3.14 (with runtime_shaders enabled on gpui_platform,
 # so macOS builds work without full Xcode / xcrun metal) + gpui-component 0.11 + assets.
