@@ -13,7 +13,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use ta_backend::{open_url, pick_folder, pick_open_file, pick_save_file, PLUGIN_VERSION};
+use ta_backend::{
+    open_url, pick_folder, pick_open_file, pick_save_file, update_fmsave, PLUGIN_VERSION,
+};
 use ta_core::types::Lang;
 use ta_core::APP_VERSION;
 
@@ -137,6 +139,54 @@ fn open_link_with_toast(app: &mut ArchitectApp, url: &'static str, cx: &mut Cont
     }
 }
 
+fn spawn_update_fmsave(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    app.state.set_busy(
+        lang.pick("A atualizar fmsave…", "Updating fmsave…"),
+        Some(0.4),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move { update_fmsave() })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok(version) => {
+                    let msg = if version.trim().is_empty() {
+                        lang.pick("fmsave atualizado.", "fmsave updated.")
+                            .to_string()
+                    } else {
+                        format!(
+                            "{}: {}",
+                            lang.pick("fmsave atualizado", "fmsave updated"),
+                            version
+                        )
+                    };
+                    this.state.set_toast(msg, ToastKind::Success);
+                }
+                Err(err) => {
+                    this.state.set_toast(
+                        format!(
+                            "{}: {}",
+                            lang.pick("Falha ao atualizar fmsave", "Failed to update fmsave"),
+                            err
+                        ),
+                        ToastKind::Error,
+                    );
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 /// Renders the full Settings view.
 pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
     let lang = app.state.lang;
@@ -189,8 +239,8 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(lang.pick(
-                            "Lê o plantel diretamente do save (.fm), sempre sobre uma cópia temporária sem alterar o save.",
-                            "Reads the squad directly from your .fm save, always using a temporary copy without modifying the save.",
+                            "Lê o plantel diretamente do save (.fm) sem o alterar, recorrendo a uma cópia temporária apenas se o ficheiro estiver bloqueado.",
+                            "Reads the squad directly from your .fm save without modifying it, falling back to a temporary copy only if the file is locked.",
                         )),
                 )
                 .child(save_badge),
@@ -285,13 +335,29 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                         })),
                 )
                 .child(
-                    Button::new("settings-read-save")
-                        .primary()
-                        .small()
-                        .label(lang.pick("Ler save agora", "Read save now"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.spawn_read_save_now(cx);
-                        })),
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-update-fmsave")
+                                .outline()
+                                .small()
+                                .label(lang.pick("Atualizar fmsave", "Update fmsave"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    spawn_update_fmsave(this, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-read-save")
+                                .primary()
+                                .small()
+                                .label(lang.pick("Ler save agora", "Read save now"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.spawn_read_save_now(cx);
+                                })),
+                        ),
                 ),
         )
         .child(

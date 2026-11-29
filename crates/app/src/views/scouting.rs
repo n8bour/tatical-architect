@@ -16,12 +16,16 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
-use ta_backend::{export_save_db, latest_save, pick_open_file, pick_save_file};
+use ta_backend::{
+    export_save_db, latest_save, pick_open_file, pick_save_file, read_scout_db_bin_cache,
+    scout_db_cache_key, write_scout_db_bin_cache,
+};
 use ta_core::data::{attr_name, group_name, role_by_id, role_name, ROLES};
 use ta_core::live::fmbridge::FmbClient;
 use ta_core::planning::{
     best_gain, best_roles_any, game_date_from_info, infer_game_date, join_likelihood,
-    parse_nations, parse_scout_db, reach_likelihood, scout_filter, scout_presets,
+    merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
+    scout_filter, scout_presets,
 };
 use ta_core::types::{
     Attr, AttrCat, AttrLookup, BridgeFocusArea, BridgeFocusRequest, Foot, Lang, LoanFilter, Phase,
@@ -305,6 +309,12 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp
                     )
                     .to_string()
                 })?;
+                let key = scout_db_cache_key(&info.path);
+                if let Some(bytes) = read_scout_db_bin_cache(&key) {
+                    if let Ok(db) = ScoutDb::from_cache_bytes(&bytes) {
+                        return Ok(db);
+                    }
+                }
                 let raw = export_save_db(&info.path)?;
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
                 db.nations = parse_nations(&raw.nations);
@@ -317,6 +327,9 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp
                 }
                 db.save = raw.save;
                 db.cached = raw.cached;
+                let _ = db
+                    .to_cache_bytes()
+                    .and_then(|b| write_scout_db_bin_cache(&key, &b));
                 Ok(db)
             })
             .await;
@@ -422,6 +435,99 @@ pub fn spawn_ingest_scout_path(
                 Err(err) => {
                     this.scout_ui.last_err = Some(err.clone());
                     this.state.set_toast(err, ToastKind::Error);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn spawn_live_refresh_scout_players(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    let targets: Vec<ShortlistEntry> = if app.scout_ui.show_shortlist {
+        app.state.shortlist_entries.clone()
+    } else {
+        let Some(db) = &app.state.scout_db else {
+            return;
+        };
+        let matches = &app.scout_ui.cached_matches;
+        let total_matches = matches.len();
+        let total_pages = (total_matches + PAGE_SIZE - 1).div_ceil(PAGE_SIZE).max(1);
+        let page = app.scout_ui.page.min(total_pages.saturating_sub(1));
+        let start = page * PAGE_SIZE;
+        let end = (start + PAGE_SIZE).min(total_matches);
+        matches[start..end]
+            .iter()
+            .filter_map(|m| db.players.get(m.index))
+            .map(to_shortlist_entry)
+            .collect()
+    };
+    if targets.is_empty() {
+        app.state.set_toast(
+            lang.pick(
+                "Sem jogadores nesta página/lista para atualizar.",
+                "No players on this page/shortlist to refresh.",
+            ),
+            ToastKind::Warn,
+        );
+        cx.notify();
+        return;
+    }
+
+    let seed_ids = app.state.bridge_person_ids.clone();
+    app.state.set_busy(
+        lang.pick(
+            "A atualizar jogadores ao vivo do FM27…",
+            "Live refreshing players from FM27…",
+        ),
+        Some(0.35),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                client.seed_person_ids(&seed_ids);
+                client.refresh_players_by_uniq(&targets, true, |_| {})
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok(r) => {
+                    let live_players: Vec<_> =
+                        r.refreshed.iter().map(|lp| lp.player.clone()).collect();
+                    let updated = if let Some(db) = this.state.scout_db.as_mut() {
+                        merge_live_players_into_scout_db(db, &live_players)
+                    } else {
+                        0
+                    };
+                    this.state.bridge_person_ids.extend(r.person_ids);
+                    this.scout_ui.invalidate_cache();
+                    let missing = r.missing.len();
+                    let kind = if updated > 0 {
+                        ToastKind::Success
+                    } else {
+                        ToastKind::Warn
+                    };
+                    this.state.set_toast(
+                        format!(
+                            "{}: {} · {}: {}",
+                            lang.pick("Atualizados ao vivo (FM)", "Live updated (FM)"),
+                            updated,
+                            lang.pick("não encontrados", "missing"),
+                            missing
+                        ),
+                        kind,
+                    );
+                }
+                Err(e) => {
+                    this.state.set_toast(e.to_string(), ToastKind::Error);
                 }
             }
             cx.notify();
@@ -668,6 +774,12 @@ pub fn render_scouting(
         }
     );
 
+    let live_targets_empty = if app.scout_ui.show_shortlist {
+        app.state.shortlist_entries.is_empty()
+    } else {
+        total_matches == 0
+    };
+
     let top_bar = div()
         .h_flex()
         .flex_wrap()
@@ -699,6 +811,16 @@ pub fn render_scouting(
                         .label(lang.pick("Atualizar do save", "Refresh from save"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             spawn_load_scout_db(this, cx);
+                        })),
+                )
+                .child(
+                    Button::new("scout-live-refresh")
+                        .outline()
+                        .small()
+                        .disabled(live_targets_empty)
+                        .label(lang.pick("Atualizar ao vivo (FM)", "Live refresh (FM)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            spawn_live_refresh_scout_players(this, cx);
                         })),
                 )
                 .child(
