@@ -32,7 +32,7 @@ use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewSt
 use crate::views::tactic_setpieces::render_setpieces;
 use crate::views::tactic_sheet::render_sheet;
 use crate::views::training::render_training;
-use crate::views::scouting::{is_full_save_export, spawn_ingest_scout_path};
+use crate::views::scouting::{is_full_save_export, spawn_ingest_scout_path, spawn_load_scout_db, ScoutLoad};
 use crate::widgets::common::{
     busy_floating_card, busy_top_bar, head_font, pal, toast_banner, with_alpha, RADIUS,
 };
@@ -240,6 +240,8 @@ impl ArchitectApp {
                             }
                         }
                         this.state.persist();
+                        // Then every player in the save for Scouting (binary cache when unchanged).
+                        spawn_load_scout_db(this, ScoutLoad::Background, cx);
                     }
                     Some((info, Err(err), _)) => {
                         this.state.last_save_info = Some(info);

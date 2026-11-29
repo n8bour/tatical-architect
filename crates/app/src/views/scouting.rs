@@ -133,6 +133,12 @@ pub struct ScoutingViewState {
     pub open_player_id: Option<String>,
     pub focus_modal: Option<FocusModalState>,
     pub last_err: Option<String>,
+    /// A scouting DB load is running (prevents overlapping loads).
+    pub loading: bool,
+    /// Cache key (save path + mtime) of the DB in `state.scout_db`, when it came from a save.
+    pub loaded_key: Option<String>,
+    /// Opening Scouting already tried the binary cache this session.
+    pub auto_load_tried: bool,
     pub inputs: Option<ScoutingInputs>,
     pub cached_matches: Vec<ScoutMatch>,
     pub cache_dirty: bool,
@@ -148,6 +154,9 @@ impl Default for ScoutingViewState {
             open_player_id: None,
             focus_modal: None,
             last_err: None,
+            loading: false,
+            loaded_key: None,
+            auto_load_tried: false,
             inputs: None,
             cached_matches: Vec::new(),
             cache_dirty: true,
@@ -275,22 +284,43 @@ fn to_shortlist_entry(p: &ScoutPlayer) -> ShortlistEntry {
     }
 }
 
-/// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread.
-pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+/// How `spawn_load_scout_db` was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoutLoad {
+    /// Scouting buttons: always loads (cache or fmsave), busy bar and toasts.
+    Manual,
+    /// Opening Scouting: loads only from a matching `db_cache.bin`, silently.
+    CacheOnly,
+    /// After "Read save now": loads (cache or fmsave) without the busy overlay, skipped when
+    /// the DB of this exact save is already loaded; toasts only on finish/error.
+    Background,
+}
+
+/// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread
+/// (binary cache first). Ignored while another load is running.
+pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Context<ArchitectApp>) {
+    if app.scout_ui.loading {
+        return;
+    }
+    app.scout_ui.loading = true;
     let lang = app.state.lang;
     let custom = non_empty(&app.state.custom_save_dir).map(str::to_string);
-    app.state.set_busy(
-        lang.pick(
-            "A ler todos os jogadores do save (fmsave)…",
-            "Reading all players from save (fmsave)…",
-        ),
-        Some(0.25),
-    );
-    app.scout_ui.last_err = None;
+    let loaded_key = app.scout_ui.loaded_key.clone();
+    if mode == ScoutLoad::Manual {
+        app.state.set_busy(
+            lang.pick(
+                "A ler todos os jogadores do save (fmsave)…",
+                "Reading all players from save (fmsave)…",
+            ),
+            Some(0.25),
+        );
+        app.scout_ui.last_err = None;
+    }
     cx.notify();
 
     cx.spawn(async move |this, cx| {
-        let res: Result<ScoutDb, String> = cx
+        // Ok(None): nothing to do (no cache in CacheOnly mode, or this save is already loaded).
+        let res: Result<Option<(ScoutDb, String)>, String> = cx
             .background_executor()
             .spawn(async move {
                 let info = latest_save(custom.as_deref()).ok_or_else(|| {
@@ -301,10 +331,16 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp
                     .to_string()
                 })?;
                 let key = scout_db_cache_key(&info.path);
+                if mode == ScoutLoad::Background && loaded_key.as_deref() == Some(key.as_str()) {
+                    return Ok(None);
+                }
                 if let Some(bytes) = read_scout_db_bin_cache(&key) {
                     if let Ok(db) = ScoutDb::from_cache_bytes(&bytes) {
-                        return Ok(db);
+                        return Ok(Some((db, key)));
                     }
+                }
+                if mode == ScoutLoad::CacheOnly {
+                    return Ok(None);
                 }
                 let raw = export_save_db(&info.path)?;
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
@@ -321,29 +357,39 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp
                 let _ = db
                     .to_cache_bytes()
                     .and_then(|b| write_scout_db_bin_cache(&key, &b));
-                Ok(db)
+                Ok(Some((db, key)))
             })
             .await;
 
         let _ = this.update(cx, |this, cx| {
-            this.state.clear_busy();
+            this.scout_ui.loading = false;
+            if mode == ScoutLoad::Manual {
+                this.state.clear_busy();
+            }
             match res {
-                Ok(db) => {
+                Ok(Some((db, key))) => {
                     let count = db.players.len();
                     this.state.scout_db = Some(db);
+                    this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
                     this.scout_ui.invalidate_cache();
-                    this.state.set_toast(
-                        format!(
-                            "{} {}",
-                            count,
-                            this.state
-                                .lang
-                                .pick("jogadores carregados.", "players loaded.")
-                        ),
-                        ToastKind::Success,
-                    );
+                    if mode != ScoutLoad::CacheOnly {
+                        this.state.set_toast(
+                            format!(
+                                "{} {}",
+                                count,
+                                this.state.lang.pick(
+                                    "jogadores carregados na Prospeção.",
+                                    "players loaded into Scouting."
+                                )
+                            ),
+                            ToastKind::Success,
+                        );
+                    }
                 }
+                Ok(None) => {}
+                // Opening Scouting stays silent; the manual buttons remain available.
+                Err(_) if mode == ScoutLoad::CacheOnly => {}
                 Err(err) => {
                     this.scout_ui.last_err = Some(err.clone());
                     this.state.set_toast(err, ToastKind::Error);
@@ -410,6 +456,7 @@ pub fn spawn_ingest_scout_path(
                 Ok(db) => {
                     let count = db.players.len();
                     this.state.scout_db = Some(db);
+                    this.scout_ui.loaded_key = None;
                     this.scout_ui.page = 0;
                     this.scout_ui.invalidate_cache();
                     this.state.set_toast(
@@ -665,6 +712,11 @@ pub fn render_scouting(
         app.scout_ui.inputs = Some(ScoutingInputs::new(window, cx));
     }
     refresh_scout_cache_if_needed(app);
+    // First visit this session: pick up the binary cache of the current save, if any.
+    if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
+        app.scout_ui.auto_load_tried = true;
+        spawn_load_scout_db(app, ScoutLoad::CacheOnly, cx);
+    }
 
     let lang = app.state.lang;
     let theme = cx.theme().clone();
@@ -679,12 +731,14 @@ pub fn render_scouting(
                 Button::new("scout-load-save")
                     .primary()
                     .small()
-                    .label(lang.pick(
-                        "Ler todos os jogadores do save",
-                        "Read every player in save",
-                    ))
+                    .disabled(app.scout_ui.loading)
+                    .label(if app.scout_ui.loading {
+                        lang.pick("A carregar jogadores…", "Loading players…")
+                    } else {
+                        lang.pick("Ler todos os jogadores do save", "Read every player in save")
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        spawn_load_scout_db(this, cx);
+                        spawn_load_scout_db(this, ScoutLoad::Manual, cx);
                     })),
             )
             .child(
@@ -801,7 +855,7 @@ pub fn render_scouting(
                         .small()
                         .label(lang.pick("Atualizar do save", "Refresh from save"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            spawn_load_scout_db(this, cx);
+                            spawn_load_scout_db(this, ScoutLoad::Manual, cx);
                         })),
                 )
                 .child(
