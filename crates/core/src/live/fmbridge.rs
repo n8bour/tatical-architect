@@ -7,7 +7,8 @@
 
 use crate::types::{
     Attr, AttrLookup, BridgeContext, BridgeError, BridgeFocusItem, BridgeFocusRequest,
-    BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption, BridgeRoutineSlot,
+    BridgeLivePerson, BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption,
+    BridgeRoutineSlot, BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult,
     BridgeShortlistResult, BridgeSlot, BridgeSquadResult, BridgeStatus, BridgeTacticSlotInfo,
     BridgeTacticState, BridgeTransport, BridgeXiResult, Foot, Lang, Player, PlayerMeta, PosGroup,
     SetPiecePlan, ShortlistEntry, SlotAssignment, Tactic,
@@ -482,6 +483,7 @@ impl FmbIds {
     ];
 
     // ---- Recruitment: search, shortlist action, recruitment focus ----
+    pub const SEARCH_SCREEN_TAP_FILTER: &'static str = "Search";
     pub const SEARCH_TEXT: i64 = 1_851_878_757;
     pub const SEARCH_PEOPLE: i64 = 1_886_547_059;
     pub const SEARCH_UNIQUE_ID: i64 = 1_970_170_212;
@@ -759,6 +761,7 @@ pub struct FmbClient<T: BridgeTransport> {
     routine_timeout: Duration,
     routine_max_polls: Option<usize>,
     recording: BridgeRecording,
+    person_ids: HashMap<String, i64>,
 }
 
 impl<T: BridgeTransport> FmbClient<T> {
@@ -779,6 +782,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             routine_timeout: Duration::from_millis(Self::ROUTINE_TIMEOUT_MS),
             routine_max_polls: None,
             recording: BridgeRecording::default(),
+            person_ids: HashMap::new(),
         }
     }
 
@@ -808,6 +812,21 @@ impl<T: BridgeTransport> FmbClient<T> {
 
     pub fn recording(&self) -> &BridgeRecording {
         &self.recording
+    }
+
+    /// Session cache mapping `fmsave` `unique_id` -> FM runtime `person_id`.
+    pub fn person_id_cache(&self) -> &HashMap<String, i64> {
+        &self.person_ids
+    }
+
+    /// Seed the session `unique_id -> person_id` cache.
+    pub fn seed_person_ids(&mut self, map: &HashMap<String, i64>) {
+        for (uniq, &pid) in map {
+            let u = uniq.trim();
+            if !u.is_empty() && pid != 0 {
+                self.person_ids.insert(u.to_string(), pid);
+            }
+        }
     }
 
     pub fn with_routine_timeout_ms(mut self, ms: u64) -> Self {
@@ -1257,7 +1276,9 @@ impl<T: BridgeTransport> FmbClient<T> {
         for (&p, val) in persons.iter().zip(vals.iter()) {
             let uid = Self::num_i64(val.as_ref()).unwrap_or(0);
             if uid > 0 {
-                map.insert(uid.to_string(), p);
+                let u = uid.to_string();
+                self.person_ids.insert(u.clone(), p);
+                map.insert(u, p);
             }
         }
         Ok(map)
@@ -2307,37 +2328,22 @@ impl<T: BridgeTransport> FmbClient<T> {
 
     // ---- Live Squad & Next Opponent ----
 
-    /// Read the managed team's live squad from the running FM27 instance
-    /// (visible attributes, positions, age, preferred foot, height).
-    pub fn read_squad(
+    /// Batch-read the 11 core `PersonReference` properties for a list of FM `person_id`s
+    /// (deduplicating IDs while preserving order) and seed the session `person_ids` cache.
+    pub fn read_persons(
         &mut self,
-        mut say: impl FnMut(&str),
-    ) -> Result<BridgeSquadResult, BridgeError> {
-        self.status(true);
-        let c = self.context()?;
-        let team_pairs = FmbIds::team_pairs(c.team);
-        say(self.l("A ler a lista de jogadores", "Reading squad list"));
-        let res = self.read(&[
-            ("TeamReference", &team_pairs, FmbIds::TEAM_NAME),
-            ("TeamReference", &team_pairs, FmbIds::TEAM_PLAYERS),
-        ])?;
-        let club = Self::text(res.first().and_then(|v| v.as_ref()));
+        person_ids: &[i64],
+        default_club: Option<&str>,
+    ) -> Result<Vec<BridgeLivePerson>, BridgeError> {
         let mut seen = HashSet::new();
         let mut persons = Vec::new();
-        for x in Self::items(res.get(1).and_then(|v| v.as_ref())) {
-            let pid = Self::pair(Some(x), FmbIds::KEY_PERSON_ID);
+        for &pid in person_ids {
             if pid != 0 && seen.insert(pid) {
                 persons.push(pid);
             }
         }
         if persons.is_empty() {
-            return Err(BridgeError::State(
-                self.l(
-                    "Não encontrei jogadores na equipa do FM.",
-                    "No players found in the FM team.",
-                )
-                .to_string(),
-            ));
+            return Ok(Vec::new());
         }
         let props: [i64; 11] = [
             FmbIds::PERSON_NAME,
@@ -2359,13 +2365,10 @@ impl<T: BridgeTransport> FmbClient<T> {
                 reqs.push(("PersonReference", ps.as_str(), pr));
             }
         }
-        say(self.lang.pick(
-            &format!("A ler {} jogadores do FM", persons.len()),
-            &format!("Reading {} players from FM", persons.len()),
-        ));
         let vals = self.read(&reqs)?;
+        let club_opt = default_club.filter(|c| !c.is_empty()).map(str::to_string);
 
-        let mut players = Vec::new();
+        let mut live_players = Vec::new();
         for (pi, &person_id) in persons.iter().enumerate() {
             let b = pi * props.len();
             let name = Self::text(vals.get(b).and_then(|v| v.as_ref()));
@@ -2449,13 +2452,16 @@ impl<T: BridgeTransport> FmbClient<T> {
                 continue;
             }
 
+            if let Some(u) = uid.as_deref() {
+                self.person_ids.insert(u.to_string(), person_id);
+            }
+
             let id = match uid.as_deref() {
                 Some(u) => format!("u{u}"),
                 None => format!("fm{person_id}"),
             };
             let foot_label = foot.map(|f| f.en_label().to_string());
-            let club_opt = (!club.is_empty()).then(|| club.clone());
-            players.push(Player {
+            let player = Player {
                 id,
                 name,
                 pos,
@@ -2475,11 +2481,58 @@ impl<T: BridgeTransport> FmbClient<T> {
                 rf,
                 foot,
                 uniq: uid,
-                club: club_opt,
+                club: club_opt.clone(),
                 nat_pos: nat_set,
                 ..Player::default()
-            });
+            };
+            live_players.push(BridgeLivePerson { person_id, player });
         }
+
+        Ok(live_players)
+    }
+
+    /// Read the managed team's live squad from the running FM27 instance
+    /// (visible attributes, positions, age, preferred foot, height).
+    pub fn read_squad(
+        &mut self,
+        mut say: impl FnMut(&str),
+    ) -> Result<BridgeSquadResult, BridgeError> {
+        self.status(true);
+        let c = self.context()?;
+        let team_pairs = FmbIds::team_pairs(c.team);
+        say(self.l("A ler a lista de jogadores", "Reading squad list"));
+        let res = self.read(&[
+            ("TeamReference", &team_pairs, FmbIds::TEAM_NAME),
+            ("TeamReference", &team_pairs, FmbIds::TEAM_PLAYERS),
+        ])?;
+        let club = Self::text(res.first().and_then(|v| v.as_ref()));
+        let mut seen = HashSet::new();
+        let mut persons = Vec::new();
+        for x in Self::items(res.get(1).and_then(|v| v.as_ref())) {
+            let pid = Self::pair(Some(x), FmbIds::KEY_PERSON_ID);
+            if pid != 0 && seen.insert(pid) {
+                persons.push(pid);
+            }
+        }
+        if persons.is_empty() {
+            return Err(BridgeError::State(
+                self.l(
+                    "Não encontrei jogadores na equipa do FM.",
+                    "No players found in the FM team.",
+                )
+                .to_string(),
+            ));
+        }
+        say(self.lang.pick(
+            &format!("A ler {} jogadores do FM", persons.len()),
+            &format!("Reading {} players from FM", persons.len()),
+        ));
+        let club_opt = (!club.is_empty()).then_some(club.as_str());
+        let players = self
+            .read_persons(&persons, club_opt)?
+            .into_iter()
+            .map(|lp| lp.player)
+            .collect();
 
         Ok(BridgeSquadResult {
             team: c.team,
@@ -2523,11 +2576,13 @@ impl<T: BridgeTransport> FmbClient<T> {
             .map(|ps| ("PersonReference", ps.as_str(), FmbIds::SEARCH_UNIQUE_ID))
             .collect();
         let uq = self.read(&reqs)?;
-        let uniqs = uq
-            .into_iter()
-            .filter_map(|v| value_to_id_string(v.as_ref()))
-            .filter(|s| !s.is_empty())
-            .collect();
+        let mut uniqs = Vec::new();
+        for (&person_id, v) in persons.iter().zip(uq.into_iter()) {
+            if let Some(u) = value_to_id_string(v.as_ref()).filter(|s| !s.is_empty()) {
+                self.person_ids.insert(u.clone(), person_id);
+                uniqs.push(u);
+            }
+        }
         Ok(Some(BridgeNextOpponent {
             team: opp,
             name,
@@ -2571,12 +2626,214 @@ impl<T: BridgeTransport> FmbClient<T> {
                 .map(|ps| ("PersonReference", ps.as_str(), FmbIds::SEARCH_UNIQUE_ID))
                 .collect();
             let uq = self.read(&reqs)?;
-            let matched = uq
-                .iter()
-                .position(|v| value_to_id_string(v.as_ref()).as_deref() == Some(want_uniq));
-            return Ok(matched.map(|k| ids[k]));
+            let mut matched = None;
+            for (&pid, v) in ids.iter().zip(uq.iter()) {
+                if let Some(u) = value_to_id_string(v.as_ref()).filter(|s| !s.is_empty()) {
+                    self.person_ids.insert(u.clone(), pid);
+                    if u == want_uniq && matched.is_none() {
+                        matched = Some(pid);
+                    }
+                }
+            }
+            return Ok(matched);
         }
         Ok(None)
+    }
+
+    /// Refresh a list of shortlist / scouting targets by `unique_id`, checking the session
+    /// `person_ids` cache first (0 `WRITE`s), optionally falling back to `find_person`
+    /// when `allow_search_lookup` is `true`, and batch-reading all resolved players in one
+    /// `read_persons` call.
+    pub fn refresh_players_by_uniq(
+        &mut self,
+        targets: &[ShortlistEntry],
+        allow_search_lookup: bool,
+        mut say: impl FnMut(&str),
+    ) -> Result<BridgeScoutRefreshResult, BridgeError> {
+        let mut resolved: Vec<(String, i64)> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        let mut search_lookups = 0usize;
+        let total = targets.len();
+
+        for (idx, target) in targets.iter().enumerate() {
+            let label = if !target.name.trim().is_empty() {
+                target.name.clone()
+            } else {
+                target.uniq.clone().unwrap_or_default()
+            };
+            let Some(uniq) = target
+                .uniq
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                missing.push(label);
+                continue;
+            };
+
+            if let Some(&pid) = self.person_ids.get(uniq).filter(|&&pid| pid != 0) {
+                resolved.push((label, pid));
+                continue;
+            }
+
+            if !allow_search_lookup {
+                missing.push(label);
+                continue;
+            }
+
+            say(self.lang.pick(
+                &format!("A procurar {}/{} · {}", idx + 1, total, label),
+                &format!("Looking up {}/{} · {}", idx + 1, total, label),
+            ));
+            search_lookups += 1;
+            match self.find_person(&target.name, Some(uniq))? {
+                Some(pid) if pid != 0 => {
+                    self.person_ids.insert(uniq.to_string(), pid);
+                    resolved.push((label, pid));
+                }
+                _ => missing.push(label),
+            }
+        }
+
+        let ids: Vec<i64> = resolved.iter().map(|&(_, pid)| pid).collect();
+        let refreshed = if ids.is_empty() {
+            Vec::new()
+        } else {
+            say(self.lang.pick(
+                &format!("A atualizar {} jogadores do FM", ids.len()),
+                &format!("Refreshing {} players from FM", ids.len()),
+            ));
+            self.read_persons(&ids, None)?
+        };
+
+        let returned_pids: HashSet<i64> = refreshed.iter().map(|p| p.person_id).collect();
+        for (label, pid) in resolved {
+            if !returned_pids.contains(&pid) {
+                missing.push(label);
+            }
+        }
+
+        Ok(BridgeScoutRefreshResult {
+            refreshed,
+            missing,
+            person_ids: self.person_ids.clone(),
+            search_lookups,
+        })
+    }
+
+    /// Read-only probe of FM's Player Search screen via `REFS` + `TAP Search`, extracting
+    /// any candidate `KEY_PERSON_ID` values from tapped `PersonReference` JSON payloads.
+    pub fn probe_player_search_screen(&mut self) -> Result<BridgeSearchProbe, BridgeError> {
+        let refs_raw = self.ok("REFS", Self::DEFAULT_TIMEOUT_MS)?;
+        let tap_cmd = format!("TAP {}", FmbIds::SEARCH_SCREEN_TAP_FILTER);
+        let tap_raw = self.ok(&tap_cmd, Self::DEFAULT_TIMEOUT_MS)?;
+
+        let mut candidate_person_ids = Vec::new();
+        let mut seen = HashSet::new();
+        for record in tap_raw.split('\x1e') {
+            let record = record.trim();
+            if record.is_empty() {
+                continue;
+            }
+            let json_str = record.rsplit('\t').next().unwrap_or(record).trim();
+            if let Ok(val) = serde_json::from_str::<Value>(json_str) {
+                Self::collect_person_ids_from_value(&val, &mut candidate_person_ids, &mut seen);
+            }
+        }
+
+        Ok(BridgeSearchProbe {
+            refs_raw,
+            tap_raw,
+            candidate_person_ids,
+        })
+    }
+
+    /// Read-only capture of players currently exposed on FM's Player Search screen via
+    /// `probe_player_search_screen()` + batched `read_persons()`.
+    pub fn read_player_search_screen(&mut self) -> Result<BridgeSearchScreenResult, BridgeError> {
+        let probe = self.probe_player_search_screen()?;
+        if probe.candidate_person_ids.is_empty() {
+            return Err(BridgeError::State(
+                self.l(
+                    "Não encontrei jogadores visíveis no ecrã de Pesquisa do FM. Abre Pesquisa de Jogadores no FM27 (ou usa `fmb probe-search` para inspecionar os dados capturados) e tenta novamente.",
+                    "No visible players found on FM's Player Search screen. Open Player Search in FM27 (or run `fmb probe-search` to inspect captured screen data) and try again.",
+                )
+                .to_string(),
+            ));
+        }
+        let players = self.read_persons(&probe.candidate_person_ids, None)?;
+        Ok(BridgeSearchScreenResult {
+            players,
+            person_ids: self.person_ids.clone(),
+            raw_source: probe.tap_raw,
+        })
+    }
+
+    fn collect_person_ids_from_value(
+        val: &Value,
+        out: &mut Vec<i64>,
+        seen: &mut HashSet<i64>,
+    ) {
+        match val {
+            Value::Array(arr) => {
+                for item in arr {
+                    Self::collect_person_ids_from_value(item, out, seen);
+                }
+            }
+            Value::Object(obj) => {
+                let ty = obj.get("type").and_then(Value::as_str);
+                let is_person_ref = ty
+                    .map(|t| {
+                        t == FmbIds::REF_PERSON
+                            || t.ends_with("PersonReference")
+                            || t.ends_with("SearchResultReference")
+                    })
+                    .unwrap_or(true);
+
+                if is_person_ref {
+                    if let Some(pid) = Self::pair_opt(Some(val), FmbIds::KEY_PERSON_ID) {
+                        if pid > 0 && seen.insert(pid) {
+                            out.push(pid);
+                        }
+                    }
+                    if let Some(pid) =
+                        Self::num_i64(obj.get(&FmbIds::KEY_PERSON_ID.to_string()))
+                    {
+                        if pid > 0 && seen.insert(pid) {
+                            out.push(pid);
+                        }
+                    }
+                }
+
+                if let Some(entries) = obj.get("entries").and_then(Value::as_array) {
+                    for entry in entries {
+                        if let Some(arr) = entry.as_array() {
+                            if let (Some(k), Some(v)) =
+                                (arr.first().and_then(Value::as_i64), arr.get(2))
+                            {
+                                if k == FmbIds::KEY_PERSON_ID {
+                                    if let Some(pid) = Self::num_i64(Some(v)) {
+                                        if pid > 0 && seen.insert(pid) {
+                                            out.push(pid);
+                                        }
+                                    }
+                                }
+                                Self::collect_person_ids_from_value(v, out, seen);
+                                continue;
+                            }
+                        }
+                        Self::collect_person_ids_from_value(entry, out, seen);
+                    }
+                }
+
+                for (k, v) in obj {
+                    if k != "pairs" && k != "entries" {
+                        Self::collect_person_ids_from_value(v, out, seen);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Add one FM `person_id` to FM's shortlist.
@@ -4123,5 +4380,313 @@ mod tests {
         assert_eq!(vals[0], Some(json!(0)));
         assert_eq!(vals[1], None);
         assert_eq!(vals[60], Some(json!(0)));
+    }
+
+    fn mock_person_reply(name: &str, uniq: i64, age: i64, height: i64) -> String {
+        let attr_item = |fm_id: i64, val: i64| {
+            json!([
+                "SI.Bindable.DynamicReference",
+                {
+                    "type": "SI.Bindable.DynamicReference",
+                    "entries": [
+                        [FmbIds::PERSON_ATTR_INFO_BOX, "SI.Bindable.DynamicReference", {
+                            "type": "SI.Bindable.DynamicReference",
+                            "entries": [[FmbIds::PERSON_ATTR_ID, "SI.Core.DynamicNumber", fm_id.to_string()]]
+                        }],
+                        [FmbIds::PERSON_ATTR_VAL_BOX, "SI.Bindable.DynamicReference", {
+                            "type": "SI.Bindable.DynamicReference",
+                            "entries": [[FmbIds::PERSON_ATTR_VAL, "SI.Core.DynamicNumber", val.to_string()]]
+                        }],
+                    ]
+                }
+            ])
+        };
+        let pos_item = |bit: u64, rating: i64| {
+            json!([
+                "SI.Bindable.DynamicReference",
+                {
+                    "type": "SI.Bindable.DynamicReference",
+                    "entries": [
+                        [FmbIds::PERSON_POS_BIT, "SI.Core.DynamicNumber", bit.to_string()],
+                        [FmbIds::KEY_NUMBER, "SI.Core.DynamicNumber", rating.to_string()],
+                    ]
+                }
+            ])
+        };
+        let foot_rec = json!({
+            "type": "SI.Bindable.DynamicReference",
+            "entries": [
+                [FmbIds::PERSON_FOOT_LEFT, "SI.Core.DynamicNumber", "12"],
+                [FmbIds::PERSON_FOOT_RIGHT, "SI.Core.DynamicNumber", "18"],
+            ]
+        });
+        let positions = json!([pos_item(1_024, 20)]);
+        let phys = json!([attr_item(42, 15), attr_item(39, 14)]);
+        let tech = json!([attr_item(18, 17), attr_item(23, 16)]);
+        format!(
+            "\"\\u0001c\\u0002{name}\\u0001\"\x1e{uniq}\x1e{age}\x1e{height}\x1e{foot_rec}\x1e{positions}\x1e{phys}\x1e{tech}\x1e[]\x1e[]\x1e[]"
+        )
+    }
+
+    #[test]
+    fn read_persons_dedups_parses_and_seeds_cache() {
+        let reply = format!(
+            "OK {}\x1e{}",
+            mock_person_reply("Rodrigo Mora", 77001, 18, 168),
+            mock_person_reply("Geovany Quenda", 77002, 18, 172),
+        );
+        let mock = MockTransport::from_replies(vec![&reply]);
+        let mut client = FmbClient::new(mock, Lang::En);
+
+        let live = client
+            .read_persons(&[101, 101, 0, 102], Some("FC Porto"))
+            .unwrap();
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[0].person_id, 101);
+        assert_eq!(live[0].player.name, "Rodrigo Mora");
+        assert_eq!(live[0].player.club.as_deref(), Some("FC Porto"));
+        assert_eq!(live[0].player.attr(Attr::Pas), Some(17.0));
+        assert_eq!(live[1].person_id, 102);
+        assert_eq!(live[1].player.uniq.as_deref(), Some("77002"));
+
+        assert_eq!(client.person_id_cache().get("77001"), Some(&101));
+        assert_eq!(client.person_id_cache().get("77002"), Some(&102));
+
+        // Only one batched READ for 2 deduplicated players (22 properties).
+        assert_eq!(client.transport().sent.len(), 1);
+        assert_eq!(
+            client.transport().sent[0]["READ ".len()..]
+                .split(";;")
+                .count(),
+            22
+        );
+        assert!(client.read_persons(&[], None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn refresh_players_by_uniq_warm_cache_issues_zero_writes() {
+        let reply = format!(
+            "OK {}\x1e{}",
+            mock_person_reply("Player One", 1001, 21, 180),
+            mock_person_reply("Player Two", 1002, 22, 182),
+        );
+        let mock = MockTransport::new(move |cmd, _| {
+            assert!(
+                !cmd.starts_with("WRITE ") && !cmd.starts_with("SENDJ "),
+                "warm cache refresh must not issue WRITE/SENDJ: {cmd}"
+            );
+            if cmd.starts_with("READ ") {
+                return Ok(reply.clone());
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        client.seed_person_ids(&HashMap::from([
+            ("1001".to_string(), 501),
+            ("1002".to_string(), 502),
+        ]));
+
+        let targets = vec![
+            ShortlistEntry { name: "Player One".into(), uniq: Some("1001".into()), ..Default::default() },
+            ShortlistEntry { name: "Player Two".into(), uniq: Some("1002".into()), ..Default::default() },
+        ];
+        let res = client.refresh_players_by_uniq(&targets, true, |_| {}).unwrap();
+        assert_eq!(res.refreshed.len(), 2);
+        assert!(res.missing.is_empty());
+        assert_eq!(res.search_lookups, 0);
+        assert_eq!(res.person_ids.get("1001"), Some(&501));
+        assert_eq!(res.person_ids.get("1002"), Some(&502));
+        assert_eq!(client.transport().sent.len(), 1);
+        assert!(client.transport().sent[0].starts_with("READ "));
+    }
+
+    #[test]
+    fn refresh_players_by_uniq_without_lookup_never_writes() {
+        let reply = format!("OK {}", mock_person_reply("Cached Star", 1001, 20, 179));
+        let mock = MockTransport::new(move |cmd, _| {
+            assert!(
+                !cmd.starts_with("WRITE ") && !cmd.starts_with("SENDJ "),
+                "refresh without search lookup must not write: {cmd}"
+            );
+            if cmd.starts_with("READ ") {
+                return Ok(reply.clone());
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        client.seed_person_ids(&HashMap::from([("1001".to_string(), 501)]));
+
+        let targets = vec![
+            ShortlistEntry { name: "Cached Star".into(), uniq: Some("1001".into()), ..Default::default() },
+            ShortlistEntry { name: "Uncached Prospect".into(), uniq: Some("2002".into()), ..Default::default() },
+            ShortlistEntry { name: "No Uniq".into(), uniq: Some("   ".into()), ..Default::default() },
+        ];
+        let res = client.refresh_players_by_uniq(&targets, false, |_| {}).unwrap();
+        assert_eq!(res.refreshed.len(), 1);
+        assert_eq!(res.refreshed[0].person_id, 501);
+        assert_eq!(res.missing, vec!["Uncached Prospect", "No Uniq"]);
+        assert_eq!(res.search_lookups, 0);
+        assert!(client
+            .transport()
+            .sent
+            .iter()
+            .all(|c| !c.starts_with("WRITE ")));
+    }
+
+    #[test]
+    fn refresh_players_by_uniq_falls_back_to_find_person_and_batches_read() {
+        let search_hits = json!([
+            ["FM.UI.SearchResultReference", person_ref(610)],
+            ["FM.UI.SearchResultReference", person_ref(611)],
+        ]);
+        let mut lookup_idx = 0usize;
+        let read_reply = format!(
+            "OK {}\x1e{}",
+            mock_person_reply("Cached Hero", 1001, 23, 183),
+            mock_person_reply("Found Gem", 2002, 19, 177),
+        );
+        let mock = MockTransport::new(move |cmd, _| {
+            if cmd.starts_with("WRITE FM.UI.SearchReference") {
+                lookup_idx += 1;
+                return Ok("OK".into());
+            }
+            if cmd.starts_with("READ FM.UI.SearchReference") {
+                if lookup_idx == 1 {
+                    return Ok(format!("OK {search_hits}"));
+                }
+                return Ok("OK []".into());
+            }
+            if cmd.contains(&FmbIds::SEARCH_UNIQUE_ID.to_string()) && cmd.contains("PersonReference|") && !cmd.contains(&FmbIds::PERSON_NAME.to_string()) {
+                return Ok("OK 9999\x1e2002".into());
+            }
+            if cmd.starts_with("READ FM.UI.PersonReference|")
+                && cmd.contains(&FmbIds::PERSON_NAME.to_string())
+            {
+                return Ok(read_reply.clone());
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+
+        let mut client = FmbClient::new(mock, Lang::En);
+        client.seed_person_ids(&HashMap::from([("1001".to_string(), 501)]));
+
+        let targets = vec![
+            ShortlistEntry { name: "Cached Hero".into(), uniq: Some("1001".into()), ..Default::default() },
+            ShortlistEntry { name: "Found Gem".into(), uniq: Some("2002".into()), ..Default::default() },
+            ShortlistEntry { name: "Ghost Player".into(), uniq: Some("3003".into()), ..Default::default() },
+            ShortlistEntry { name: "No Uniq".into(), uniq: None, ..Default::default() },
+        ];
+        let res = client.refresh_players_by_uniq(&targets, true, |_| {}).unwrap();
+        assert_eq!(res.refreshed.len(), 2);
+        assert_eq!(res.refreshed[0].person_id, 501);
+        assert_eq!(res.refreshed[1].person_id, 611);
+        assert_eq!(res.missing, vec!["Ghost Player", "No Uniq"]);
+        assert_eq!(res.search_lookups, 2);
+        // Both search result candidates (9999 -> 610 and 2002 -> 611) were cached!
+        assert_eq!(res.person_ids.get("9999"), Some(&610));
+        assert_eq!(res.person_ids.get("2002"), Some(&611));
+        assert_eq!(
+            client
+                .transport()
+                .sent
+                .iter()
+                .filter(|c| c.starts_with("READ FM.UI.PersonReference|")
+                    && c.contains(&FmbIds::PERSON_NAME.to_string()))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn next_opponent_seeds_person_id_cache() {
+        let fixture = json!({
+            "type": "FM.UI.FixtureReference",
+            "pairs": [
+                [FmbIds::FIXTURE_US, 20],
+                [FmbIds::FIXTURE_OPP, 99],
+            ]
+        });
+        let opp_players = json!([
+            ["FM.UI.PersonReference", person_ref(801)],
+            ["FM.UI.PersonReference", person_ref(802)],
+        ]);
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.CalendarReference=1214805357=10;1415930221=20",
+            &format!("OK {fixture}"),
+            &format!("OK \"\\u0001x\\u0002Opponent FC\\u0001\"\x1e{opp_players}"),
+            "OK 55501\x1e55502",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let opp = client.next_opponent().unwrap().unwrap();
+        assert_eq!(opp.uniqs, vec!["55501", "55502"]);
+        assert_eq!(client.person_id_cache().get("55501"), Some(&801));
+        assert_eq!(client.person_id_cache().get("55502"), Some(&802));
+    }
+
+    #[test]
+    fn probe_and_read_player_search_screen_are_read_only() {
+        let tap_payload_1 = json!([
+            ["FM.UI.SearchResultReference", person_ref(901)],
+            ["FM.UI.TeamReference", { "type": "FM.UI.TeamReference", "pairs": [[FmbIds::KEY_PERSON_ID, 20]] }],
+        ]);
+        let tap_payload_2 = json!({
+            "type": "SI.Bindable.DynamicReference",
+            "entries": [
+                [FmbIds::KEY_PERSON, "FM.UI.PersonReference", person_ref(902)],
+                [FmbIds::KEY_PERSON_ID, "SI.Core.DynamicNumber", "901"],
+            ]
+        });
+        let tap_reply = format!(
+            "OK FM.UI.SearchReference|p|1\t12:00:00\t{tap_payload_1}\x1eFM.UI.PlayerSearchReference|p|2\t12:00:01\t{tap_payload_2}"
+        );
+        let read_reply = format!(
+            "OK {}\x1e{}",
+            mock_person_reply("Search Star A", 8801, 20, 181),
+            mock_person_reply("Search Star B", 8802, 21, 184),
+        );
+
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.SearchReference=825307168=98",
+            &tap_reply,
+            "OK session=1 FM.UI.SearchReference=825307168=98",
+            &tap_reply,
+            &read_reply,
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+
+        let probe = client.probe_player_search_screen().unwrap();
+        assert_eq!(probe.candidate_person_ids, vec![901, 902]);
+        assert!(probe.refs_raw.contains("SearchReference"));
+
+        let screen = client.read_player_search_screen().unwrap();
+        assert_eq!(screen.players.len(), 2);
+        assert_eq!(screen.players[0].person_id, 901);
+        assert_eq!(screen.players[0].player.name, "Search Star A");
+        assert_eq!(screen.players[1].person_id, 902);
+        assert_eq!(screen.person_ids.get("8801"), Some(&901));
+        assert_eq!(screen.person_ids.get("8802"), Some(&902));
+        assert!(!screen.raw_source.is_empty());
+
+        for cmd in &client.transport().sent {
+            assert!(
+                !cmd.starts_with("WRITE") && !cmd.starts_with("SENDJ"),
+                "search screen probe/read must be read-only, saw: {cmd}"
+            );
+        }
+
+        // Empty TAP -> clear localized BridgeError::State (EN + PT).
+        let mock_en = MockTransport::from_replies(vec!["OK session=1", "OK "]);
+        let mut client_en = FmbClient::new(mock_en, Lang::En);
+        let err_en = client_en.read_player_search_screen().unwrap_err();
+        assert!(matches!(err_en, BridgeError::State(_)));
+        assert!(err_en.to_string().contains("Player Search"));
+        assert!(err_en.to_string().contains("fmb probe-search"));
+
+        let mock_pt = MockTransport::from_replies(vec!["OK session=1", "OK "]);
+        let mut client_pt = FmbClient::new(mock_pt, Lang::Pt);
+        let err_pt = client_pt.read_player_search_screen().unwrap_err();
+        assert!(matches!(err_pt, BridgeError::State(_)));
+        assert!(err_pt.to_string().contains("Pesquisa"));
+        assert!(err_pt.to_string().contains("fmb probe-search"));
     }
 }
