@@ -1,46 +1,45 @@
 //! Scouting view: 100k+ player database loaded via `export_save_db` or CSV picker,
 //! 11 preset pills, 5 collapsible filter groups (incl. dynamic `+ Attribute` rows),
 //! Results vs Shortlist tabs, sortable paginated table, CSV export, Player Profile
-//! overlay modal, Shortlist -> FM push, and Scout in FM Recruitment Focus modal.
+//! overlay modal, Shortlist -> FM push, and the Scout in FM entry point (`scout_focus`).
 
 use crate::state::{non_empty, BackendBridgeTransport, ToastKind};
 use crate::widgets::common::{
-    attr_chip, badge_pill, collapsible_card, empty_state_card, head_font, kpi_card, page_title,
-    panel, score_color, BadgeTone, RADIUS,
+    collapsible_card, empty_state_card, fmt_money, head_font, page_title, pal,
+    panel, score_color, sort_header,
 };
+use crate::widgets::profile::{
+    attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
+    profile_overlay, score_bar_row, traits_sheet,
+};
+use crate::views::scout_focus::{self, FocusModal};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
-use ta_backend::{export_save_db, latest_save, pick_open_file, pick_save_file};
-use ta_core::data::{attr_name, group_name, role_by_id, role_name, ROLES};
+use ta_backend::{
+    export_save_db, latest_save, pick_open_file, pick_save_file, read_scout_db_bin_cache,
+    scout_db_cache_key, write_scout_db_bin_cache,
+};
+use ta_core::data::{attr_name, role_by_id, role_name, ROLES};
 use ta_core::live::fmbridge::FmbClient;
 use ta_core::planning::{
-    best_gain, best_roles_any, game_date_from_info, infer_game_date, join_likelihood,
-    parse_nations, parse_scout_db, reach_likelihood, scout_filter, scout_presets,
+    best_gain, best_roles, game_date_from_info, infer_game_date, join_likelihood,
+    merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
+    scout_filter, scout_presets,
 };
 use ta_core::types::{
-    Attr, AttrCat, AttrLookup, BridgeFocusArea, BridgeFocusRequest, Foot, Lang, LoanFilter, Phase,
-    PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutHid, ScoutMatch,
-    ScoutPers, ScoutPlayer, ScoutSort, ShortlistEntry, SortDir,
+    Attr, AttrLookup, Foot, Lang, LoanFilter, Phase,
+    PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutMatch,
+    ScoutPlayer, ScoutPosKey, ScoutSort, ShortlistEntry, SortDir,
 };
 
 const PAGE_SIZE: usize = 50;
-
-/// Modal state for creating an in-game FM27 Recruitment Focus from current search results.
-#[derive(Debug, Clone)]
-pub struct FocusModalState {
-    pub name: String,
-    pub age_min: u16,
-    pub age_max: u16,
-    pub ca_stars: f32,
-    pub pa_stars: f32,
-    pub selected_nations: HashSet<i32>,
-}
 
 /// Persistent `InputState` handles for Scouting search text fields.
 pub struct ScoutingInputs {
@@ -122,8 +121,14 @@ pub struct ScoutingViewState {
     pub page: usize,
     pub show_shortlist: bool,
     pub open_player_id: Option<String>,
-    pub focus_modal: Option<FocusModalState>,
+    pub focus_modal: Option<FocusModal>,
     pub last_err: Option<String>,
+    /// A scouting DB load is running (prevents overlapping loads).
+    pub loading: bool,
+    /// Cache key (save path + mtime) of the DB in `state.scout_db`, when it came from a save.
+    pub loaded_key: Option<String>,
+    /// Opening Scouting already tried the binary cache this session.
+    pub auto_load_tried: bool,
     pub inputs: Option<ScoutingInputs>,
     pub cached_matches: Vec<ScoutMatch>,
     pub cache_dirty: bool,
@@ -139,6 +144,9 @@ impl Default for ScoutingViewState {
             open_player_id: None,
             focus_modal: None,
             last_err: None,
+            loading: false,
+            loaded_key: None,
+            auto_load_tried: false,
             inputs: None,
             cached_matches: Vec::new(),
             cache_dirty: true,
@@ -237,20 +245,6 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     }
 }
 
-fn fmt_money(v: Option<i64>) -> String {
-    let Some(n) = v else {
-        return "—".into();
-    };
-    let abs = n.abs() as f64;
-    if abs >= 1_000_000.0 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if abs >= 1_000.0 {
-        format!("{:.0}K", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
 fn to_shortlist_entry(p: &ScoutPlayer) -> ShortlistEntry {
     let mut pos = Vec::new();
     let mut nat_pos = Vec::new();
@@ -280,22 +274,43 @@ fn to_shortlist_entry(p: &ScoutPlayer) -> ShortlistEntry {
     }
 }
 
-/// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread.
-pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+/// How `spawn_load_scout_db` was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoutLoad {
+    /// Scouting buttons: always loads (cache or fmsave), busy bar and toasts.
+    Manual,
+    /// Opening Scouting: loads only from a matching `db_cache.bin`, silently.
+    CacheOnly,
+    /// After "Read save now": loads (cache or fmsave) without the busy overlay, skipped when
+    /// the DB of this exact save is already loaded; toasts only on finish/error.
+    Background,
+}
+
+/// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread
+/// (binary cache first). Ignored while another load is running.
+pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Context<ArchitectApp>) {
+    if app.scout_ui.loading {
+        return;
+    }
+    app.scout_ui.loading = true;
     let lang = app.state.lang;
     let custom = non_empty(&app.state.custom_save_dir).map(str::to_string);
-    app.state.set_busy(
-        lang.pick(
-            "A ler todos os jogadores do save (fmsave)…",
-            "Reading all players from save (fmsave)…",
-        ),
-        Some(0.25),
-    );
-    app.scout_ui.last_err = None;
+    let loaded_key = app.scout_ui.loaded_key.clone();
+    if mode == ScoutLoad::Manual {
+        app.state.set_busy(
+            lang.pick(
+                "A ler todos os jogadores do save (fmsave)…",
+                "Reading all players from save (fmsave)…",
+            ),
+            Some(0.25),
+        );
+        app.scout_ui.last_err = None;
+    }
     cx.notify();
 
     cx.spawn(async move |this, cx| {
-        let res: Result<ScoutDb, String> = cx
+        // Ok(None): nothing to do (no cache in CacheOnly mode, or this save is already loaded).
+        let res: Result<Option<(ScoutDb, String)>, String> = cx
             .background_executor()
             .spawn(async move {
                 let info = latest_save(custom.as_deref()).ok_or_else(|| {
@@ -305,6 +320,18 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp
                     )
                     .to_string()
                 })?;
+                let key = scout_db_cache_key(&info.path);
+                if mode == ScoutLoad::Background && loaded_key.as_deref() == Some(key.as_str()) {
+                    return Ok(None);
+                }
+                if let Some(bytes) = read_scout_db_bin_cache(&key) {
+                    if let Ok(db) = ScoutDb::from_cache_bytes(&bytes) {
+                        return Ok(Some((db, key)));
+                    }
+                }
+                if mode == ScoutLoad::CacheOnly {
+                    return Ok(None);
+                }
                 let raw = export_save_db(&info.path)?;
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
                 db.nations = parse_nations(&raw.nations);
@@ -317,29 +344,42 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp
                 }
                 db.save = raw.save;
                 db.cached = raw.cached;
-                Ok(db)
+                let _ = db
+                    .to_cache_bytes()
+                    .and_then(|b| write_scout_db_bin_cache(&key, &b));
+                Ok(Some((db, key)))
             })
             .await;
 
         let _ = this.update(cx, |this, cx| {
-            this.state.clear_busy();
+            this.scout_ui.loading = false;
+            if mode == ScoutLoad::Manual {
+                this.state.clear_busy();
+            }
             match res {
-                Ok(db) => {
+                Ok(Some((db, key))) => {
                     let count = db.players.len();
                     this.state.scout_db = Some(db);
+                    this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
                     this.scout_ui.invalidate_cache();
-                    this.state.set_toast(
-                        format!(
-                            "{} {}",
-                            count,
-                            this.state
-                                .lang
-                                .pick("jogadores carregados.", "players loaded.")
-                        ),
-                        ToastKind::Success,
-                    );
+                    if mode != ScoutLoad::CacheOnly {
+                        this.state.set_toast(
+                            format!(
+                                "{} {}",
+                                count,
+                                this.state.lang.pick(
+                                    "jogadores carregados na Prospeção.",
+                                    "players loaded into Scouting."
+                                )
+                            ),
+                            ToastKind::Success,
+                        );
+                    }
                 }
+                Ok(None) => {}
+                // Opening Scouting stays silent; the manual buttons remain available.
+                Err(_) if mode == ScoutLoad::CacheOnly => {}
                 Err(err) => {
                     this.scout_ui.last_err = Some(err.clone());
                     this.state.set_toast(err, ToastKind::Error);
@@ -406,6 +446,7 @@ pub fn spawn_ingest_scout_path(
                 Ok(db) => {
                     let count = db.players.len();
                     this.state.scout_db = Some(db);
+                    this.scout_ui.loaded_key = None;
                     this.scout_ui.page = 0;
                     this.scout_ui.invalidate_cache();
                     this.state.set_toast(
@@ -422,6 +463,99 @@ pub fn spawn_ingest_scout_path(
                 Err(err) => {
                     this.scout_ui.last_err = Some(err.clone());
                     this.state.set_toast(err, ToastKind::Error);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn spawn_live_refresh_scout_players(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    let targets: Vec<ShortlistEntry> = if app.scout_ui.show_shortlist {
+        app.state.shortlist_entries.clone()
+    } else {
+        let Some(db) = &app.state.scout_db else {
+            return;
+        };
+        let matches = &app.scout_ui.cached_matches;
+        let total_matches = matches.len();
+        let total_pages = (total_matches + PAGE_SIZE - 1).div_ceil(PAGE_SIZE).max(1);
+        let page = app.scout_ui.page.min(total_pages.saturating_sub(1));
+        let start = page * PAGE_SIZE;
+        let end = (start + PAGE_SIZE).min(total_matches);
+        matches[start..end]
+            .iter()
+            .filter_map(|m| db.players.get(m.index))
+            .map(to_shortlist_entry)
+            .collect()
+    };
+    if targets.is_empty() {
+        app.state.set_toast(
+            lang.pick(
+                "Sem jogadores nesta página/lista para atualizar.",
+                "No players on this page/shortlist to refresh.",
+            ),
+            ToastKind::Warn,
+        );
+        cx.notify();
+        return;
+    }
+
+    let seed_ids = app.state.bridge_person_ids.clone();
+    app.state.set_busy(
+        lang.pick(
+            "A atualizar jogadores ao vivo do FM27…",
+            "Live refreshing players from FM27…",
+        ),
+        Some(0.35),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                client.seed_person_ids(&seed_ids);
+                client.refresh_players_by_uniq(&targets, true, |_| {})
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok(r) => {
+                    let live_players: Vec<_> =
+                        r.refreshed.iter().map(|lp| lp.player.clone()).collect();
+                    let updated = if let Some(db) = this.state.scout_db.as_mut() {
+                        merge_live_players_into_scout_db(db, &live_players)
+                    } else {
+                        0
+                    };
+                    this.state.bridge_person_ids.extend(r.person_ids);
+                    this.scout_ui.invalidate_cache();
+                    let missing = r.missing.len();
+                    let kind = if updated > 0 {
+                        ToastKind::Success
+                    } else {
+                        ToastKind::Warn
+                    };
+                    this.state.set_toast(
+                        format!(
+                            "{}: {} · {}: {}",
+                            lang.pick("Atualizados ao vivo (FM)", "Live updated (FM)"),
+                            updated,
+                            lang.pick("não encontrados", "missing"),
+                            missing
+                        ),
+                        kind,
+                    );
+                }
+                Err(e) => {
+                    this.state.set_toast(e.to_string(), ToastKind::Error);
                 }
             }
             cx.notify();
@@ -464,54 +598,6 @@ fn spawn_push_shortlist_to_fm(app: &mut ArchitectApp, cx: &mut Context<Architect
                     ),
                     ToastKind::Success,
                 ),
-                Err(e) => this.state.set_toast(e.to_string(), ToastKind::Error),
-            }
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
-fn spawn_create_focus_in_fm(
-    app: &mut ArchitectApp,
-    req: BridgeFocusRequest,
-    cx: &mut Context<ArchitectApp>,
-) {
-    let lang = app.state.lang;
-    app.state.set_busy(
-        lang.pick(
-            "A criar Recruitment Focus no FM27…",
-            "Creating Recruitment Focus in FM27…",
-        ),
-        Some(0.45),
-    );
-    cx.notify();
-
-    cx.spawn(async move |this, cx| {
-        let res = cx
-            .background_executor()
-            .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
-                client.create_focus(&req, |_| {})
-            })
-            .await;
-
-        let _ = this.update(cx, |this, cx| {
-            this.state.clear_busy();
-            match res {
-                Ok(item) => {
-                    this.scout_ui.focus_modal = None;
-                    this.state.set_toast(
-                        format!(
-                            "{}: {}",
-                            this.state
-                                .lang
-                                .pick("Recruitment Focus criado no FM27", "Recruitment Focus created in FM27"),
-                            item.name
-                        ),
-                        ToastKind::Success,
-                    );
-                }
                 Err(e) => this.state.set_toast(e.to_string(), ToastKind::Error),
             }
             cx.notify();
@@ -568,6 +654,11 @@ pub fn render_scouting(
         app.scout_ui.inputs = Some(ScoutingInputs::new(window, cx));
     }
     refresh_scout_cache_if_needed(app);
+    // First visit this session: pick up the binary cache of the current save, if any.
+    if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
+        app.scout_ui.auto_load_tried = true;
+        spawn_load_scout_db(app, ScoutLoad::CacheOnly, cx);
+    }
 
     let lang = app.state.lang;
     let theme = cx.theme().clone();
@@ -582,12 +673,14 @@ pub fn render_scouting(
                 Button::new("scout-load-save")
                     .primary()
                     .small()
-                    .label(lang.pick(
-                        "Ler todos os jogadores do save",
-                        "Read every player in save",
-                    ))
+                    .disabled(app.scout_ui.loading)
+                    .label(if app.scout_ui.loading {
+                        lang.pick("A carregar jogadores…", "Loading players…")
+                    } else {
+                        lang.pick("Ler todos os jogadores do save", "Read every player in save")
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        spawn_load_scout_db(this, cx);
+                        spawn_load_scout_db(this, ScoutLoad::Manual, cx);
                     })),
             )
             .child(
@@ -668,6 +761,12 @@ pub fn render_scouting(
         }
     );
 
+    let live_targets_empty = if app.scout_ui.show_shortlist {
+        app.state.shortlist_entries.is_empty()
+    } else {
+        total_matches == 0
+    };
+
     let top_bar = div()
         .h_flex()
         .flex_wrap()
@@ -698,7 +797,17 @@ pub fn render_scouting(
                         .small()
                         .label(lang.pick("Atualizar do save", "Refresh from save"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            spawn_load_scout_db(this, cx);
+                            spawn_load_scout_db(this, ScoutLoad::Manual, cx);
+                        })),
+                )
+                .child(
+                    Button::new("scout-live-refresh")
+                        .outline()
+                        .small()
+                        .disabled(live_targets_empty)
+                        .label(lang.pick("Atualizar ao vivo (FM)", "Live refresh (FM)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            spawn_live_refresh_scout_players(this, cx);
                         })),
                 )
                 .child(
@@ -761,41 +870,7 @@ pub fn render_scouting(
                         .small()
                         .label(lang.pick("Observar no FM (Focus)", "Scout in FM (Focus)"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let mut counts: HashMap<i32, usize> = HashMap::new();
-                            if let Some(db) = &this.state.scout_db {
-                                for m in &this.scout_ui.cached_matches {
-                                    if let Some(nat) = db.players.get(m.index).and_then(|p| p.nat) {
-                                        if db.nations.contains_key(&nat) {
-                                            *counts.entry(nat).or_insert(0) += 1;
-                                        }
-                                    }
-                                }
-                            }
-                            let mut top: Vec<(i32, usize)> = counts.into_iter().collect();
-                            top.sort_by(|a, b| b.1.cmp(&a.1));
-                            let selected_nations: HashSet<i32> =
-                                top.into_iter().take(3).map(|(n, _)| n).collect();
-                            let f = &this.scout_ui.filter;
-                            let age_min = f.age_min.unwrap_or(15).max(15);
-                            let age_max = f.age_max.unwrap_or(28).max(age_min);
-                            let name = if this.scout_ui.preset.is_empty() {
-                                "Tactical Architect".to_string()
-                            } else {
-                                this.scout_ui.preset.chars().take(25).collect()
-                            };
-                            if let Some(inp) = &this.scout_ui.inputs {
-                                let nm = name.clone();
-                                inp.focus_name.update(cx, |s, cx| s.set_value(nm, window, cx));
-                            }
-                            this.scout_ui.focus_modal = Some(FocusModalState {
-                                name,
-                                age_min,
-                                age_max,
-                                ca_stars: 1.0,
-                                pa_stars: if f.pa_min.unwrap_or(0) >= 140 { 4.0 } else { 3.0 },
-                                selected_nations,
-                            });
-                            cx.notify();
+                            scout_focus::open(this, window, cx);
                         })),
                 ),
         );
@@ -813,8 +888,7 @@ pub fn render_scouting(
                 .xsmall()
                 .label(format!("{} {}", pre.icon, pre.name))
                 .disabled(disabled)
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.scout_ui.preset = key.clone();
                     this.scout_ui.filter = filt.clone();
@@ -838,8 +912,7 @@ pub fn render_scouting(
         Button::new("sf-pos-all")
             .xsmall()
             .label(lang.pick("Todas", "All"))
-            .when(f.pos.is_none(), |b| b.primary())
-            .when(f.pos.is_some(), |b| b.outline())
+            .toggle_style(f.pos.is_none())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.scout_ui.filter.pos = None;
                 this.scout_ui.page = 0;
@@ -853,8 +926,7 @@ pub fn render_scouting(
             Button::new(("sf-pos", g.index()))
                 .xsmall()
                 .label(g.code())
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.scout_ui.filter.pos = Some(g);
                     this.scout_ui.page = 0;
@@ -993,7 +1065,7 @@ pub fn render_scouting(
                 .gap_1()
                 .child(step_filter_btn(
                     "sf-val-max",
-                    &format!("{} ≤ {}", lang.pick("Valor", "Value"), fmt_money(f.value_max)),
+                    &format!("{} ≤ {}", lang.pick("Valor", "Value"), fmt_money(f.value_max.map(|v| v as f64))),
                     cx.listener(|this, _, _, cx| {
                         this.scout_ui.filter.value_max = match this.scout_ui.filter.value_max {
                             None => Some(2_000_000),
@@ -1375,16 +1447,7 @@ pub fn render_scouting(
 
     // Right Table Panel (Results vs Shortlist)
     let sort_btn = |id: &'static str, sort: ScoutSort, lbl: &'static str, cur_sort: ScoutSort, cur_dir: SortDir, cx: &mut Context<ArchitectApp>| {
-        let active = cur_sort == sort;
-        let text = if active {
-            format!("{} {}", lbl, if cur_dir == SortDir::Asc { "▲" } else { "▼" })
-        } else {
-            lbl.to_string()
-        };
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .label(text)
+        sort_header(id, lbl, cur_sort == sort, cur_dir == SortDir::Asc, cx)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.scout_ui.filter.sort == sort {
                     this.scout_ui.filter.dir = match this.scout_ui.filter.dir {
@@ -1462,8 +1525,8 @@ pub fn render_scouting(
                     .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(if entry.club.is_empty() { lang.pick("livre", "free").to_string() } else { entry.club.clone() }))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().font_semibold().child(entry.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().child(entry.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
-                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(entry.value)))
-                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(entry.wage)))
+                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(entry.value.map(|v| v as f64))))
+                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(entry.wage.map(|v| v as f64))))
                     .child(div().w(px(COL_END)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).truncate().child(entry.end.clone())),
             );
         }
@@ -1532,8 +1595,8 @@ pub fn render_scouting(
                     .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(if p.club.is_empty() { lang.pick("livre", "free").to_string() } else { p.club.clone() }))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().font_semibold().child(p.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().child(p.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
-                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.value)))
-                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.wage)))
+                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.value.map(|v| v as f64))))
+                    .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.wage.map(|v| v as f64))))
                     .child(div().w(px(COL_END)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).truncate().child(p.end.clone())),
             );
         }
@@ -1556,8 +1619,7 @@ pub fn render_scouting(
                             Button::new("sc-tab-res")
                                 .xsmall()
                                 .label(format!("{} ({})", lang.pick("Resultados", "Results"), total_matches))
-                                .when(!app.scout_ui.show_shortlist, |b| b.primary())
-                                .when(app.scout_ui.show_shortlist, |b| b.outline())
+                                .toggle_style(!app.scout_ui.show_shortlist)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.scout_ui.show_shortlist = false;
                                     cx.notify();
@@ -1571,8 +1633,7 @@ pub fn render_scouting(
                                     lang.pick("Lista de observação", "Shortlist"),
                                     app.state.shortlist_entries.len()
                                 ))
-                                .when(app.scout_ui.show_shortlist, |b| b.primary())
-                                .when(!app.scout_ui.show_shortlist, |b| b.outline())
+                                .toggle_style(app.scout_ui.show_shortlist)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.scout_ui.show_shortlist = true;
                                     cx.notify();
@@ -1625,14 +1686,12 @@ pub fn render_scouting(
         .open_player_id
         .as_deref()
         .and_then(|id| db.players.iter().find(|p| p.id == id));
-    let profile_modal = open_player.map(|p| render_player_profile_modal(p, db, &ctx, lang, cx));
+    let viewport = window.viewport_size();
+    let profile_modal =
+        open_player.map(|p| render_player_profile_modal(p, db, &ctx, lang, viewport, cx));
 
     // Optional Scout in FM (Recruitment Focus) Modal
-    let focus_modal_el = app
-        .scout_ui
-        .focus_modal
-        .as_ref()
-        .map(|fm| render_focus_modal(fm, db, matches, inputs, lang, cx));
+    let focus_modal_el = scout_focus::render_focus_modal(app, viewport, cx);
 
     div()
         .relative()
@@ -1687,11 +1746,15 @@ fn cycle_opt_u8(cur: Option<u8>, steps: &[u8]) -> Option<u8> {
     }
 }
 
+/// FM-style player profile (shared `widgets::profile` layout): header band with CA/PA, facts
+/// strip, attribute sheet with personality/hidden underneath, and a side column with the
+/// position map, best roles, XI fit, and join chance.
 fn render_player_profile_modal(
     p: &ScoutPlayer,
     db: &ScoutDb,
     ctx: &ScoutContext<'_>,
     lang: Lang,
+    viewport: Size<Pixels>,
     cx: &mut Context<ArchitectApp>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -1701,394 +1764,157 @@ fn render_player_profile_modal(
     } else {
         None
     };
-    let roles = best_roles_any(p, 5);
     let lk = reach_likelihood(p);
     let nat_name = p
         .nat
         .and_then(|id| db.nations.get(&id))
         .map(String::as_str)
         .unwrap_or("—");
+    let opt_num = |v: Option<u16>| v.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
 
-    let is_gk = p.is_only_gk() || p.pos_r[0] >= 15;
-    let cats = if is_gk {
-        [AttrCat::Goalkeeping, AttrCat::Mental, AttrCat::Physical]
+    let mut meta: Vec<String> = Vec::new();
+    if !p.pos_raw.is_empty() {
+        meta.push(p.pos_raw.clone());
+    }
+    if let Some(a) = p.age {
+        meta.push(format!("{} {}", a, lang.pick("anos", "years old")));
+    }
+    meta.push(nat_name.to_string());
+    let club_line = if p.club.is_empty() {
+        lang.pick("Sem clube", "Free agent").to_string()
+    } else if p.loan && !p.loan_from.is_empty() {
+        format!("{} · {} {}", p.club, lang.pick("emprestado pelo", "on loan from"), p.loan_from)
     } else {
-        [AttrCat::Technical, AttrCat::Mental, AttrCat::Physical]
+        p.club.clone()
     };
-
-    let mut attr_cols = div().h_flex().flex_wrap().items_start().gap_3();
-    for cat in cats {
-        let mut col = div().v_flex().flex_1().min_w(px(200.0)).gap_1().child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(theme.foreground)
-                .child(match cat {
-                    AttrCat::Technical => lang.pick("Técnicos", "Technical"),
-                    AttrCat::Mental => lang.pick("Mentais", "Mental"),
-                    AttrCat::Physical => lang.pick("Físicos", "Physical"),
-                    AttrCat::Goalkeeping => lang.pick("Guarda-redes", "Goalkeeping"),
-                }),
-        );
-        let mut wrap = div().h_flex().flex_wrap().gap_1();
-        for a in Attr::ALL.iter().copied().filter(|a| a.category() == cat) {
-            if let Some(v) = p.attr(a) {
-                wrap = wrap.child(attr_chip(a.code(), v, cx));
-            }
-        }
-        col = col.child(wrap);
-        attr_cols = attr_cols.child(col);
-    }
-
-    let mut roles_box = div().v_flex().flex_1().min_w(px(240.0)).gap_1().child(
-        div()
-            .text_xs()
-            .font_semibold()
-            .text_color(theme.foreground)
-            .child(lang.pick("Melhores papéis", "Best roles")),
+    let header = profile_header(
+        p.name.clone(),
+        club_line,
+        meta.join(" · "),
+        vec![
+            ("CA", opt_num(p.ca), None),
+            ("PA", opt_num(p.pa), lk.map(|v| format!("{}% PA", v))),
+        ],
+        Button::new("close-scout-profile")
+            .ghost()
+            .small()
+            .label("✕")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.scout_ui.open_player_id = None;
+                cx.notify();
+            })),
     );
-    for (g, r, sc) in roles {
-        roles_box = roles_box.child(
-            div()
-                .h_flex()
-                .justify_between()
-                .text_xs()
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} ({})", role_name(r, lang), group_name(g, lang))),
-                )
-                .child(
-                    div()
-                        .font_bold()
-                        .text_color(score_color(sc))
-                        .child(sc.to_string()),
-                ),
-        );
-    }
 
-    let mut pers_box = div().v_flex().flex_1().min_w(px(240.0)).gap_1().child(
-        div()
-            .text_xs()
-            .font_semibold()
-            .text_color(theme.foreground)
-            .child(lang.pick("Personalidade e ocultos", "Personality & hidden")),
+    let facts = profile_facts(
+        vec![
+            (lang.pick("Valor", "Value"), fmt_money(p.value.map(|v| v as f64))),
+            (lang.pick("Salário", "Wage"), fmt_money(p.wage.map(|v| v as f64))),
+            (
+                lang.pick("Contrato até", "Contract ends"),
+                if p.end.is_empty() { "—".to_string() } else { p.end.clone() },
+            ),
+            (
+                lang.pick("Altura", "Height"),
+                p.height.map(|h| format!("{} cm", h)).unwrap_or_else(|| "—".into()),
+            ),
+            (lang.pick("Pé preferido", "Preferred foot"), foot_text(p.foot, p.lf, p.rf, lang)),
+        ],
+        cx,
     );
-    for (ps, lbl) in [
-        (ScoutPers::Professionalism, lang.pick("Profissionalismo", "Professionalism")),
-        (ScoutPers::Ambition, lang.pick("Ambição", "Ambition")),
-        (ScoutPers::Pressure, lang.pick("Pressão", "Pressure")),
-        (ScoutPers::Loyalty, lang.pick("Lealdade", "Loyalty")),
-    ] {
-        if let Some(v) = p.pers_val(ps) {
-            pers_box = pers_box.child(
-                div()
-                    .h_flex()
-                    .justify_between()
-                    .text_xs()
-                    .child(div().text_color(theme.muted_foreground).child(lbl))
-                    .child(div().font_semibold().child(v.to_string())),
-            );
-        }
-    }
-    for (hd, lbl) in [
-        (ScoutHid::Cons, lang.pick("Consistência", "Consistency")),
-        (ScoutHid::Imp, lang.pick("Jogos importantes", "Important matches")),
-        (ScoutHid::Inj, lang.pick("Propensão a lesões", "Injury proneness")),
-    ] {
-        if let Some(v) = p.hid_val(hd) {
-            pers_box = pers_box.child(
-                div()
-                    .h_flex()
-                    .justify_between()
-                    .text_xs()
-                    .child(div().text_color(theme.muted_foreground).child(lbl))
-                    .child(div().font_semibold().child(v.to_string())),
-            );
-        }
-    }
 
-    div()
+    let is_gk = p.is_only_gk() || p.pos_r[ScoutPosKey::Gk as usize] >= 15;
+    let main = div()
         .v_flex()
-        .gap_3()
-        .p_5()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(theme.primary)
-        .bg(theme.secondary)
-        .shadow_lg()
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .v_flex()
-                        .min_w_0()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .font_family(head_font())
-                                .text_size(px(22.0))
-                                .font_bold()
-                                .text_color(theme.foreground)
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} · {} · {} · {}",
-                                    p.age.map(|a| format!("{} {}", a, lang.pick("anos", "y"))).unwrap_or_else(|| "—".into()),
-                                    if p.club.is_empty() { lang.pick("Livre", "Free") } else { &p.club },
-                                    nat_name,
-                                    p.pos_raw
-                                )),
-                        ),
-                )
-                .child(
-                    Button::new("close-scout-profile")
-                        .outline()
-                        .small()
-                        .label(lang.pick("Fechar ✕", "Close ✕"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.scout_ui.open_player_id = None;
-                            cx.notify();
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(kpi_card("CA", p.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into()), None, None, cx))
-                .child(kpi_card("PA", p.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into()), lk.map(|v| format!("{}% PA", v).into()), None, cx))
-                .child(kpi_card(lang.pick("Valor", "Value"), fmt_money(p.value), None, None, cx))
-                .child(kpi_card(lang.pick("Salário", "Wage"), fmt_money(p.wage), Some(p.end.clone().into()), None, cx)),
-        )
-        .when_some(jn, |d, j| {
-            d.child(badge_pill(
-                format!(
-                    "{}: {}/100 — {}",
-                    lang.pick("Prob. querer vir", "Join chance"),
-                    j.score,
-                    j.why.join(" · ")
-                ),
-                if j.score >= 70 { BadgeTone::Good } else { BadgeTone::Info },
-                cx,
-            ))
-        })
+        .child(attr_sheet(|a| Some(p.attrs[a.index()]).filter(|&v| v > 0), is_gk, lang, cx))
+        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t));
+
+    let mut roles_box = div()
+        .v_flex()
+        .child(profile_heading(lang.pick("Melhores papéis", "Best roles"), cx));
+    for (i, (g, r, sc)) in best_roles(p, Phase::Ip, 6).into_iter().enumerate() {
+        roles_box = roles_box.child(score_bar_row(g.code(), role_name(r, lang), sc, i == 0, cx));
+    }
+
+    let side = div()
+        .v_flex()
+        .child(position_map(p.pos_r, lang, cx))
+        .child(roles_box)
         .when_some(gain, |d, g| {
             d.child(
                 div()
-                    .text_xs()
-                    .text_color(theme.foreground)
-                    .child(format!(
-                        "{}: {} ({} vs {} · {:+})",
-                        lang.pick("Melhor casa no teu XI", "Best slot in your XI"),
-                        g.code,
-                        g.his,
-                        g.cur,
-                        g.gain
-                    )),
+                    .v_flex()
+                    .child(profile_heading(lang.pick("Melhor casa no teu XI", "Best slot in your XI"), cx))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().font_bold().text_color(theme.foreground).child(g.code.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.muted_foreground)
+                                    .child(if g.starter.is_empty() {
+                                        format!("{} vs {}", g.his, g.cur)
+                                    } else {
+                                        format!("{} vs {} ({})", g.his, g.cur, g.starter)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .font_bold()
+                                    .text_color(if g.gain > 0 { rgb(pal::GOOD) } else { rgb(pal::WARN) })
+                                    .child(format!("{:+}", g.gain)),
+                            ),
+                    ),
             )
         })
-        .child(attr_cols)
-        .child(div().h_flex().flex_wrap().items_start().gap_4().child(roles_box).child(pers_box))
-}
-
-fn render_focus_modal(
-    fm: &FocusModalState,
-    db: &ScoutDb,
-    matches: &[ScoutMatch],
-    inputs: &ScoutingInputs,
-    lang: Lang,
-    cx: &mut Context<ArchitectApp>,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let mut counts: HashMap<i32, usize> = HashMap::new();
-    for m in matches {
-        if let Some(nat) = db.players.get(m.index).and_then(|p| p.nat) {
-            if db.nations.contains_key(&nat) {
-                *counts.entry(nat).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut top: Vec<(i32, String, usize)> = counts
-        .into_iter()
-        .filter_map(|(k, c)| db.nations.get(&k).map(|n| (k, n.clone(), c)))
-        .collect();
-    top.sort_by(|a, b| b.2.cmp(&a.2));
-    top.truncate(10);
-
-    let mut nat_chips = div().h_flex().flex_wrap().gap_1();
-    for (i, (nat_id, nat_name, cnt)) in top.iter().enumerate() {
-        let nid = *nat_id;
-        let active = fm.selected_nations.contains(&nid);
-        nat_chips = nat_chips.child(
-            Button::new(("fm-nat", i))
-                .xsmall()
-                .label(format!("{} · {}", nat_name, cnt))
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = &mut this.scout_ui.focus_modal {
-                        if !m.selected_nations.remove(&nid) {
-                            m.selected_nations.insert(nid);
-                        }
-                        cx.notify();
-                    }
-                })),
-        );
-    }
-
-    let areas_req: Vec<BridgeFocusArea> = fm
-        .selected_nations
-        .iter()
-        .filter_map(|nid| {
-            db.nations.get(nid).map(|lbl| BridgeFocusArea {
-                id: *nid as i64,
-                label: lbl.clone(),
-            })
-        })
-        .collect();
-    let req = BridgeFocusRequest {
-        name: fm.name.clone(),
-        age_min: fm.age_min,
-        age_max: fm.age_max,
-        ca_stars: fm.ca_stars,
-        pa_stars: fm.pa_stars,
-        areas: areas_req,
-    };
-    let can_submit = !req.areas.is_empty();
-
-    div()
-        .v_flex()
-        .gap_3()
-        .p_5()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(theme.primary)
-        .bg(theme.secondary)
-        .shadow_lg()
-        .child(
-            div()
-                .h_flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .font_family(head_font())
-                        .text_size(px(18.0))
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .child(lang.pick(
-                            "Criar Recruitment Focus no FM27",
-                            "Create Recruitment Focus in FM27",
-                        )),
-                )
-                .child(
-                    Button::new("fm-focus-close")
-                        .ghost()
-                        .xsmall()
-                        .label("✕")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.scout_ui.focus_modal = None;
-                            cx.notify();
-                        })),
-                ),
-        )
-        .child(Input::new(&inputs.focus_name))
-        .child(
-            div()
-                .h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(step_filter_btn(
-                    "fm-age-min",
-                    &format!("{} ≥ {}", lang.pick("Idade", "Age"), fm.age_min),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.age_min = match m.age_min {
-                                15 => 17,
-                                17 => 19,
-                                19 => 21,
-                                _ => 15,
-                            };
-                            if m.age_max < m.age_min {
-                                m.age_max = m.age_min;
-                            }
-                            cx.notify();
-                        }
+        .when_some(jn, |d, j| {
+            d.child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(profile_heading(lang.pick("Prob. querer vir", "Join chance"), cx))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_end()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_family(head_font())
+                                    .text_size(px(24.0))
+                                    .line_height(px(26.0))
+                                    .font_bold()
+                                    .text_color(score_color(j.score))
+                                    .child(j.score.to_string()),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("/100")),
+                    )
+                    .when(!j.why.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(j.why.join(" · ")),
+                        )
                     }),
-                ))
-                .child(step_filter_btn(
-                    "fm-age-max",
-                    &format!("{} ≤ {}", lang.pick("Idade", "Age"), fm.age_max),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.age_max = match m.age_max {
-                                19 => 21,
-                                21 => 23,
-                                23 => 28,
-                                28 => 32,
-                                _ => 19,
-                            }
-                            .max(m.age_min);
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "fm-ca-st",
-                    &format!("CA ★ {:.1}", fm.ca_stars),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.ca_stars = if m.ca_stars >= 4.5 { 0.5 } else { m.ca_stars + 0.5 };
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "fm-pa-st",
-                    &format!("PA ★ {:.1}", fm.pa_stars),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.pa_stars = if m.pa_stars >= 5.0 { 1.5 } else { m.pa_stars + 0.5 };
-                            cx.notify();
-                        }
-                    }),
-                )),
-        )
-        .child(nat_chips)
-        .child(
-            div()
-                .h_flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("fm-focus-cancel")
-                        .outline()
-                        .small()
-                        .label(lang.pick("Cancelar", "Cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.scout_ui.focus_modal = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("fm-focus-create")
-                        .primary()
-                        .small()
-                        .disabled(!can_submit)
-                        .label(lang.pick("Criar no FM27", "Create in FM27"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            spawn_create_focus_in_fm(this, req.clone(), cx);
-                        })),
-                ),
-        )
+            )
+        });
+
+    profile_overlay(
+        viewport,
+        header,
+        facts,
+        main,
+        side,
+        cx.listener(|this, _, _, cx| {
+            this.scout_ui.open_player_id = None;
+            cx.notify();
+        }),
+        cx,
+    )
 }

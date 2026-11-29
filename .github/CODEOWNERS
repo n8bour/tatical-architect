@@ -1,0 +1,4 @@
+# Default code owner for the entire repository.
+# Pull Requests into `main` require review from a listed code owner.
+# Add trusted collaborators below as needed (e.g., `* @n8bour @collaborator`).
+* @n8bour

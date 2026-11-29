@@ -4,7 +4,7 @@
 use crate::state::{NavSection, TeamTab, ToastKind};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
-    attr_chip, badge_pill, collapsible_card, page_title, score_color, with_alpha, BadgeTone,
+    attr_chip, badge_pill, collapsible_card, page_title, score_pill, with_alpha, BadgeTone,
     RADIUS,
 };
 use crate::ArchitectApp;
@@ -25,19 +25,6 @@ fn area_display(key: &str, lang: Lang) -> String {
         Lang::Pt => pt_terms(raw),
         Lang::En => raw.to_string(),
     }
-}
-
-fn fit_pill(score: u8) -> Div {
-    let col = score_color(score);
-    div()
-        .px_2()
-        .py(px(1.0))
-        .rounded(px(RADIUS))
-        .bg(col)
-        .text_xs()
-        .font_bold()
-        .text_color(rgb(0xffffff))
-        .child(score.to_string())
 }
 
 /// Renders the Training view wired directly to `audit_tactic` & `training_plan`.
@@ -384,8 +371,8 @@ pub fn render_training(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                             .text_color(theme.muted_foreground)
                             .child(x.slot.clone()),
                     )
-                    .child(div().w(px(46.0)).child(fit_pill(x.si)))
-                    .child(div().w(px(46.0)).child(fit_pill(x.so)))
+                    .child(div().w(px(46.0)).child(score_pill(x.si)))
+                    .child(div().w(px(46.0)).child(score_pill(x.so)))
                     .child(
                         div()
                             .w(px(190.0))

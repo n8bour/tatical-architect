@@ -55,6 +55,10 @@ pub enum Command {
     Setpiece(setpiece::SetPieceCmd),
     /// FM's person search (unique-id lookup).
     Search(recruit::SearchArgs),
+    /// Read-only probe of FM's Player Search screen (`REFS` + `TAP Search`).
+    ProbeSearch,
+    /// Refresh player data by FM `person_id` and/or `unique_id` (`--lookup` writes to FM's search box).
+    RefreshPlayers(recruit::RefreshPlayersArgs),
     /// Recruitment focuses (scout assignments).
     #[command(subcommand)]
     Focus(recruit::FocusCmd),
@@ -77,6 +81,8 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Enumerate(c) => enumerate::run(&mut ctx, c),
         Command::Setpiece(c) => setpiece::run(&mut ctx, c),
         Command::Search(a) => recruit::search(&mut ctx, a),
+        Command::ProbeSearch => recruit::probe_search(&mut ctx),
+        Command::RefreshPlayers(a) => recruit::refresh_players(&mut ctx, a),
         Command::Focus(c) => recruit::focus(&mut ctx, c),
         Command::Recruit(a) => recruit::recruit(&mut ctx, a),
         Command::Fixture => recruit::fixture(&mut ctx),
@@ -130,5 +136,31 @@ mod tests {
         assert!(Cli::try_parse_from(["fmb", "--port", "99999", "status"]).is_err());
         assert!(Cli::try_parse_from(["fmb", "frobnicate"]).is_err());
         assert!(Cli::try_parse_from(["fmb"]).is_err());
+    }
+
+    #[test]
+    fn probe_search_and_refresh_players_parse() {
+        assert!(matches!(parse(&["probe-search"]).command, Command::ProbeSearch));
+        match parse(&[
+            "refresh-players",
+            "--person-id",
+            "101",
+            "--person-id",
+            "102",
+            "--player",
+            "Player|123",
+            "--player",
+            "456",
+            "--lookup",
+        ])
+        .command
+        {
+            Command::RefreshPlayers(a) => {
+                assert_eq!(a.person_id, vec![101, 102]);
+                assert_eq!(a.player, vec!["Player|123", "456"]);
+                assert!(a.lookup);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

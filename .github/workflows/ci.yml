@@ -1,0 +1,82 @@
+# Continuous Integration & PR quality gates for FM27 Tactical Architect.
+# Runs on every Pull Request to `rc` or `main` and on pushes to protected branches.
+name: CI
+
+on:
+  pull_request:
+    branches: [main, rc]
+  push:
+    branches: [main, rc]
+    paths-ignore: ['README.md', 'CONTRIBUTING.md']
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Rust tests & checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: toolchain
+        name: Read Rust toolchain
+        run: |
+          TOOLCHAIN=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r' | head -n1)
+          if [ -z "$TOOLCHAIN" ]; then
+            echo "::error::Could not read channel from rust-toolchain.toml"
+            exit 1
+          fi
+          echo "channel=$TOOLCHAIN" >> "$GITHUB_OUTPUT"
+      - name: Install Linux GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev libasound2-dev \
+            libssl-dev libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-ubuntu-24.04
+          cache-on-failure: "true"
+      - name: Rust workspace tests (ta-core, ta-backend, ta-bridge, ta-app)
+        run: cargo test --workspace --config 'profile.dev.package."*".opt-level=0'
+
+  pr-title:
+    name: Conventional PR title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          PATTERN='^(feat|fix|chore|docs|refactor|perf|test|ci|build|style|revert|release)(\([a-z0-9._/-]+\))?!?: .+'
+          if [[ ! "$PR_TITLE" =~ $PATTERN ]]; then
+            echo "::error::PR title must follow Conventional Commits: <type>(<scope>): <summary>"
+            echo "  Examples: feat(app): add set-piece preview | fix(bridge): handle timeout | release: v5.4.0"
+            echo "  Got: $PR_TITLE"
+            exit 1
+          fi
+          echo "PR title OK: $PR_TITLE"
+
+  branch-flow:
+    name: Branch flow check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify target branch flow
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$BASE_REF" = "main" ]; then
+            if [ "$HEAD_REF" != "rc" ] && [[ "$HEAD_REF" != hotfix/* ]]; then
+              echo "::error::PRs into 'main' must come from 'rc' or a 'hotfix/*' branch (got '$HEAD_REF'). Open the PR against 'rc' first."
+              exit 1
+            fi
+          fi
+          echo "Branch flow OK: $HEAD_REF -> $BASE_REF"

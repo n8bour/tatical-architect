@@ -63,6 +63,8 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb setpiece move SRC_GROUP SRC_SLOT group DST_GROUP` / `… slot DST_GROUP DST_SLOT` **writes** | move a routine slot |
 | `fmb setpiece routine [--keep]` **writes** | end-to-end corner routine: apply a fake plan, read back, restore every slot |
 | `fmb search NAME [UNIQUE_ID]` **writes** | FM's person search (writes the search text into FM's search box), lists person ids with their `unique_id`, marks the match |
+| `fmb probe-search` | read-only probe of FM's open Player Search screen (`REFS` + `TAP Search` via `probe_player_search_screen`), printing captured refs/records and candidate `person_id`s |
+| `fmb refresh-players … [--lookup]` (**writes** with `--lookup`) | targeted live refresh by `unique_id` via `refresh_players_by_uniq` using the session `unique_id → person_id` cache and batched `read_persons` (0 writes); `--lookup` falls back to FM's person search (`find_person`) for uncached targets and requires `--yes` |
 | `fmb focus list` / `read [--id N] [--at …]` | recruitment focuses: ids and names / one item's properties (default item `-1`, the one being created) |
 | `fmb focus write` / `create [--confirm]` / `diff EVENT VALUE` / `delete ID` **writes** | set age and CA/PA ranges / create a focus step by step / send one event and show the properties that changed / delete a focus |
 | `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
@@ -167,10 +169,41 @@ Shooting Range 1, Attacking Third 2 (the full tab list, with Wide 3, Deep 4, Mid
   name `1851878757` (string) · min/max age `1394625906` / `929909872` ({number, label}) · min current/potential ability
   `1346584898` / `1347436866` (value = 10 + 2 × stars; step with events `1517250124` / `1431517038`, 1 up / 0 down) ·
   area `1817143629` {label, {`1685218662` id}} then event `0` adds it to the list `1986161206` (continents `83886080`+n,
-  regions `318767104`…`131`, nations `167772160` + fmsave `nation_id`) · "Any position" `1366773845` · pitch position
-  toggle event `879773492` {`1265792339` in/out of possession, `1349481321` position bits, `1330991441` slot} ·
-  tactic `1750627946` · confirm event `55` (null). List: `ScoutingInfoReference|825307168=97;…|1953983593` (focus refs);
-  delete: event `53` on `ScoutingInfoReference` with the id. Create/list/delete verified (`fmb focus …`, `fmb recruit`).
+  regions `318767104`…`131`, nations `167772160` + fmsave `nation_id`) · tactic `1750627946` · confirm event `55` (null).
+  List: `ScoutingInfoReference|825307168=97;…|1953983593` (focus refs); delete: event `53` on `ScoutingInfoReference` with
+  the id (`FmbClient::delete_focus`). Create/list/delete verified (`fmb focus …`, `fmb recruit`).
+- **Focus positions** (verified live, FM27 27.1.1, plugin 0.4.2; `FmbClient::set_focus_positions`, used by `create_focus`,
+  `fmb focus create --position CODE[:oop] … | --any-position`):
+  - **"Any position" `1366773845`** (`System.Boolean`): `WRITE … True` = any position and **clears every ticked cell**; `WRITE … False`
+    = specific positions (also clears). A toggle does **not** change it, and a focus confirmed with it still `True` is created
+    with *no* positions (confirmed: 2 ticked positions were dropped). So the order that sticks is: write the flag `False`
+    → toggle each cell → name/areas → confirm event `55`. The derived read-only flags `1245930093` (True = no cell ticked)
+    and `1113732427` (True = some cell ticked) follow the ticks.
+  - **Pitch toggle** event `879773492` on the focus item, payload `{type: DynamicReference, entries: [[1265792339 Boolean in-possession (False = out of possession)], [1349481321 Number bits], [1330991441 Number slot]]}`.
+    The same event ticks and unticks the cell (a duplicate toggle undoes the first). **The slot alone identifies the cell**:
+    sending bits `999` with slot `-11` unticked the DC cell; bits only mirror the cell's own bits. Out of possession uses the
+    same slot numbers: only the counter label confirms it (`1430999649` "Out of Possession (n)", in possession `1164531812`
+    "In Possession (n)"; toggling the same slot again returned it to 0) since the cell read `1934782831` only lists the in-possession ticks.
+  - **Pitch cells** (read `1934782831`, 25 cells of {`926037610` Boolean, `1265792339`, `1349481321` bits, `1330991441` slot, `1953063787` 1 = ticked in possession}) —
+    the slot is the cell's index, row by row from the keeper (`FmbIds::FOCUS_PITCH`, `FmbIds::focus_position`):
+    GK 1/−15 · DR 4/−13 · DC 16/−11 · DL 8/−9 · WBR 32/−8 · DM 128/−6 · WBL 64/−4 · MR 256/−3 · MC 1024/−1 · ML 512/1 ·
+    AMR 2048/2 · AMC 8192/4 · AML 4096/6 · ST 16384/9 (bits/slot). The side variants carry the extra bit `2097152` (left)
+    / `1048576` (right) with their own slots (e.g. DCL `2097168`/−12, DCR `1048592`/−10); the app only needs the centre cells above.
+    Each of the 14 slot/bits pairs was ticked in turn and the cell that lit up had exactly those bits.
+  - Persisted on confirm: a focus created with `DC` in possession + `ML` out of possession, areas `Europe`, `read id` = DC
+    cell ticked (`1953063787` = 1), labels "In Possession (1)" / "Out of Possession (1)", area `ContinentReference 83886082`.
+    The in-progress item -1 resets to the default afterwards.
+- **Area names** (continents / regions; read-only, `FmbClient::area_catalog`, `fmb focus areas`): same read as the nation
+  names, `READ FM.UI.NationReference|825307168=28;1198877028=1;1685218662=<area id>|1851878757` (the reference type isn't
+  checked: Continent/Region/Nation all work, only the id picks the area). Continents (`83886080`+n) return the formatted
+  string `"\u0001…\u0002Europe\u0001"` (→ `FmbClient::text`), regions (`318767104`+n) a plain string, unknown ids `null`.
+  FM27 27.1.1 EN: continents `83886080`…`86` = Africa, Asia, Europe, North America, Oceania, South America, World;
+  regions `318767104`…`131` = Africa, Asia, Caribbean, Central America, Central Europe, Eastern Europe, Middle East, North
+  Africa, North America, Oceania, South America, South Europe, UK & Ireland, Central Asia, East Asia, South Asia, Southeast
+  Asia, Western Africa, Central Africa, East Africa, Southern Africa, South America (South), South America (North),
+  North America (Central), Northern Europe, Western Europe, South Eastern Europe, North Eastern Europe (nothing up to `+47`
+  beyond that). `World` was accepted as a focus area (created, read back as `ContinentReference 83886086`, deleted).
+- **Nation names** (the save stores none; fmsave `Nation` has only `nation_id`/`database_id`): `READ FM.UI.NationReference|825307168=28;1198877028=1;1685218662=<167772160 + fmsave nation_id>|1851878757` returns the display string `"\u0001…\u0002<name>\u0001"` (e.g. nation_id 170 → Spain); unknown ids return `null`. Read-only; used by Scouting › Scout in FM (Focus) to name the nation chips (`FmbClient::nation_names`). Verified FM27 27.1.1, plugin 0.4.2.
 
 ### Next opponent (verified FM27, used by My team › Opponent › Next opponent from FM)
 `TeamReference|825307168=28;<session>;1685218662=<my team>` property `1852130921` = next fixture (`1668247142` = the previous
@@ -185,6 +218,10 @@ preferred foot `1244885353` (left `842276896`, right `842211360`, 1–20) · pos
 visible attributes in 5 lists: physical `1095920457`, technical `1198541656`, set pieces `1667594052`, mental `2018531687`,
 goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-independent attribute id `1095398731.1768169504`, 0–46).
 30 players (330 properties) read in ~450 ms; preserves `fmsave`-only extras (CA/PA, personality, hidden attributes, contract) by `unique_id`.
+
+### Live targeted scouting refresh (`crates/core/src/live/fmbridge.rs`)
+- **`FmbClient::read_persons(person_ids, default_club)`:** deduplicates non-zero FM `person_id`s in order, batch-reads the 11 core `PersonReference` properties above in one `READ` call, skips incomplete entries (empty name or fewer than 3 attributes), seeds the session `person_ids` cache (`unique_id -> person_id`), and returns `Vec<BridgeLivePerson>`.
+- **`FmbClient::refresh_players_by_uniq(targets, allow_search_lookup, say)`:** resolves each target's `unique_id` through the session `person_ids` cache first (seeded by `read_squad`, `next_opponent`, `find_person`, `read_persons`, and `seed_person_ids`) so warm refreshes issue zero `WRITE` commands. When `allow_search_lookup` is `true`, uncached targets fall back to `find_person` (`WRITE SearchReference` + `unique_id` confirmation); when `false`, uncached targets are returned in `missing` with `search_lookups = 0` and no writes. All resolved `person_id`s are then batch-fetched in one `read_persons` call and can be merged into `ScoutDb` via `merge_live_players_into_scout_db` (updating visible attributes, positions, age, height, foot, name, and club while keeping `fmsave`-only fields intact).
 
 ### Tactics (work in progress, FM27 EN, recorded 22 Nov)
 Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;1685218662=<team>`.
@@ -240,3 +277,4 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 2. **App instructions with no FM tile:** player instructions Hold position, Move into channels, Arrive Late, Attack the Defensive Line; team instruction "Play for Set Pieces → Balanced". Hold Up Ball (5), Attack Box Side/Depth, Marking Target options and the second option of Marking (12) were never mapped.
 3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions, captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
 4. **Opposition report and live match data:** not started. Leads: FM's opposition analysis screen and `MatchTacticReference` (same event ids as the tactic).
+5. **Player Search screen channel/reference property:** the exact table/channel property id for FM27's Player Search results is not yet confirmed from a live session. `probe_player_search_screen` (exposed via `fmb probe-search`) and `read_player_search_screen` (`FmbIds::SEARCH_SCREEN_TAP_FILTER = "Search"`) read-only probe `REFS` + `TAP Search` and extract candidate `KEY_PERSON_ID` (`1685218662`) values from `PersonReference` / `SearchResultReference` payloads to batch-read visible players with `read_persons` and discover the exact live screen reference.

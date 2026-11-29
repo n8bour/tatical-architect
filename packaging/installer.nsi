@@ -1,13 +1,13 @@
 ; FM27 Tactical Architect — Windows NSIS Installer
 ; Build from repository root:
-;   makensis -DVERSION=5.3.0 packaging/installer.nsi
+;   makensis -DVERSION=5.4.0 packaging/installer.nsi
 ; Outputs:
 ;   dist/FM27-Tactical-Architect-<VERSION>-setup.exe
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "5.3.0"
+  !define VERSION "5.4.0"
 !endif
 
 !ifndef BIN_PATH
