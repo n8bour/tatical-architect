@@ -10,6 +10,7 @@ use crate::widgets::common::{
 };
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -323,8 +324,7 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         .child(
             Button::new("home-step2-analyse")
                 .small()
-                .when(!has_xi_squad, |b| b.primary())
-                .when(has_xi_squad, |b| b.outline())
+                .toggle_style(!has_xi_squad)
                 .label(l(lang, "Analisar", "Analyse"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.section = NavSection::Tactic;
@@ -395,8 +395,7 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         .child(
             Button::new("home-step3-fm")
                 .small()
-                .when(!opp_done, |b| b.primary())
-                .when(opp_done, |b| b.outline())
+                .toggle_style(!opp_done)
                 .label(l(lang, "Próximo adversário do FM", "Next opponent from FM"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     spawn_next_opponent_from_fm(this, cx);

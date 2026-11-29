@@ -3,6 +3,7 @@
 pub mod fm_bridge_ui;
 pub mod generator;
 pub mod home;
+pub mod scout_focus;
 pub mod scouting;
 pub mod settings;
 pub mod tactic_analyse;

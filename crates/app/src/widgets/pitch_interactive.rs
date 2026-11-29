@@ -5,7 +5,8 @@ use crate::widgets::common::{
     paint_arc_stroke, paint_arrow, paint_circle_fill, paint_rect_stroke, rgba_f32, score_color,
     RADIUS,
 };
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -387,8 +388,7 @@ pub fn interactive_pitch(
             Button::new(("pitch-phase", m as usize))
                 .xsmall()
                 .label(m.label(lang))
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(move |_, window, cx| on_m(&m, window, cx)),
         );
     }

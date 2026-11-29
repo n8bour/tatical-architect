@@ -104,6 +104,117 @@ pub fn score_color(score: u8) -> Hsla {
     }
 }
 
+/// Toggle-group button: `primary` when selected, `outline` otherwise, and marked as a toggle
+/// (pressed state) for accessibility.
+pub trait ToggleStyle {
+    fn toggle_style(self, on: bool) -> Self;
+}
+
+impl ToggleStyle for Button {
+    fn toggle_style(self, on: bool) -> Self {
+        if on { self.primary() } else { self.outline() }.toggled(on)
+    }
+}
+
+/// Window-level modal: dimmed backdrop (click calls `on_backdrop`) and a card up to `max_w`
+/// wide, capped to the viewport so it fits a 1000×680 window. `header` stays fixed; `body`
+/// scrolls when the card is taller than the window.
+pub fn modal_overlay(
+    viewport: Size<Pixels>,
+    max_w: f32,
+    header: impl IntoElement,
+    body: impl IntoElement,
+    on_backdrop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Deferred {
+    let theme = cx.theme();
+    let card_w = (f32::from(viewport.width) - 32.0).clamp(320.0_f32.min(max_w), max_w);
+    let card_h = (f32::from(viewport.height) - 32.0).max(240.0);
+    let card = div()
+        .id("modal-card")
+        .v_flex()
+        .w(px(card_w))
+        .max_h(px(card_h))
+        .overflow_hidden()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .shadow_lg()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(div().id("modal-body").flex_1().min_h_0().overflow_y_scroll().child(body));
+    deferred(
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .id("modal-backdrop")
+                .occlude()
+                .w(viewport.width)
+                .h(viewport.height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0.0, 0.0, 0.0, 0.6))
+                .on_click(on_backdrop)
+                .child(card),
+        ),
+    )
+    .priority(1)
+}
+
+/// Clickable table column header: plain text that fits (and truncates in) its fixed-width
+/// column, highlighted with ▲/▼ when it is the active sort. Callers add `.on_click`.
+pub fn sort_header(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    asc: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let fg = theme.foreground;
+    let label: SharedString = label.into();
+    let text = match (active, asc) {
+        (false, _) => label.to_string(),
+        (true, true) => format!("{label} ▲"),
+        (true, false) => format!("{label} ▼"),
+    };
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .truncate()
+        .cursor_pointer()
+        .text_xs()
+        .font_semibold()
+        .text_color(if active { fg } else { theme.muted_foreground })
+        .hover(move |s| s.text_color(fg))
+        .child(text)
+}
+
+/// Solid 0–100 score pill (white number on the `score_color` tier).
+pub fn score_pill(score: u8) -> Div {
+    div()
+        .px_2()
+        .py(px(1.0))
+        .rounded(px(RADIUS))
+        .bg(score_color(score))
+        .text_xs()
+        .font_bold()
+        .text_color(rgb(pal::BAR_INK))
+        .child(score.to_string())
+}
+
+/// Euro amount as `€1.2M` / `€350K` / `€900`; missing or non-positive values show `—`.
+pub fn fmt_money(v: Option<f64>) -> String {
+    match v {
+        Some(val) if val >= 1_000_000.0 => format!("€{:.1}M", val / 1_000_000.0),
+        Some(val) if val >= 1_000.0 => format!("€{:.0}K", val / 1_000.0),
+        Some(val) if val > 0.0 => format!("€{:.0}", val),
+        _ => "—".to_string(),
+    }
+}
+
 /// FM 1–20 attribute tiers of the browser build (`.attr .v.v4…v1`): ≥16 green, ≥13 gold,
 /// ≥10 plain, below muted grey.
 pub fn attr_color(val: f32) -> Hsla {
@@ -600,51 +711,6 @@ pub fn badge_pill(text: impl Into<SharedString>, tone: BadgeTone, cx: &App) -> D
         .font_semibold()
         .text_color(fg)
         .child(text.into())
-}
-
-/// Compact KPI summary card.
-pub fn kpi_card(
-    title: impl Into<SharedString>,
-    value: impl Into<SharedString>,
-    hint: Option<SharedString>,
-    accent: Option<Hsla>,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let val_color = accent.unwrap_or(theme.foreground);
-
-    div()
-        .v_flex()
-        .flex_1()
-        .min_w(px(140.0))
-        .gap_1()
-        .p_3()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .shadow_md()
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .text_xl()
-                .font_bold()
-                .text_color(val_color)
-                .child(value.into()),
-        )
-        .when_some(hint, |el, h| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(h),
-            )
-        })
 }
 
 /// Collapsible card panel with clickable header and chevron indicator.

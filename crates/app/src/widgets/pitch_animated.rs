@@ -11,6 +11,7 @@ use crate::widgets::common::{
     paint_ellipse_fill, paint_rect_stroke, parse_css_color, rgba_f32, with_alpha,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -195,8 +196,7 @@ impl AnimatedPitchView {
                 Button::new(("sim-phase", idx))
                     .xsmall()
                     .label(ph.label(lang))
-                    .when(active, |b| b.primary())
-                    .when(!active, |b| b.outline())
+                    .toggle_style(active)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.phase_idx = idx;
                         this.u = 0.0;
@@ -216,8 +216,7 @@ impl AnimatedPitchView {
                 Button::new(("sim-speed", ix))
                     .xsmall()
                     .label(lbl)
-                    .when(active, |b| b.primary())
-                    .when(!active, |b| b.outline())
+                    .toggle_style(active)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.speed = sp;
                         cx.notify();
@@ -272,8 +271,7 @@ impl AnimatedPitchView {
                                 Button::new("sim-opp")
                                     .xsmall()
                                     .label(lang.pick("Adversário", "Opponents"))
-                                    .when(self.show_opp, |b| b.primary())
-                                    .when(!self.show_opp, |b| b.outline())
+                                    .toggle_style(self.show_opp)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_opp = !this.show_opp;
                                         cx.notify();
@@ -283,8 +281,7 @@ impl AnimatedPitchView {
                                 Button::new("sim-trails")
                                     .xsmall()
                                     .label(lang.pick("Rastos", "Trails"))
-                                    .when(self.show_trails, |b| b.primary())
-                                    .when(!self.show_trails, |b| b.outline())
+                                    .toggle_style(self.show_trails)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_trails = !this.show_trails;
                                         cx.notify();

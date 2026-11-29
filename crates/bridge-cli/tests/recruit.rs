@@ -165,6 +165,8 @@ fn focus_write_refuses_without_yes() {
     for args in [
         &["focus", "write"][..],
         &["focus", "create"],
+        &["focus", "create", "--position", "DC", "--position", "ML:oop"],
+        &["focus", "create", "--any-position"],
         &["focus", "diff", "1", "1"],
         &["focus", "delete", "7"],
     ] {
@@ -246,6 +248,62 @@ fn focus_create_steps_levels_adds_area_and_names() {
     assert!(r.stdout.contains("confirm OK"), "{}", r.stdout);
     let confirm = format!("SENDJ {} {ITEM} {pairs} null", FmbIds::FOCUS_CONFIRM);
     assert_eq!(p.received_verb("SENDJ").iter().filter(|l| **l == confirm).count(), 1);
+}
+
+fn pitch_toggle(pairs: &str, in_possession: bool, bits: u64, slot: i32) -> String {
+    let rec = json!({"type": "SI.Bindable.DynamicReference", "entries": [
+        [FmbIds::FOCUS_POS_IN_POSSESSION, "System.Boolean", if in_possession { "True" } else { "False" }],
+        num_entry(FmbIds::FOCUS_POS_BITS, bits as i64),
+        num_entry(FmbIds::FOCUS_POS_SLOT, slot as i64)]});
+    format!("SENDJ {} {ITEM} {pairs} {rec}", FmbIds::FOCUS_POSITION_TOGGLE)
+}
+
+#[test]
+fn focus_create_unticks_any_position_and_toggles_the_pitch_cells() {
+    let p = FakePlugin::start(create_fake());
+    let r = p.fmb(&["--yes", "focus", "create", "--position", "DC", "--position", "ML:oop"]);
+    assert!(r.ok, "{r:?}");
+    let pairs = FmbIds::focus_pairs(CTX, -1);
+    let any = |v: &str| format!("WRITE {ITEM}|{pairs}|{} [\"System.Boolean\",\"{v}\"]", FmbIds::FOCUS_ANY_POSITION);
+    assert!(p.received_verb("WRITE").contains(&any("False")));
+    let sendj = p.received_verb("SENDJ");
+    assert!(sendj.contains(&pitch_toggle(&pairs, true, 16, -11)), "{sendj:?}");
+    assert!(sendj.contains(&pitch_toggle(&pairs, false, 512, 1)), "{sendj:?}");
+    assert!(r.stdout.contains("positions DC ML:oop"), "{}", r.stdout);
+
+    let p = FakePlugin::start(create_fake());
+    let r = p.fmb(&["--yes", "focus", "create", "--any-position"]);
+    assert!(r.ok, "{r:?}");
+    assert!(p.received_verb("WRITE").contains(&any("True")));
+    let toggles = format!("SENDJ {} ", FmbIds::FOCUS_POSITION_TOGGLE);
+    assert!(p.received_verb("SENDJ").iter().all(|l| !l.starts_with(&toggles)));
+}
+
+#[test]
+fn focus_create_rejects_unknown_positions_before_writing_anything() {
+    let p = FakePlugin::start(create_fake());
+    let r = p.fmb(&["--yes", "focus", "create", "--position", "SW"]);
+    assert!(!r.ok);
+    assert!(r.stderr.contains("unknown --position `SW`"), "{}", r.stderr);
+    assert!(p.received_verb("WRITE").is_empty() && p.received_verb("SENDJ").is_empty());
+}
+
+#[test]
+fn focus_areas_prints_the_named_continents_and_regions_read_only() {
+    let p = FakePlugin::start(|cmd| {
+        assert!(cmd.starts_with("READ "), "{cmd}");
+        read_reply(cmd, |req| {
+            let id: i64 = req.split("1685218662=").nth(1).and_then(|r| r.split('|').next()).and_then(|i| i.parse().ok()).unwrap_or(0);
+            match id {
+                83_886_082 => "\"\\u0001AgAA\\u0002Europe\\u0001\"".into(),
+                318_767_108 => "\"Central Europe\"".into(),
+                _ => "null".into(),
+            }
+        })
+    });
+    let r = p.fmb(&["focus", "areas"]);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.stdout, "83886082=Europe\n318767108=Central Europe\n");
 }
 
 #[test]

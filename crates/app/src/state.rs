@@ -4,7 +4,7 @@ use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 use std::rc::Rc;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 use ta_backend::{
@@ -266,6 +266,8 @@ pub struct AppState {
     pub last_save_err: Option<String>,
     pub plugin_info: PluginStatus,
     pub bridge_status: BridgeStatus,
+    /// Session-only cache mapping `fmsave` `unique_id` -> FM runtime `person_id`.
+    pub bridge_person_ids: HashMap<String, i64>,
 
     // Activity & transient feedback
     pub busy: Option<BusyState>,
@@ -326,6 +328,7 @@ impl AppState {
                 version: ta_backend::PLUGIN_VERSION.to_string(),
             },
             bridge_status: BridgeStatus::default(),
+            bridge_person_ids: HashMap::new(),
             busy: None,
             toast: None,
             last_dropped_files: Vec::new(),
@@ -663,6 +666,7 @@ mod tests {
         st.my_club = "SL Benfica".into();
         st.nav_compact = true;
         st.toggle_panel("settings-about");
+        st.bridge_person_ids.insert("9001".into(), 42);
         st.persist();
 
         let reloaded = AppState::load_from(store.clone());
@@ -671,6 +675,7 @@ mod tests {
         assert_eq!(reloaded.my_club, "SL Benfica");
         assert!(reloaded.nav_compact);
         assert!(reloaded.is_panel_collapsed("settings-about"));
+        assert!(reloaded.bridge_person_ids.is_empty());
 
         // Export + import roundtrip
         let json = reloaded.export_backup_json().unwrap();

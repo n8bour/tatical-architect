@@ -7,8 +7,8 @@ use crate::views::fm_bridge_ui::{fm_button, spawn_bridge_tactic};
 use crate::views::tactic_sheet::spawn_print_sheet;
 use crate::views::team::{apply_tactic_to_app, sync_animated_pitch};
 use crate::widgets::common::{
-    attr_color, badge_pill, head_font, page_title, pal, score_color, score_ring, suitability_bar,
-    with_alpha, BadgeTone, RADIUS,
+    attr_color, badge_pill, page_title, pal, panel, panel_title, score_color,
+    score_ring, suitability_bar, with_alpha, BadgeTone, RADIUS,
 };
 use crate::widgets::pitch_interactive::{interactive_pitch, PitchPhaseMode};
 use crate::widgets::synergy_map::dual_synergy_maps;
@@ -146,35 +146,6 @@ fn file_stem_for(name: &str) -> String {
 // ============================================================================
 // Small view helpers
 // ============================================================================
-
-fn panel(theme: &Theme) -> Div {
-    div()
-        .v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .p_4()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .shadow_md()
-}
-
-/// Panel heading in the paper skin (`.panel > h3`): condensed, uppercase, ruled underneath.
-fn heading(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    let text: SharedString = text.into();
-    div()
-        .w_full()
-        .pb(px(7.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .font_family(head_font())
-        .text_size(px(16.0))
-        .font_semibold()
-        .text_color(theme.foreground)
-        .child(SharedString::from(text.to_uppercase()))
-}
 
 fn muted(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
@@ -631,7 +602,7 @@ pub fn render_tactic_analyse(
         })
         .collect();
 
-    let mut form_panel = panel(&theme).child(field(
+    let mut form_panel = panel(cx).w_full().gap_3().child(field(
         l(lang, "Nome", "Name"),
         app.analyse_ui
             .name_input
@@ -812,7 +783,9 @@ pub fn render_tactic_analyse(
             ""
         }
     );
-    let pitch_panel = panel(&theme)
+    let pitch_panel = panel(cx)
+        .w_full()
+        .gap_3()
         .items_center()
         .child(div().h_flex().w_full().justify_end().child(xi_tools))
         .child(pitch)
@@ -852,7 +825,9 @@ pub fn render_tactic_analyse(
             cx_line.push('…');
         }
     }
-    let audit_panel = panel(&theme)
+    let audit_panel = panel(cx)
+        .w_full()
+        .gap_3()
         .child(
             div()
                 .h_flex()
@@ -863,7 +838,10 @@ pub fn render_tactic_analyse(
         )
         .child(muted(cx_line, &theme));
 
-    let mut findings_panel = panel(&theme).child(heading(l(lang, "Diagnóstico", "Diagnosis"), &theme));
+    let mut findings_panel = panel(cx)
+        .w_full()
+        .gap_3()
+        .child(panel_title(l(lang, "Diagnóstico", "Diagnosis"), cx).mb_0());
     for f in &audit.findings {
         findings_panel = findings_panel.child(
             div()
@@ -979,7 +957,7 @@ fn render_slot_editor(
     let ri = role_by_id(&s.ip);
     let ro = role_by_id(&s.oop);
 
-    let mut ed = panel(theme).child(
+    let mut ed = panel(cx).w_full().gap_3().child(
         div()
             .h_flex()
             .items_center()
@@ -1280,11 +1258,16 @@ fn render_synergy(
         ),
     };
 
-    let mut p = panel(theme)
-        .child(heading(
-            l(lang, "Sinergia entre papéis — todas as fases", "Role synergy — every phase"),
-            theme,
-        ))
+    let mut p = panel(cx)
+        .w_full()
+        .gap_3()
+        .child(
+            panel_title(
+                l(lang, "Sinergia entre papéis — todas as fases", "Role synergy — every phase"),
+                cx,
+            )
+            .mb_0(),
+        )
         .child(
             div()
                 .h_flex()
@@ -1415,10 +1398,13 @@ fn render_synergy(
                 )),
         );
     } else {
-        p = p.child(heading(
-            l(lang, "O que está a falhar entre papéis", "What is not working between roles"),
-            theme,
-        ));
+        p = p.child(
+            panel_title(
+                l(lang, "O que está a falhar entre papéis", "What is not working between roles"),
+                cx,
+            )
+            .mb_0(),
+        );
         for (ph, list) in by_phase {
             p = p.child(
                 div()
@@ -1478,7 +1464,7 @@ fn render_ti_editor(
         .items_center()
         .justify_between()
         .gap_3()
-        .child(heading(l(lang, "Instruções de equipa", "Team instructions"), theme))
+        .child(panel_title(l(lang, "Instruções de equipa", "Team instructions"), cx).mb_0())
         .child(
             div()
                 .h_flex()
@@ -1538,7 +1524,7 @@ fn render_ti_editor(
                 ),
         );
 
-    let mut p = panel(theme).child(header).child(muted(
+    let mut p = panel(cx).w_full().gap_3().child(header).child(muted(
         l(
             lang,
             "Nomes do FM26. A borda verde marca instruções fora do default (cada uma soma complexidade no FM27).",
