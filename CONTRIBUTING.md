@@ -14,7 +14,7 @@ feat/* | fix/* | chore/* | docs/*
       main ──► publishes official GitHub Release v<version>
 ```
 
-- **`main`** — Production-ready code only. Protected on GitHub: direct pushes, force pushes, and deletion are blocked; merges require a Pull Request from `rc` (or `hotfix/*`), passing CI checks, and an approving review.
+- **`main`** — Production-ready code only. Protected on GitHub: direct pushes, force pushes, and deletion are blocked; merges require a Pull Request from `rc` (or `hotfix/*`), passing CI checks, and an approving review from a code owner (see `.github/CODEOWNERS`).
 - **`rc`** — Long-lived Release Candidate & integration branch. Protected on GitHub: all changes land via Pull Request with passing CI checks. Pushing to `rc` builds downloadable Windows artifacts (and publishes/updates pre-release `v<version>-rc` whenever `Cargo.toml` contains an unreleased version).
 - **Topic branches** — Branch off `rc` using descriptive prefixes:
   - `feat/<short-name>` — new feature
