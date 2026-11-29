@@ -1636,6 +1636,23 @@ impl ScoutPosKey {
     pub const NAMES: [&'static str; Self::COUNT] = [
         "gk", "dl", "dc", "dr", "dm", "ml", "mc", "mr", "aml", "amc", "amr", "stc", "wbl", "wbr",
     ];
+    /// Every key in index order (matches `NAMES` and `ScoutPlayer::pos_r`).
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Gk,
+        Self::Dl,
+        Self::Dc,
+        Self::Dr,
+        Self::Dm,
+        Self::Ml,
+        Self::Mc,
+        Self::Mr,
+        Self::Aml,
+        Self::Amc,
+        Self::Amr,
+        Self::Stc,
+        Self::Wbl,
+        Self::Wbr,
+    ];
 
     pub const fn group_and_side(self) -> (PosGroup, Option<Side>) {
         match self {

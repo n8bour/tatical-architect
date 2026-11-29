@@ -1,7 +1,8 @@
 //! My Team screens:
 //! - Squad (`render_team_squad`): CSV/HTML/JSON import, fmsave read, FM Bridge live refresh,
 //!   search & position filter, 3 sortable table modes (Roles, Ability & Contract, Personality
-//!   & Hidden), and clickable Player Profile panel (attributes, best IP/OOP roles, XI fit).
+//!   & Hidden), and a clickable FM-style Player Profile overlay (attributes, personality, best
+//!   IP/OOP roles, positions, XI fit).
 //! - Best XI (`render_team_best_xi`): slot suitability, better alt role, clickable recommended
 //!   PIs, backup & U21 successor, and all systems ranked for the squad.
 //! - Opponent (`render_team_opponent`): CSV/HTML import or FM Bridge next opponent, 9-sector
@@ -10,13 +11,18 @@
 use crate::state::{BackendBridgeTransport, NavSection, TacticTab, TeamTab, ToastKind};
 use crate::views::generator::render_generator;
 use crate::widgets::common::{
-    attr_chip, attr_color, badge_pill, collapsible_card, empty_state_card, head_font, page_title,
-    pal, panel, panel_title, score_color, score_ring, suitability_bar, with_alpha, BadgeTone,
-    RADIUS,
+    attr_color, badge_pill, collapsible_card, empty_state_card, fmt_money, head_font, page_title,
+    pal, panel, panel_title, score_pill, score_ring, sort_header, suitability_bar, with_alpha,
+    BadgeTone, RADIUS,
 };
 use crate::widgets::pitch_interactive::{interactive_pitch, PitchPhaseMode};
+use crate::widgets::profile::{
+    attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
+    profile_overlay, score_bar_row, traits_sheet,
+};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -24,7 +30,7 @@ use gpui_kit::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use ta_backend::pick_open_file;
 use ta_core::data::{
-    attr_name, l, mentality_name, pi_name, pt_terms, role_by_id, role_name, roles_for,
+    l, mentality_name, pi_name, pt_terms, role_by_id, role_name,
     slot_info, t, t_name, template_by_id, ti_by_key, ti_name, ti_opt_name, ti_val, TEMPLATES,
 };
 use ta_core::engine::hungarian::{auto_pick_xi, tactic_from_template};
@@ -33,7 +39,11 @@ use ta_core::engine::parsers::{majority_club, parse_positions, parse_squad};
 use ta_core::engine::scoring::{best_roles_for_player, role_score, slot_score, suggest_tactics};
 use ta_core::live::fmbridge::FmbClient;
 use ta_core::live::sim_model::sim_model;
-use ta_core::types::{Attr, AttrCat, Lang, Phase, Player, PosGroup, Tactic};
+use ta_core::planning::best_roles;
+use ta_core::types::{
+    Attr, AttrLookup, Lang, Phase, Player, PosGroup, ScoutHid, ScoutPers, ScoutPosKey,
+    Role, Side, Tactic,
+};
 
 // ============================================================================
 // View-Local State (`TeamViewState`) — embed as `pub team_ui: TeamViewState`
@@ -153,6 +163,77 @@ pub(crate) fn apply_tactic_to_app(
     cx.notify();
 }
 
+/// Replaces `state.squad` (and `my_club` when `club` is non-empty), drops XI picks of players
+/// no longer in the squad, and auto-picks the XI when it ends up empty. Callers persist.
+pub(crate) fn replace_squad(
+    app: &mut ArchitectApp,
+    players: Vec<Player>,
+    source: String,
+    club: Option<String>,
+    cx: &mut Context<ArchitectApp>,
+) {
+    let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
+    app.state.squad = players;
+    app.state.squad_source = source;
+    if let Some(club) = club.filter(|c| !c.is_empty()) {
+        app.state.my_club = club;
+    }
+    for s in &mut app.state.tactic.slots {
+        if s.pid.as_ref().is_some_and(|pid| !ids.contains(pid)) {
+            s.pid = None;
+        }
+    }
+    if app.state.tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
+        auto_pick_xi(&mut app.state.tactic, &app.state.squad);
+    }
+    sync_animated_pitch(app, cx);
+}
+
+/// Copies save data from `extras` onto `squad` players matched by FM unique id: save-only fields
+/// (CA/PA, personality, hidden, contract, value, reputation, nation, loan) replace the current ones
+/// when `overwrite`, else only fill gaps; positions/height/feet only ever fill gaps (live data may
+/// be newer). Returns how many squad players matched.
+pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrite: bool) -> usize {
+    fn take<T: Clone>(cur: &mut T, new: &T, empty: impl Fn(&T) -> bool, overwrite: bool) {
+        if !empty(new) && (overwrite || empty(cur)) {
+            *cur = new.clone();
+        }
+    }
+    let by_uid: HashMap<&str, &Player> = extras
+        .iter()
+        .filter_map(|p| p.uniq.as_deref().or(p.meta.uid.as_deref()).map(|u| (u, p)))
+        .collect();
+    let ow = overwrite;
+    let mut matched = 0;
+    for p in squad {
+        let Some(old) = p.uniq.as_deref().and_then(|u| by_uid.get(u)) else {
+            continue;
+        };
+        matched += 1;
+        take(&mut p.ca, &old.ca, Option::is_none, ow);
+        take(&mut p.pa, &old.pa, Option::is_none, ow);
+        take(&mut p.pa_range, &old.pa_range, Option::is_none, ow);
+        take(&mut p.hid, &old.hid, BTreeMap::is_empty, ow);
+        take(&mut p.pers, &old.pers, BTreeMap::is_empty, ow);
+        take(&mut p.value, &old.value, Option::is_none, ow);
+        take(&mut p.wage, &old.wage, Option::is_none, ow);
+        take(&mut p.end, &old.end, Option::is_none, ow);
+        take(&mut p.status, &old.status, Option::is_none, ow);
+        take(&mut p.rep, &old.rep, Option::is_none, ow);
+        take(&mut p.wrep, &old.wrep, Option::is_none, ow);
+        take(&mut p.nat, &old.nat, Option::is_none, ow);
+        take(&mut p.loan, &old.loan, Option::is_none, ow);
+        take(&mut p.loan_from, &old.loan_from, Option::is_none, ow);
+        take(&mut p.pos_r, &old.pos_r, BTreeMap::is_empty, false);
+        take(&mut p.nat_pos, &old.nat_pos, Vec::is_empty, false);
+        take(&mut p.height, &old.height, Option::is_none, false);
+        take(&mut p.foot, &old.foot, Option::is_none, false);
+        take(&mut p.lf, &old.lf, Option::is_none, false);
+        take(&mut p.rf, &old.rf, Option::is_none, false);
+    }
+    matched
+}
+
 /// Parses CSV/HTML/TSV/pipe text into either `state.squad` or `state.opponent`.
 pub(crate) fn ingest_squad_text(
     app: &mut ArchitectApp,
@@ -236,23 +317,7 @@ pub(crate) fn ingest_squad_text(
             ToastKind::Success,
         );
     } else {
-        let ids: HashSet<String> = parsed.players.iter().map(|p| p.id.clone()).collect();
-        app.state.squad = parsed.players;
-        app.state.squad_source = source_name.to_string();
-        if let Some(club) = mc.club.clone() {
-            app.state.my_club = club;
-        }
-        for s in &mut app.state.tactic.slots {
-            if let Some(pid) = &s.pid {
-                if !ids.contains(pid) {
-                    s.pid = None;
-                }
-            }
-        }
-        if app.state.tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
-            auto_pick_xi(&mut app.state.tactic, &app.state.squad);
-        }
-        sync_animated_pitch(app, cx);
+        replace_squad(app, parsed.players, source_name.to_string(), mc.club.clone(), cx);
         let club_str = mc
             .club
             .as_deref()
@@ -429,57 +494,28 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             match res {
                 (Ok(mut r), person_ids) if !r.players.is_empty() => {
                     this.state.bridge_person_ids.extend(person_ids);
-                    // Preserve fmsave-only extras by unique_id from previous squad / scout DB
-                    let mut prev_by_uid: HashMap<String, Player> = HashMap::new();
+                    // Keep fmsave-only extras by unique_id: previous squad first, then scout DB.
+                    fill_save_extras(&mut r.players, &this.state.squad, false);
                     if let Some(db) = &this.state.scout_db {
-                        for sp in &db.players {
-                            if let Some(u) = &sp.uniq {
-                                prev_by_uid.insert(u.clone(), sp.to_player());
-                            }
-                        }
-                    }
-                    for p in &this.state.squad {
-                        if let Some(u) = p.uniq.as_ref().or(p.meta.uid.as_ref()) {
-                            prev_by_uid.insert(u.clone(), p.clone());
-                        }
-                    }
-                    for p in &mut r.players {
-                        if let Some(old) = p.uniq.as_ref().and_then(|u| prev_by_uid.get(u)) {
-                            if p.ca.is_none() { p.ca = old.ca; }
-                            if p.pa.is_none() { p.pa = old.pa; }
-                            if p.pa_range.is_none() { p.pa_range = old.pa_range; }
-                            if p.hid.is_empty() { p.hid = old.hid.clone(); }
-                            if p.pers.is_empty() { p.pers = old.pers.clone(); }
-                            if p.value.is_none() { p.value = old.value; }
-                            if p.wage.is_none() { p.wage = old.wage; }
-                            if p.end.is_none() { p.end = old.end.clone(); }
-                            if p.status.is_none() { p.status = old.status.clone(); }
-                            if p.rep.is_none() { p.rep = old.rep; }
-                            if p.wrep.is_none() { p.wrep = old.wrep; }
-                            if p.nat.is_none() { p.nat = old.nat; }
-                            if p.loan.is_none() { p.loan = old.loan; }
-                            if p.loan_from.is_none() { p.loan_from = old.loan_from.clone(); }
-                        }
+                        let uniqs: HashSet<&str> =
+                            r.players.iter().filter_map(|p| p.uniq.as_deref()).collect();
+                        let extras: Vec<Player> = db
+                            .players
+                            .iter()
+                            .filter(|sp| sp.uniq.as_deref().is_some_and(|u| uniqs.contains(u)))
+                            .map(|sp| sp.to_player())
+                            .collect();
+                        fill_save_extras(&mut r.players, &extras, false);
                     }
                     let count = r.players.len();
                     let club = r.club.clone();
-                    let ids: HashSet<String> = r.players.iter().map(|p| p.id.clone()).collect();
-                    this.state.squad = r.players;
-                    this.state.squad_source = l(lang, "FM ao vivo (ponte)", "FM live (bridge)").to_string();
-                    if !club.is_empty() {
-                        this.state.my_club = club.clone();
-                    }
-                    for s in &mut this.state.tactic.slots {
-                        if let Some(pid) = &s.pid {
-                            if !ids.contains(pid) {
-                                s.pid = None;
-                            }
-                        }
-                    }
-                    if this.state.tactic.slots.iter().all(|s| s.pid.is_none()) && count >= 11 {
-                        auto_pick_xi(&mut this.state.tactic, &this.state.squad);
-                    }
-                    sync_animated_pitch(this, cx);
+                    replace_squad(
+                        this,
+                        r.players,
+                        l(lang, "FM ao vivo (ponte)", "FM live (bridge)").to_string(),
+                        Some(club.clone()),
+                        cx,
+                    );
                     this.state.persist();
                     let suffix = if club.is_empty() {
                         String::new()
@@ -738,33 +774,6 @@ pub fn make_sample_squad() -> Vec<Player> {
 // Formatting & Small UI Helpers
 // ============================================================================
 
-fn fmt_money(v: Option<f64>) -> String {
-    let Some(val) = v else {
-        return "—".to_string();
-    };
-    if val >= 1_000_000.0 {
-        format!("€{:.1}M", val / 1_000_000.0)
-    } else if val >= 1_000.0 {
-        format!("€{:.0}K", val / 1_000.0)
-    } else if val > 0.0 {
-        format!("€{:.0}", val)
-    } else {
-        "—".to_string()
-    }
-}
-
-fn fit_badge(score: u8) -> Div {
-    div()
-        .px_2()
-        .py(px(1.0))
-        .rounded_sm()
-        .bg(score_color(score))
-        .text_xs()
-        .font_bold()
-        .text_color(rgb(0xffffff))
-        .child(score.to_string())
-}
-
 fn pers_val_badge(val: Option<f32>, inverted: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let Some(v) = val else {
@@ -786,40 +795,8 @@ fn pers_val_badge(val: Option<f32>, inverted: bool, cx: &App) -> Div {
         .child(format!("{}", v.round() as i32))
 }
 
-fn best_roles_across_positions(p: &Player, phase: Phase, limit: usize) -> Vec<(&'static str, u8)> {
-    let groups: Vec<PosGroup> = if p.pos.is_empty() {
-        PosGroup::ALL.to_vec()
-    } else {
-        let mut gs = Vec::new();
-        for tok in &p.pos {
-            if !tok.contains(':') {
-                if let Some(g) = PosGroup::from_code(tok) {
-                    if !gs.contains(&g) {
-                        gs.push(g);
-                    }
-                }
-            }
-        }
-        if gs.is_empty() {
-            PosGroup::ALL.to_vec()
-        } else {
-            gs
-        }
-    };
-    let mut seen = HashSet::new();
-    let mut scored: Vec<(&'static str, u8)> = Vec::new();
-    for g in groups {
-        for r in roles_for(g, phase, None, g == PosGroup::Dc) {
-            if seen.insert(r.id) {
-                let sc = role_score(p, r).map_or(0, |rf| rf.score);
-                scored.push((r.id, sc));
-            }
-        }
-    }
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
-    scored.truncate(limit);
-    scored
-}
+/// Width of each Personality & Hidden column (header and rows).
+const PERS_COL_W: f32 = 52.0;
 
 const PERS_COLS: &[(&str, &str, &str, bool, bool)] = &[
     // (key, pt, en, is_hid, inverted)
@@ -835,21 +812,15 @@ const PERS_COLS: &[(&str, &str, &str, bool, bool)] = &[
     ("vers", "Vers.", "Vers.", true, false),
 ];
 
-fn sort_indicator(active: bool, asc: bool) -> &'static str {
-    if !active {
-        ""
-    } else if asc {
-        " ▲"
-    } else {
-        " ▼"
-    }
-}
-
 // ============================================================================
 // 1. My Team › Squad (`render_team_squad`)
 // ============================================================================
 
-pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
+pub fn render_team_squad(
+    app: &ArchitectApp,
+    viewport: Size<Pixels>,
+    cx: &mut Context<ArchitectApp>,
+) -> impl IntoElement {
     let lang = app.state.lang;
     let theme = cx.theme().clone();
     let squad = &app.state.squad;
@@ -1004,8 +975,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
     let mut pos_row = div().h_flex().flex_wrap().items_center().gap_1().child(
         Button::new("sq-pos-all")
             .xsmall()
-            .when(ui.pos_filter.is_none(), |b| b.primary())
-            .when(ui.pos_filter.is_some(), |b| b.outline())
+            .toggle_style(ui.pos_filter.is_none())
             .label(l(lang, "Todas", "All"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.team_ui.pos_filter = None;
@@ -1017,8 +987,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         pos_row = pos_row.child(
             Button::new(("sq-pos", idx))
                 .xsmall()
-                .when(on, |b| b.primary())
-                .when(!on, |b| b.outline())
+                .toggle_style(on)
                 .label(g.code())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.team_ui.pos_filter = if this.team_ui.pos_filter == Some(g) {
@@ -1037,8 +1006,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         .child(
             Button::new("sq-mode-roles")
                 .small()
-                .when(ui.squad_mode == SquadTableMode::Roles, |b| b.primary())
-                .when(ui.squad_mode != SquadTableMode::Roles, |b| b.outline())
+                .toggle_style(ui.squad_mode == SquadTableMode::Roles)
                 .label(l(lang, "Papéis", "Roles"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.team_ui.squad_mode = SquadTableMode::Roles;
@@ -1048,8 +1016,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         .child(
             Button::new("sq-mode-ability")
                 .small()
-                .when(ui.squad_mode == SquadTableMode::Ability, |b| b.primary())
-                .when(ui.squad_mode != SquadTableMode::Ability, |b| b.outline())
+                .toggle_style(ui.squad_mode == SquadTableMode::Ability)
                 .label(l(lang, "Habilidade e contrato", "Ability & contract"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.team_ui.squad_mode = SquadTableMode::Ability;
@@ -1059,8 +1026,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         .child(
             Button::new("sq-mode-pers")
                 .small()
-                .when(ui.squad_mode == SquadTableMode::Personality, |b| b.primary())
-                .when(ui.squad_mode != SquadTableMode::Personality, |b| b.outline())
+                .toggle_style(ui.squad_mode == SquadTableMode::Personality)
                 .label(l(lang, "Personalidade e ocultos", "Personality & hidden"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.team_ui.squad_mode = SquadTableMode::Personality;
@@ -1113,14 +1079,14 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
             let ord = match sort_col {
                 SquadSortCol::None => std::cmp::Ordering::Equal,
                 SquadSortCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SquadSortCol::Age => cmp_opt_f32(a.age, b.age),
-                SquadSortCol::Ca => cmp_opt_f32(a.ca, b.ca),
-                SquadSortCol::Pa => cmp_opt_f32(a.pa, b.pa),
-                SquadSortCol::Value => cmp_opt_f64(a.value, b.value),
-                SquadSortCol::Wage => cmp_opt_f64(a.wage, b.wage),
-                SquadSortCol::ContractEnd => cmp_opt_str(a.end.as_deref(), b.end.as_deref()),
-                SquadSortCol::Pers(k) => cmp_opt_f32(a.pers.get(k).copied(), b.pers.get(k).copied()),
-                SquadSortCol::Hid(k) => cmp_opt_f32(a.hid.get(k).copied(), b.hid.get(k).copied()),
+                SquadSortCol::Age => cmp_opt(a.age, b.age),
+                SquadSortCol::Ca => cmp_opt(a.ca, b.ca),
+                SquadSortCol::Pa => cmp_opt(a.pa, b.pa),
+                SquadSortCol::Value => cmp_opt(a.value, b.value),
+                SquadSortCol::Wage => cmp_opt(a.wage, b.wage),
+                SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref()),
+                SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k)),
+                SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k)),
             };
             if sort_asc { ord } else { ord.reverse() }
         });
@@ -1133,15 +1099,10 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
     // Table Header
     // ------------------------------------------------------------------------
     let sort_btn = |id: (&'static str, usize), label: String, col: SquadSortCol, cx: &mut Context<ArchitectApp>| {
-        let on = sort_col == col;
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .label(format!("{}{}", label, sort_indicator(on, sort_asc)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.team_ui.toggle_sort(col);
-                cx.notify();
-            }))
+        sort_header(id, label, sort_col == col, sort_asc, cx).on_click(cx.listener(move |this, _, _, cx| {
+            this.team_ui.toggle_sort(col);
+            cx.notify();
+        }))
     };
 
     let mut thead = div()
@@ -1178,7 +1139,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
     match ui.squad_mode {
         SquadTableMode::Roles => {
             if has_ca {
-                thead = thead.child(div().w(px(56.0)).child(sort_btn(
+                thead = thead.child(div().w(px(56.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-ca", 2),
                     "CA".to_string(),
                     SquadSortCol::Ca,
@@ -1207,21 +1168,21 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         }
         SquadTableMode::Ability => {
             thead = thead
-                .child(div().w(px(56.0)).child(sort_btn(("sq-h-ca2", 10), "CA".into(), SquadSortCol::Ca, cx)))
-                .child(div().w(px(56.0)).child(sort_btn(("sq-h-pa", 11), "PA".into(), SquadSortCol::Pa, cx)))
-                .child(div().w(px(86.0)).child(sort_btn(
+                .child(div().w(px(56.0)).flex_shrink_0().child(sort_btn(("sq-h-ca2", 10), "CA".into(), SquadSortCol::Ca, cx)))
+                .child(div().w(px(56.0)).flex_shrink_0().child(sort_btn(("sq-h-pa", 11), "PA".into(), SquadSortCol::Pa, cx)))
+                .child(div().w(px(86.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-val", 12),
                     l(lang, "Valor", "Value").into(),
                     SquadSortCol::Value,
                     cx,
                 )))
-                .child(div().w(px(86.0)).child(sort_btn(
+                .child(div().w(px(86.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-wage", 13),
                     l(lang, "Salário", "Wage").into(),
                     SquadSortCol::Wage,
                     cx,
                 )))
-                .child(div().w(px(96.0)).child(sort_btn(
+                .child(div().w(px(96.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-end", 14),
                     l(lang, "Contrato", "Contract").into(),
                     SquadSortCol::ContractEnd,
@@ -1230,6 +1191,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_xs()
                         .font_semibold()
                         .text_color(theme.muted_foreground)
@@ -1243,7 +1205,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                 } else {
                     SquadSortCol::Pers(key)
                 };
-                thead = thead.child(div().w(px(48.0)).flex_shrink_0().child(sort_btn(
+                thead = thead.child(div().w(px(PERS_COL_W)).flex_shrink_0().child(sort_btn(
                     ("sq-h-pers", ci),
                     l(lang, pt, en).to_string(),
                     col,
@@ -1321,6 +1283,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     row = row.child(
                         div()
                             .w(px(56.0))
+                            .flex_shrink_0()
                             .text_xs()
                             .font_semibold()
                             .text_color(theme.foreground)
@@ -1330,20 +1293,18 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                             ),
                     );
                 }
-                let ip_best = best_roles_across_positions(p, Phase::Ip, 3);
-                let oop_best = best_roles_across_positions(p, Phase::Oop, 3);
-                let render_role_list = |items: Vec<(&'static str, u8)>| {
+                let ip_best = best_roles(*p, Phase::Ip, 3);
+                let oop_best = best_roles(*p, Phase::Oop, 3);
+                let render_role_list = |items: Vec<(PosGroup, &'static Role, u8)>| {
                     let mut col = div().v_flex().flex_1().min_w_0().gap(px(2.0));
-                    for (rid, sc) in items {
-                        let rname = role_by_id(rid)
-                            .map(|r| role_name(r, lang))
-                            .unwrap_or_else(|| rid.to_string());
+                    for (_, r, sc) in items {
+                        let rname = role_name(r, lang);
                         col = col.child(
                             div()
                                 .h_flex()
                                 .items_center()
                                 .gap_1()
-                                .child(fit_badge(sc))
+                                .child(score_pill(sc))
                                 .child(
                                     div()
                                         .text_xs()
@@ -1364,6 +1325,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     .child(
                         div()
                             .w(px(56.0))
+                            .flex_shrink_0()
                             .text_xs()
                             .font_semibold()
                             .text_color(theme.foreground)
@@ -1375,6 +1337,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     .child(
                         div()
                             .w(px(56.0))
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.foreground)
                             .child(
@@ -1391,6 +1354,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     .child(
                         div()
                             .w(px(86.0))
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.foreground)
                             .child(fmt_money(p.value)),
@@ -1398,6 +1362,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     .child(
                         div()
                             .w(px(86.0))
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.foreground)
                             .child(fmt_money(p.wage)),
@@ -1405,6 +1370,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     .child(
                         div()
                             .w(px(96.0))
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(p.end.clone().unwrap_or_else(|| "—".to_string())),
@@ -1412,6 +1378,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .truncate()
@@ -1425,7 +1392,7 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
                     } else {
                         p.pers.get(key).copied()
                     };
-                    row = row.child(div().w(px(48.0)).flex_shrink_0().child(pers_val_badge(val, inv, cx)));
+                    row = row.child(div().w(px(PERS_COL_W)).flex_shrink_0().child(pers_val_badge(val, inv, cx)));
                 }
             }
         }
@@ -1487,14 +1454,13 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         .child(table_rows);
 
     // ------------------------------------------------------------------------
-    // Clickable Player Profile Panel (inline detail drawer)
+    // Clickable Player Profile (FM-style overlay)
     // ------------------------------------------------------------------------
-    let selected_player = ui
+    let profile_modal = ui
         .selected_player_id
         .as_deref()
-        .and_then(|id| squad.iter().find(|p| p.id == id));
-
-    let profile_panel = selected_player.map(|p| render_player_profile(p, &app.state.tactic, lang, cx));
+        .and_then(|id| squad.iter().find(|p| p.id == id))
+        .map(|p| render_player_profile(p, &app.state.tactic, &app.state.my_club, lang, viewport, cx));
 
     div()
         .v_flex()
@@ -1502,242 +1468,181 @@ pub fn render_team_squad(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> 
         .gap_4()
         .child(header)
         .child(controls_bar)
-        .when_some(profile_panel, |d, card| d.child(card))
         .child(table_card)
+        .when_some(profile_modal, |d, m| d.child(m))
+}
+
+/// 1–20 position ratings for the profile's pitch map: fmsave/bridge `pos_r` when present, else
+/// derived from position tokens (natural positions 20, other listed positions 15).
+fn profile_pos_ratings(p: &Player) -> [u8; ScoutPosKey::COUNT] {
+    let mut out = [0u8; ScoutPosKey::COUNT];
+    for k in ScoutPosKey::ALL {
+        let i = k as usize;
+        if !p.pos_r.is_empty() {
+            out[i] = p
+                .pos_r
+                .get(ScoutPosKey::NAMES[i])
+                .map_or(0, |v| v.round().clamp(0.0, 20.0) as u8);
+            continue;
+        }
+        let (g, side) = k.group_and_side();
+        let plays = match side {
+            Some(s) => {
+                p.has_pos_side(g, s)
+                    || (p.has_pos_group(g)
+                        && !p.has_pos_side(g, Side::L)
+                        && !p.has_pos_side(g, Side::R))
+            }
+            None => p.has_pos_group(g),
+        };
+        if plays {
+            out[i] = if p.nat_pos.iter().any(|n| n == g.code()) { 20 } else { 15 };
+        }
+    }
+    out
 }
 
 fn render_player_profile(
     p: &Player,
     tactic: &Tactic,
+    my_club: &str,
     lang: Lang,
+    viewport: Size<Pixels>,
     cx: &mut Context<ArchitectApp>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
-    let best_ip = best_roles_across_positions(p, Phase::Ip, 5);
-    let best_oop = best_roles_across_positions(p, Phase::Oop, 5);
-
-    let mut slot_fits: Vec<(&str, u8)> = tactic
-        .slots
-        .iter()
-        .map(|s| (s.ip_code.as_str(), slot_score(p, tactic, s)))
-        .collect();
-    slot_fits.sort_by(|a, b| b.1.cmp(&a.1));
-
-    let attr_group_col = |cat: AttrCat, title: &'static str| {
-        let mut col = div().v_flex().flex_1().min_w(px(160.0)).gap_1().child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(theme.foreground)
-                .child(title),
-        );
-        let mut chips = div().h_flex().flex_wrap().gap_1();
-        for &a in &Attr::ALL {
-            if a.category() == cat {
-                if let Some(val) = p.a.get(&a).copied() {
-                    chips = chips.child(attr_chip(attr_name(a, lang), val, cx));
-                }
-            }
-        }
-        col = col.child(chips);
-        col
+    let to_u8 = |v: f32| v.round().clamp(0.0, 20.0) as u8;
+    let opt_num =
+        |v: Option<f32>| v.map(|v| format!("{}", v.round() as i32)).unwrap_or_else(|| "—".into());
+    let or_dash = |v: Option<&String>| {
+        v.filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "—".to_string())
     };
 
-    let mut roles_ip_row = div().h_flex().flex_wrap().gap_2();
-    for (rid, sc) in best_ip {
-        let rn = role_by_id(rid)
-            .map(|r| role_name(r, lang))
-            .unwrap_or_else(|| rid.to_string());
-        roles_ip_row = roles_ip_row.child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .child(fit_badge(sc))
-                .child(div().text_xs().text_color(theme.foreground).child(rn)),
-        );
-    }
-
-    let mut roles_oop_row = div().h_flex().flex_wrap().gap_2();
-    for (rid, sc) in best_oop {
-        let rn = role_by_id(rid)
-            .map(|r| role_name(r, lang))
-            .unwrap_or_else(|| rid.to_string());
-        roles_oop_row = roles_oop_row.child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .child(fit_badge(sc))
-                .child(div().text_xs().text_color(theme.foreground).child(rn)),
-        );
-    }
-
-    let mut xi_fit_row = div().h_flex().flex_wrap().gap_2();
-    for (code, sc) in slot_fits.into_iter().take(6) {
-        xi_fit_row = xi_fit_row.child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py(px(2.0))
-                .rounded_sm()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .child(code.to_string()),
-                )
-                .child(fit_badge(sc)),
-        );
-    }
-
-    let meta_summary = [
+    let club = p.club.as_deref().filter(|c| !c.is_empty()).unwrap_or(my_club);
+    let club_line = match p.loan_from.as_deref().filter(|f| p.loan == Some(true) && !f.is_empty()) {
+        Some(from) => format!("{} · {} {}", club, l(lang, "emprestado pelo", "on loan from"), from),
+        None if club.is_empty() => "—".to_string(),
+        None => club.to_string(),
+    };
+    let meta = [
         (!p.pos_raw.is_empty()).then(|| p.pos_raw.clone()),
-        p.age.map(|a| format!("{} {}", a.round() as i32, l(lang, "anos", "yrs"))),
-        p.ca.map(|v| format!("CA {}", v.round() as i32)),
-        p.pa.map(|v| format!("PA {}", v.round() as i32)),
-        p.height.map(|h| format!("{} cm", h.round() as i32)),
-        p.value.map(|v| fmt_money(Some(v))),
+        p.age.map(|a| format!("{} {}", a.round() as i32, l(lang, "anos", "years old"))),
     ]
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
 
+    let header = profile_header(
+        p.name.clone(),
+        club_line,
+        meta,
+        vec![
+            ("CA", opt_num(p.ca), None),
+            ("PA", opt_num(p.pa), p.pa_range.map(|[lo, hi]| format!("{lo}–{hi}"))),
+        ],
+        Button::new("sq-close-profile")
+            .ghost()
+            .small()
+            .label("✕")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.team_ui.selected_player_id = None;
+                cx.notify();
+            })),
+    );
+
+    let facts = profile_facts(
+        vec![
+            (l(lang, "Valor", "Value"), fmt_money(p.value)),
+            (l(lang, "Salário", "Wage"), fmt_money(p.wage)),
+            (l(lang, "Contrato até", "Contract ends"), or_dash(p.end.as_ref())),
+            (l(lang, "Estatuto", "Status"), or_dash(p.status.as_ref())),
+            (
+                l(lang, "Altura", "Height"),
+                p.height.map(|h| format!("{} cm", h.round() as i32)).unwrap_or_else(|| "—".into()),
+            ),
+            (
+                l(lang, "Pé preferido", "Preferred foot"),
+                foot_text(p.foot_side(), p.lf.map(to_u8), p.rf.map(to_u8), lang),
+            ),
+        ],
+        cx,
+    );
+
     let is_gk = p.pos.iter().any(|x| x == "GK");
+    let traits = traits_sheet(
+        |k| p.pers.get(ScoutPers::NAMES[k as usize]).map(|&v| to_u8(v)),
+        |k| p.hid.get(ScoutHid::KEYS[k as usize]).map(|&v| to_u8(v)),
+        lang,
+        cx,
+    );
+    let main = div()
+        .v_flex()
+        .child(attr_sheet(|a| p.a.get(&a).map(|&v| to_u8(v)), is_gk, lang, cx))
+        .when_some(traits, |d, t| d.child(t));
 
-    panel(cx)
-        .w_full()
-        .gap_3()
-        .border_color(theme.primary)
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .v_flex()
-                        .min_w_0()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_bold()
-                                .text_color(theme.foreground)
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(meta_summary),
-                        ),
-                )
-                .child(
-                    Button::new("sq-close-profile")
-                        .ghost()
-                        .small()
-                        .label(l(lang, "✕ Fechar ficha", "✕ Close profile"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.team_ui.selected_player_id = None;
-                            cx.notify();
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .v_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(l(lang, "Melhores papéis IP", "Best IP roles")),
-                )
-                .child(roles_ip_row)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(l(lang, "Melhores papéis OOP", "Best OOP roles")),
-                )
-                .child(roles_oop_row)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(l(
-                            lang,
-                            "Encaixe na tática atual (XI)",
-                            "Fit in current tactic (XI)",
-                        )),
-                )
-                .child(xi_fit_row),
-        )
-        .child(
-            div()
-                .h_flex()
-                .flex_wrap()
-                .items_start()
-                .gap_4()
-                .pt_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .when(!is_gk, |d| {
-                    d.child(attr_group_col(
-                        AttrCat::Technical,
-                        l(lang, "Técnicos", "Technical"),
-                    ))
-                })
-                .when(is_gk, |d| {
-                    d.child(attr_group_col(
-                        AttrCat::Goalkeeping,
-                        l(lang, "Guarda-redes", "Goalkeeping"),
-                    ))
-                })
-                .child(attr_group_col(AttrCat::Mental, l(lang, "Mentais", "Mental")))
-                .child(attr_group_col(
-                    AttrCat::Physical,
-                    l(lang, "Físicos", "Physical"),
-                )),
-        )
-}
+    let role_rows = |title: &str, items: Vec<(PosGroup, &'static Role, u8)>, cx: &App| {
+        let mut col = div().v_flex().child(profile_heading(title, cx));
+        for (i, (_, r, sc)) in items.into_iter().enumerate() {
+            let (tag, name) = (r.ab, role_name(r, lang));
+            col = col.child(score_bar_row(tag, name, sc, i == 0, cx));
+        }
+        col
+    };
 
-fn cmp_opt_f32(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
+    let mut slot_fits: Vec<_> = tactic
+        .slots
+        .iter()
+        .map(|s| (s, slot_score(p, tactic, s)))
+        .collect();
+    slot_fits.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut fit_box = div().v_flex().child(profile_heading(
+        l(lang, "Encaixe na tática atual (XI)", "Fit in current tactic (XI)"),
+        cx,
+    ));
+    for (i, (s, sc)) in slot_fits.into_iter().take(5).enumerate() {
+        let name = role_by_id(&s.ip)
+            .map(|r| role_name(r, lang))
+            .unwrap_or_else(|| s.ip.clone());
+        fit_box = fit_box.child(score_bar_row(s.ip_code.clone(), name, sc, i == 0, cx));
     }
+
+    let side = div()
+        .v_flex()
+        .child(position_map(profile_pos_ratings(p), lang, cx))
+        .child(role_rows(
+            l(lang, "Melhores papéis IP", "Best IP roles"),
+            best_roles(p, Phase::Ip, 5),
+            cx,
+        ))
+        .child(role_rows(
+            l(lang, "Melhores papéis OOP", "Best OOP roles"),
+            best_roles(p, Phase::Oop, 5),
+            cx,
+        ))
+        .when(!tactic.slots.is_empty(), |d| d.child(fit_box));
+
+    profile_overlay(
+        viewport,
+        header,
+        facts,
+        main,
+        side,
+        cx.listener(|this, _, _, cx| {
+            this.team_ui.selected_player_id = None;
+            cx.notify();
+        }),
+        cx,
+    )
 }
 
-fn cmp_opt_f64(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+/// Orders present values before missing ones (incomparable values, e.g. NaN, count as equal).
+fn cmp_opt<T: PartialOrd>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
     match (a, b) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
-fn cmp_opt_str(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(x), Some(y)) => x.cmp(y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
+        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
     }
 }
 
@@ -2097,8 +2002,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                 pi_col = pi_col.child(
                     Button::new(("xi-pi", i * 16 + rj))
                         .xsmall()
-                        .when(applied, |b| b.primary())
-                        .when(!applied, |b| b.outline())
+                        .toggle_style(applied)
                         .label(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(slot) = this.state.tactic.slots.get_mut(i) {
@@ -2130,7 +2034,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                         .truncate()
                         .child(c.player_name.clone()),
                 )
-                .child(fit_badge(c.score)),
+                .child(score_pill(c.score)),
             None => div()
                 .w(px(96.0))
                 .flex_shrink_0()
@@ -2160,7 +2064,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                                 .unwrap_or_default()
                         )),
                 )
-                .child(fit_badge(c.score)),
+                .child(score_pill(c.score)),
             None => div()
                 .w(px(96.0))
                 .flex_shrink_0()
@@ -2179,7 +2083,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .child(fit_badge(sc))
+                    .child(score_pill(sc))
                     .child(
                         div()
                             .min_w_0()
@@ -3055,9 +2959,42 @@ pub fn render_team_tab(
         app.team_ui.search_placeholder_lang = Some(lang);
     }
     match app.team_tab {
-        TeamTab::Squad => render_team_squad(app, cx).into_any_element(),
+        TeamTab::Squad => render_team_squad(app, window.viewport_size(), cx).into_any_element(),
         TeamTab::BestXi => render_team_best_xi(app, cx).into_any_element(),
         TeamTab::Opponent => render_team_opponent(app, cx).into_any_element(),
         TeamTab::Generator => render_generator(app, cx).into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fill_save_extras;
+    use ta_core::types::Player;
+
+    fn player(uniq: &str, ca: Option<f32>) -> Player {
+        Player { id: uniq.into(), uniq: Some(uniq.into()), ca, ..Player::default() }
+    }
+
+    #[test]
+    fn save_extras_fill_or_overwrite_by_unique_id() {
+        let mut save = player("7", Some(140.0));
+        save.pers.insert("professionalism".into(), 18.0);
+        save.pos_r.insert("dc".into(), 20.0);
+        save.height = Some(190.0);
+        let extras = vec![save, player("9", Some(99.0))];
+
+        let mut live = player("7", Some(130.0));
+        live.height = Some(188.0);
+        let mut squad = vec![live.clone(), player("8", None)];
+        assert_eq!(fill_save_extras(&mut squad, &extras, false), 1);
+        assert_eq!(squad[0].ca, Some(130.0), "fill mode keeps existing values");
+        assert_eq!(squad[0].pers.get("professionalism"), Some(&18.0));
+        assert_eq!(squad[0].pos_r.get("dc"), Some(&20.0));
+        assert_eq!(squad[1].ca, None, "unmatched players are untouched");
+
+        let mut squad = vec![live];
+        assert_eq!(fill_save_extras(&mut squad, &extras, true), 1);
+        assert_eq!(squad[0].ca, Some(140.0), "overwrite mode takes the save's CA");
+        assert_eq!(squad[0].height, Some(188.0), "live height is never overwritten");
     }
 }

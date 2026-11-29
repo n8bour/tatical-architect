@@ -1166,15 +1166,21 @@ pub fn best_gain(p: &impl AttrLookup, tactic: &Tactic, squad: &[Player]) -> Opti
     best
 }
 
-/// Top `n` IP roles across all position groups where the player is at least accomplished.
-pub fn best_roles_any(p: &impl AttrLookup, n: usize) -> Vec<(PosGroup, &'static Role, u8)> {
+/// Top `n` roles for `phase` across the player's position groups (every group when he has none),
+/// best first. Shared by the Squad table/profile and the Scouting profile.
+pub fn best_roles(
+    p: &impl AttrLookup,
+    phase: Phase,
+    n: usize,
+) -> Vec<(PosGroup, &'static Role, u8)> {
+    let any_pos = PosGroup::ALL.iter().any(|&g| p.has_pos_group(g));
     let mut seen: HashSet<&'static str> = HashSet::new();
     let mut out = Vec::new();
     for g in PosGroup::ALL {
-        if !p.has_pos_group(g) {
+        if any_pos && !p.has_pos_group(g) {
             continue;
         }
-        for r in roles_for(g, Phase::Ip, None, g == PosGroup::Dc) {
+        for r in roles_for(g, phase, None, g == PosGroup::Dc) {
             if seen.insert(r.id) {
                 let sc = role_score(p, r).map(|f| f.score).unwrap_or(0);
                 out.push((g, r, sc));

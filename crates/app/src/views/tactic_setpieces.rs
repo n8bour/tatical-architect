@@ -5,7 +5,7 @@ use crate::state::{BackendBridgeTransport, NavSection, TacticTab, ToastKind};
 use crate::views::fm_bridge_ui::{fm_button, spawn_refresh_bridge_status};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
-    badge_pill, empty_state_card, head_font, page_title, BadgeTone, RADIUS,
+    badge_pill, empty_state_card, page_title, panel_title, BadgeTone,
 };
 use crate::widgets::setpieces_diagram::{setpiece_half_pitch, SetPieceDiagramKind};
 use crate::ArchitectApp;
@@ -82,31 +82,12 @@ fn routine_table(rows: &[SetPieceRole], theme: &gpui_kit::component::theme::Them
     }))
 }
 
-fn panel(title: impl Into<SharedString>, theme: &gpui_kit::component::theme::Theme) -> Div {
-    let title: SharedString = title.into();
-    div()
-        .v_flex()
+/// Shared `common::panel` sized for this screen's two-up layout, with a ruled title.
+fn panel(title: impl Into<SharedString>, cx: &App) -> Div {
+    crate::widgets::common::panel(cx)
         .flex_1()
         .min_w(px(380.0))
-        .gap_2()
-        .p_4()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .shadow_md()
-        .child(
-            div()
-                .w_full()
-                .pb(px(7.0))
-                .border_b_1()
-                .border_color(theme.border)
-                .font_family(head_font())
-                .text_size(px(16.0))
-                .font_semibold()
-                .text_color(theme.foreground)
-                .child(SharedString::from(title.to_uppercase())),
-        )
+        .child(panel_title(title, cx).mb_0())
 }
 
 /// Applies the set-piece plan in FM27 via the bridge, off-thread.
@@ -282,7 +263,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         Some(s) => format!("{curve}{s}"),
         None => attrs_line(pl(&c.player_id), &[Attr::Cor, Attr::Cro], lang),
     };
-    let mut takers = panel(l(lang, "Marcadores", "Takers"), &theme)
+    let mut takers = panel(l(lang, "Marcadores", "Takers"), cx)
         .child(taker_row(
             l(lang, "Cantos do lado direito", "Corners (right side)").into(),
             Some((&r.corner_right.player_name, &r.corner_right.code)),
@@ -359,7 +340,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         )));
 
     // Tips
-    let mut tips = panel(l(lang, "Ideias para os cantos e livres", "Ideas for corners and free kicks"), &theme);
+    let mut tips = panel(l(lang, "Ideias para os cantos e livres", "Ideas for corners and free kicks"), cx);
     if r.tips.is_empty() {
         tips = tips.child(div().text_xs().text_color(theme.muted_foreground).child(l(
             lang,
@@ -424,7 +405,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     }
 
     // Routines
-    let attack = panel(l(lang, "Canto ofensivo", "Attacking corner"), &theme)
+    let attack = panel(l(lang, "Canto ofensivo", "Attacking corner"), cx)
         .child(setpiece_half_pitch(
             &r.attack,
             SetPieceDiagramKind::Attack,
@@ -439,7 +420,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         .child(routine_table(&r.attack, &theme));
     let defend = panel(
         format!("{} — {}", l(lang, "Canto defensivo", "Defending corner"), r.system),
-        &theme,
+        cx,
     )
     .child(setpiece_half_pitch(
         &r.defend,

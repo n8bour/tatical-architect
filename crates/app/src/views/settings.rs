@@ -8,6 +8,7 @@ use crate::state::{non_empty, ToastKind};
 use crate::widgets::common::{badge_pill, collapsible_card, page_title, BadgeTone, RADIUS};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, WindowExt};
@@ -721,8 +722,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                     Button::new("set-lang-pt")
                                         .small()
                                         .label("Português (PT)")
-                                        .when(lang == Lang::Pt, |b| b.primary())
-                                        .when(lang != Lang::Pt, |b| b.outline())
+                                        .toggle_style(lang == Lang::Pt)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_lang(Lang::Pt, cx);
                                         })),
@@ -731,8 +731,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                     Button::new("set-lang-en")
                                         .small()
                                         .label("English (EN)")
-                                        .when(lang == Lang::En, |b| b.primary())
-                                        .when(lang != Lang::En, |b| b.outline())
+                                        .toggle_style(lang == Lang::En)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_lang(Lang::En, cx);
                                         })),
@@ -758,8 +757,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                     Button::new("set-theme-dark")
                                         .small()
                                         .label(lang.pick("Escuro", "Dark"))
-                                        .when(app.state.dark_mode, |b| b.primary())
-                                        .when(!app.state.dark_mode, |b| b.outline())
+                                        .toggle_style(app.state.dark_mode)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_dark_mode(true, window, cx);
                                         })),
@@ -768,8 +766,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                     Button::new("set-theme-light")
                                         .small()
                                         .label(lang.pick("Claro", "Light"))
-                                        .when(!app.state.dark_mode, |b| b.primary())
-                                        .when(app.state.dark_mode, |b| b.outline())
+                                        .toggle_style(!app.state.dark_mode)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_dark_mode(false, window, cx);
                                         })),

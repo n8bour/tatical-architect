@@ -36,6 +36,7 @@ pub struct SaveExport {
 pub struct SaveDb {
     pub save: String,
     pub modified: u64,
+    pub squad: String,
     pub players: String,
     pub nations: String,
     pub info: String,
@@ -46,16 +47,16 @@ pub struct SaveDb {
 /// Ordered fallback runners for invoking `fmsave`.
 /// 1st: cached `uvx fmsave` (no PyPI `@latest` check per call), then direct CLI / Python module installs.
 pub const FMSAVE_RUNNERS: [(&str, &[&str]); 4] = [
-    ("uvx", &["fmsave"]),
     ("fmsave", &[]),
     ("py", &["-m", "fmsave"]),
     ("python", &["-m", "fmsave"]),
+    ("uvx", &["fmsave"]),
 ];
 
 const PYTHON_DB_RUNNERS: [(&str, &[&str]); 3] = [
-    ("uvx", &["--with", "fmsave", "python"]),
     ("py", &[]),
     ("python", &[]),
+    ("uvx", &["--with", "fmsave", "python"]),
 ];
 
 const FMSAVE_UPDATE_INTERVAL_SECS: u64 = 86_400;
@@ -564,6 +565,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         return Ok(SaveDb {
             save: save_name,
             modified,
+            squad: read_lossy(&squadf),
             players: read_lossy(&dbf),
             nations: read_lossy(&natf),
             info: read_lossy(&infof),
@@ -596,6 +598,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     Ok(SaveDb {
         save: save_name,
         modified,
+        squad: read_lossy(&squadf),
         players,
         nations,
         info,
@@ -627,7 +630,7 @@ mod tests {
 
     #[test]
     fn fmsave_runners_has_no_latest_tag() {
-        assert_eq!(FMSAVE_RUNNERS[0], ("uvx", &["fmsave"][..]));
+        assert_eq!(FMSAVE_RUNNERS[0], ("fmsave", &[][..]));
         for (exe, args) in FMSAVE_RUNNERS {
             assert!(!exe.contains("@latest"));
             for arg in args {

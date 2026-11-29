@@ -23,7 +23,10 @@ use crate::views::home::render_home;
 use crate::views::scouting::{render_scouting, ScoutingViewState};
 use crate::views::settings::{render_settings, SettingsInputs};
 use crate::views::tactic_gameplans::{render_gameplans, GamePlansViewState};
-use crate::views::team::{apply_tactic_to_app, ingest_squad_text, render_team_tab, TeamViewState};
+use crate::views::team::{
+    apply_tactic_to_app, fill_save_extras, ingest_squad_text, render_team_tab, replace_squad,
+    sync_animated_pitch, TeamViewState,
+};
 use crate::views::tactic_analyse::{render_tactic_analyse, AnalyseViewState};
 use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewState};
 use crate::views::tactic_setpieces::render_setpieces;
@@ -43,7 +46,9 @@ use std::path::PathBuf;
 use ta_backend::{export_save, latest_save, plugin_install, plugin_status};
 use ta_core::live::sim_model::sim_model;
 use ta_core::live::FmbClient;
-use ta_core::types::Lang;
+use ta_core::engine::parsers::majority_club;
+use ta_core::planning::parse_scout_db;
+use ta_core::types::{Lang, Player};
 use ta_core::APP_VERSION;
 
 /// Root GPUI application view.
@@ -153,7 +158,8 @@ impl ArchitectApp {
         .detach();
     }
 
-    /// Runs `latest_save` + `export_save` (`fmsave`) on a background thread without blocking UI.
+    /// Runs `latest_save` + `export_save` (`fmsave`, managed club) on a background thread and
+    /// loads that squad (CA/PA, personality, hidden, contract, value) into `state.squad`.
     pub fn spawn_read_save_now(&mut self, cx: &mut Context<Self>) {
         let lang = self.state.lang;
         let custom = non_empty(&self.state.custom_save_dir).map(str::to_string);
@@ -169,7 +175,14 @@ impl ArchitectApp {
                 .spawn(async move {
                     let info = latest_save(custom.as_deref())?;
                     let export = export_save(&info.path);
-                    Some((info, export))
+                    // The managed-club export has the full fmsave player columns.
+                    let squad: Vec<Player> = export
+                        .as_ref()
+                        .ok()
+                        .and_then(|e| parse_scout_db(&e.content, lang, |_, _| {}).ok())
+                        .map(|db| db.players.iter().map(|p| p.to_player()).collect())
+                        .unwrap_or_default();
+                    Some((info, export, squad))
                 })
                 .await;
 
@@ -185,24 +198,50 @@ impl ArchitectApp {
                         this.state.last_save_err = Some(msg.to_string());
                         this.state.set_toast(msg, ToastKind::Warn);
                     }
-                    Some((info, Ok(exp))) => {
+                    Some((info, Ok(exp), squad)) => {
                         let lines = exp.content.lines().count().saturating_sub(1);
                         let summary = format!("{} ({} linhas via {})", exp.save, lines, exp.runner);
                         this.state.last_save_info = Some(info);
                         this.state.last_save_mtime = exp.modified;
                         this.state.last_save_read = Some(summary.clone());
                         this.state.last_save_err = None;
+                        let lang = this.state.lang;
+                        if squad.is_empty() {
+                            this.state.set_toast(
+                                format!("{}: {}", lang.pick("Save lido", "Save read"), summary),
+                                ToastKind::Success,
+                            );
+                        } else {
+                            let n = this.state.squad.len();
+                            let matched = fill_save_extras(&mut this.state.squad, &squad, true);
+                            if matched > 0 && matched * 2 >= n {
+                                // Same club as the loaded (e.g. live) squad: keep its players and
+                                // fill in what only the save has.
+                                sync_animated_pitch(this, cx);
+                                this.state.set_toast(
+                                    match lang {
+                                        Lang::Pt => format!("Dados do save adicionados a {} de {} jogadores.", matched, n),
+                                        Lang::En => format!("Save data added to {} of {} players.", matched, n),
+                                    },
+                                    ToastKind::Success,
+                                );
+                            } else {
+                                let count = squad.len();
+                                let club = majority_club(&squad).club;
+                                let suffix = club.as_deref().map(|c| format!(" — {}", c)).unwrap_or_default();
+                                replace_squad(this, squad, format!("{} (fmsave)", exp.save), club, cx);
+                                this.state.set_toast(
+                                    match lang {
+                                        Lang::Pt => format!("Plantel lido do save{}: {} jogadores.", suffix, count),
+                                        Lang::En => format!("Squad read from save{}: {} players.", suffix, count),
+                                    },
+                                    ToastKind::Success,
+                                );
+                            }
+                        }
                         this.state.persist();
-                        this.state.set_toast(
-                            format!(
-                                "{}: {}",
-                                this.state.lang.pick("Save lido", "Save read"),
-                                summary
-                            ),
-                            ToastKind::Success,
-                        );
                     }
-                    Some((info, Err(err))) => {
+                    Some((info, Err(err), _)) => {
                         this.state.last_save_info = Some(info);
                         this.state.last_save_err = Some(err.clone());
                         this.state.persist();
@@ -864,6 +903,9 @@ mod tests {
                             if let Some(t) = tactic_tab {
                                 app.tactic_tab = t;
                             }
+                            // With a squad, also render the Squad screen's player profile overlay.
+                            app.team_ui.selected_player_id =
+                                app.state.squad.first().filter(|_| squad).map(|p| p.id.clone());
                         });
                         window.draw(cx).clear(cx);
                     })
@@ -930,6 +972,9 @@ mod tests {
                             } else {
                                 crate::views::team::SquadTableMode::Roles
                             };
+                            app.team_ui.selected_player_id = (name == "team-Squad-profile")
+                                .then(|| app.state.squad.first().map(|p| p.id.clone()))
+                                .flatten();
                             app.gen_ui.result = (name == "team-Generator-result")
                                 .then(|| {
                                     ta_core::planning::generate_tactic(
@@ -964,6 +1009,7 @@ mod tests {
         v.extend(TeamTab::ALL.iter().map(|t| (format!("team-{t:?}"), NavSection::Team, Some(*t), None)));
         v.push(("team-Generator-result".into(), NavSection::Team, Some(TeamTab::Generator), None));
         v.push(("team-Squad-personality".into(), NavSection::Team, Some(TeamTab::Squad), None));
+        v.push(("team-Squad-profile".into(), NavSection::Team, Some(TeamTab::Squad), None));
         v.push(("scouting".into(), NavSection::Scouting, None, None));
         v.extend(TacticTab::ALL.iter().map(|t| (format!("tactic-{t:?}"), NavSection::Tactic, None, Some(*t))));
         v.push(("training".into(), NavSection::Training, None, None));

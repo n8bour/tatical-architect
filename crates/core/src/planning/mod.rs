@@ -10,7 +10,7 @@ pub use generator::{
     FormationPair, GeneratedTis,
 };
 pub use scouting::{
-    best_gain, best_roles_any, enrich_from_scout, game_date_from_info, infer_game_date,
+    best_gain, best_roles, enrich_from_scout, game_date_from_info, infer_game_date,
     join_likelihood, merge_live_players_into_scout_db, months_until, pa_range, parse_nations,
     parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player, scout_filter,
     scout_presets, split_csv_line, SCOUT_COLUMNS,
