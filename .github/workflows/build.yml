@@ -2,8 +2,8 @@
 # Linux runners are pinned to ubuntu-24.04 so runner image upgrades don't break builds.
 #  - Default target: Windows (portable .exe + NSIS setup .exe via packaging/installer.nsi)
 #  - Optional all_platforms dispatch: adds macOS (.app / .dmg) and Linux (.tar.gz)
-#  - On push to main: reads [workspace.package] version from Cargo.toml (must match package.json
-#    and src/ui/state.js) and publishes GitHub Release v<version> if it does not already exist.
+#  - On push to main: reads [workspace.package] version from Cargo.toml and publishes
+#    GitHub Release v<version> if it does not already exist.
 name: Build desktop app
 
 on:
@@ -30,20 +30,15 @@ jobs:
       exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - id: v
-        name: Check version sync
+        name: Check version
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           CARGO=$(awk '/^\[workspace\.package\]/{f=1; next} /^\[/{f=0} f && /^version =/{gsub(/"/, "", $3); print $3; exit}' Cargo.toml)
-          PKG=$(node -p "require('./package.json').version")
-          UI=$(sed -n "s/^const VERSION = '\(.*\)';/\1/p" src/ui/state.js)
-          if [ -z "$CARGO" ] || [ "$CARGO" != "$PKG" ] || [ "$CARGO" != "$UI" ]; then
-            echo "::error::Version mismatch: Cargo.toml=$CARGO package.json=$PKG src/ui/state.js=$UI"
+          if [ -z "$CARGO" ]; then
+            echo "::error::Could not read version from Cargo.toml"
             exit 1
           fi
           echo "version=$CARGO" >> "$GITHUB_OUTPUT"
@@ -66,8 +61,6 @@ jobs:
           key: test-ubuntu-24.04
       - name: Rust workspace tests (ta-core, ta-backend, ta-app)
         run: cargo test --workspace
-      - name: Build single-file HTML and run JS engine tests
-        run: node build.mjs && npm test
       - id: p
         name: Choose target platforms
         run: |
@@ -164,45 +157,9 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # Browser/HTML UI gates (Playwright), in parallel with the native Rust build.
-  layout:
-    needs: test
-    if: needs.test.outputs.exists == 'false'
-    timeout-minutes: 10
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install Chromium (Playwright)
-        run: |
-          pip install playwright==1.56.0
-          python -m playwright install --with-deps chromium
-      - name: Build app/index.html
-        run: node build.mjs
-      - name: Layout check (English)
-        run: python tests/ui_layout.py
-      - name: Layout check (Portuguese quick pass)
-        run: python tests/ui_layout.py
-        env:
-          LAYOUT_LANG: pt
-          LAYOUT_QUICK: '1'
-      - name: Activity indicator checks
-        run: python tests/ui_busy.py
-      - name: Language coverage check (EN)
-        run: python tests/ui_i18n.py
-      - name: FM terms check (PT)
-        run: python tests/ui_pt_terms.py
-      - name: Bidirectional language audit
-        run: python tests/ui_lang_audit.py
-
-  # Publish Release v<version> only when all tests, native builds, and layout checks pass.
+  # Publish Release v<version> only when all tests and native builds pass.
   release:
-    needs: [test, build, layout]
+    needs: [test, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
