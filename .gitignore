@@ -1,6 +1,7 @@
 node_modules/
-src-tauri/target/
-src-tauri/gen/
+/target
+/dist
+__pycache__/
 
 bridge/TacticalBibleBridge/bin/
 bridge/TacticalBibleBridge/obj/

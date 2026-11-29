@@ -1,10 +1,10 @@
 # Tactical Bible Bridge (optional)
 
-A minimal BepInEx 6 (IL2CPP) plugin that runs inside FM27 and lets FM27 Tactical Bible **apply** things in the game
-(currently: place your XI into the active tactic). Windows only. The app works fully without it.
+A minimal BepInEx 6 (IL2CPP) plugin that runs inside FM27 and lets FM27 Tactical Architect **apply** things in the game
+(XI, tactics, set pieces, shortlist, recruitment focus; see below). Windows only. The app works fully without it.
 
-Trimmed from FM27Bridge (fm27-assistant, MIT, © 2026 arress03). Listens on `127.0.0.1:27029` (different from
-FM27Bridge's 27027, so both can be installed). Data folder: `%APPDATA%\FM27TacticalBible` (`bridge.log`, `bridge_refs.txt`).
+Trimmed from FM27Bridge (fm27-assistant, MIT, © 2026 arress03). Listens on `127.0.0.1:27029`. Data folder:
+`%APPDATA%\FM27TacticalBible` (`bridge.log`, `bridge_refs.txt`).
 
 ## Build (needs FM27 + BepInEx 6 IL2CPP, launched once so `BepInEx\interop` exists)
 ```
@@ -13,10 +13,11 @@ dotnet build bridge/TacticalBibleBridge -c Release -p:GamePath="C:\...\Football 
 The build copies the DLL to `BepInEx\plugins\TacticalBibleBridge`. CI can't build it (the interop DLLs come from the game).
 Any .NET SDK ≥ 6 works (tested with 8.0.428). Restart FM after building: the plugin is loaded at launch.
 
-**Shipping:** the app carries the plugin inside its executable (`include_bytes!` in `src-tauri/src/main.rs`) and installs it
+**Shipping:** the app carries the plugin inside its executable (`include_bytes!` in `crates/backend/src/plugin.rs`) and installs it
 from *Settings › Integrations* (`plugin_status` / `plugin_install`). CI can't build the plugin, so after changing `Plugin.cs`:
-build, copy `bin/Release/TacticalBibleBridge.dll` to `bridge/dist/`, and bump `PLUGIN_VERSION` in `main.rs` (same as `Plugin.Version`).
-BepInEx 6 itself is not installed by the app (FM27 Assistant's installer does it).
+build, copy `bin/Release/TacticalBibleBridge.dll` to `bridge/dist/`, and bump `PLUGIN_VERSION` in `crates/backend/src/plugin.rs` (same as `Plugin.Version`).
+The desktop app re-checks the bridge (`PING`/`VERSION`) every 15 s, so the "… in FM" buttons turn primary as soon as FM has loaded a game; while disconnected they open *Settings* instead.
+BepInEx 6 (IL2CPP) itself is not installed by the app: install it from builds.bepinex.dev.
 
 ## Testing without the app
 - `node bridge/ping.mjs [port] [commands…]`: tiny TCP client (default `PING`, `VERSION`, `REFS` on 27029).
@@ -170,3 +171,16 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Revert to role defaults: `1984657952` {slot, `1265792339`, `1936487524` {0, label}}: every tile back to Standard, the starting point for the presses.
 - Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
   (app has no such instruction), Marking Target options.
+
+## Rules (read before touching the bridge)
+- **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `createTactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.
+- Never patch SetData/AddData/SetTarget at plugin load (crashed FM before the main menu); `DATAHOOK 1` mid-game is fine.
+- `SEQ 1` logs to `bridge_seq.txt` at ~100 MB/min: turn it off (`SEQ 0`) when done; FM can stall past ~0.5–1.5 GB.
+- Don't touch the user's saves; ask before changing a real game; keep port 27029 and the Harmony ids unique.
+- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions were verified through `dev/*.mjs` (the browser build's `FMB` over TCP); the native client is `crates/core/src/live/fmbridge.rs` (`FmbIds`).
+
+## Open gaps
+1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`dev/_tienum.mjs` / `dev/_pienum.mjs` show the technique).
+2. **App instructions with no FM tile:** player instructions Hold position, Move into channels, Arrive Late, Attack the Defensive Line; team instruction "Play for Set Pieces → Balanced". Hold Up Ball (5), Attack Box Side/Depth, Marking Target options and the second option of Marking (12) were never mapped.
+3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions, captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
+4. **Opposition report and live match data:** not started. Leads: FM's opposition analysis screen and `MatchTacticReference` (same event ids as the tactic).
