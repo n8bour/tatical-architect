@@ -169,10 +169,41 @@ Shooting Range 1, Attacking Third 2 (the full tab list, with Wide 3, Deep 4, Mid
   name `1851878757` (string) · min/max age `1394625906` / `929909872` ({number, label}) · min current/potential ability
   `1346584898` / `1347436866` (value = 10 + 2 × stars; step with events `1517250124` / `1431517038`, 1 up / 0 down) ·
   area `1817143629` {label, {`1685218662` id}} then event `0` adds it to the list `1986161206` (continents `83886080`+n,
-  regions `318767104`…`131`, nations `167772160` + fmsave `nation_id`) · "Any position" `1366773845` · pitch position
-  toggle event `879773492` {`1265792339` in/out of possession, `1349481321` position bits, `1330991441` slot} ·
-  tactic `1750627946` · confirm event `55` (null). List: `ScoutingInfoReference|825307168=97;…|1953983593` (focus refs);
-  delete: event `53` on `ScoutingInfoReference` with the id. Create/list/delete verified (`fmb focus …`, `fmb recruit`).
+  regions `318767104`…`131`, nations `167772160` + fmsave `nation_id`) · tactic `1750627946` · confirm event `55` (null).
+  List: `ScoutingInfoReference|825307168=97;…|1953983593` (focus refs); delete: event `53` on `ScoutingInfoReference` with
+  the id (`FmbClient::delete_focus`). Create/list/delete verified (`fmb focus …`, `fmb recruit`).
+- **Focus positions** (verified live, FM27 27.1.1, plugin 0.4.2; `FmbClient::set_focus_positions`, used by `create_focus`,
+  `fmb focus create --position CODE[:oop] … | --any-position`):
+  - **"Any position" `1366773845`** (`System.Boolean`): `WRITE … True` = any position and **clears every ticked cell**; `WRITE … False`
+    = specific positions (also clears). A toggle does **not** change it, and a focus confirmed with it still `True` is created
+    with *no* positions (confirmed: 2 ticked positions were dropped). So the order that sticks is: write the flag `False`
+    → toggle each cell → name/areas → confirm event `55`. The derived read-only flags `1245930093` (True = no cell ticked)
+    and `1113732427` (True = some cell ticked) follow the ticks.
+  - **Pitch toggle** event `879773492` on the focus item, payload `{type: DynamicReference, entries: [[1265792339 Boolean in-possession (False = out of possession)], [1349481321 Number bits], [1330991441 Number slot]]}`.
+    The same event ticks and unticks the cell (a duplicate toggle undoes the first). **The slot alone identifies the cell**:
+    sending bits `999` with slot `-11` unticked the DC cell; bits only mirror the cell's own bits. Out of possession uses the
+    same slot numbers: only the counter label confirms it (`1430999649` "Out of Possession (n)", in possession `1164531812`
+    "In Possession (n)"; toggling the same slot again returned it to 0) since the cell read `1934782831` only lists the in-possession ticks.
+  - **Pitch cells** (read `1934782831`, 25 cells of {`926037610` Boolean, `1265792339`, `1349481321` bits, `1330991441` slot, `1953063787` 1 = ticked in possession}) —
+    the slot is the cell's index, row by row from the keeper (`FmbIds::FOCUS_PITCH`, `FmbIds::focus_position`):
+    GK 1/−15 · DR 4/−13 · DC 16/−11 · DL 8/−9 · WBR 32/−8 · DM 128/−6 · WBL 64/−4 · MR 256/−3 · MC 1024/−1 · ML 512/1 ·
+    AMR 2048/2 · AMC 8192/4 · AML 4096/6 · ST 16384/9 (bits/slot). The side variants carry the extra bit `2097152` (left)
+    / `1048576` (right) with their own slots (e.g. DCL `2097168`/−12, DCR `1048592`/−10); the app only needs the centre cells above.
+    Each of the 14 slot/bits pairs was ticked in turn and the cell that lit up had exactly those bits.
+  - Persisted on confirm: a focus created with `DC` in possession + `ML` out of possession, areas `Europe`, `read id` = DC
+    cell ticked (`1953063787` = 1), labels "In Possession (1)" / "Out of Possession (1)", area `ContinentReference 83886082`.
+    The in-progress item -1 resets to the default afterwards.
+- **Area names** (continents / regions; read-only, `FmbClient::area_catalog`, `fmb focus areas`): same read as the nation
+  names, `READ FM.UI.NationReference|825307168=28;1198877028=1;1685218662=<area id>|1851878757` (the reference type isn't
+  checked: Continent/Region/Nation all work, only the id picks the area). Continents (`83886080`+n) return the formatted
+  string `"\u0001…\u0002Europe\u0001"` (→ `FmbClient::text`), regions (`318767104`+n) a plain string, unknown ids `null`.
+  FM27 27.1.1 EN: continents `83886080`…`86` = Africa, Asia, Europe, North America, Oceania, South America, World;
+  regions `318767104`…`131` = Africa, Asia, Caribbean, Central America, Central Europe, Eastern Europe, Middle East, North
+  Africa, North America, Oceania, South America, South Europe, UK & Ireland, Central Asia, East Asia, South Asia, Southeast
+  Asia, Western Africa, Central Africa, East Africa, Southern Africa, South America (South), South America (North),
+  North America (Central), Northern Europe, Western Europe, South Eastern Europe, North Eastern Europe (nothing up to `+47`
+  beyond that). `World` was accepted as a focus area (created, read back as `ContinentReference 83886086`, deleted).
+- **Nation names** (the save stores none; fmsave `Nation` has only `nation_id`/`database_id`): `READ FM.UI.NationReference|825307168=28;1198877028=1;1685218662=<167772160 + fmsave nation_id>|1851878757` returns the display string `"\u0001…\u0002<name>\u0001"` (e.g. nation_id 170 → Spain); unknown ids return `null`. Read-only; used by Scouting › Scout in FM (Focus) to name the nation chips (`FmbClient::nation_names`). Verified FM27 27.1.1, plugin 0.4.2.
 
 ### Next opponent (verified FM27, used by My team › Opponent › Next opponent from FM)
 `TeamReference|825307168=28;<session>;1685218662=<my team>` property `1852130921` = next fixture (`1668247142` = the previous

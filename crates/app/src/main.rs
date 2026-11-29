@@ -859,6 +859,60 @@ mod tests {
     use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions};
     use ta_backend::StateStore;
     use ta_core::Lang;
+    use super::views::scout_focus::{self, Load, Preset};
+    use ta_core::types::{
+        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ScoutDb, ScoutHid, ScoutPers, ScoutPlayer,
+        ScoutPosKey,
+    };
+
+    fn sample_scout_db() -> ScoutDb {
+        let player = |i: i32, age: u16, ca: u16, pa: u16, nat: i32| ScoutPlayer {
+            id: format!("db{i}"),
+            uid: Some(i.to_string()),
+            uniq: Some(i.to_string()),
+            name: format!("Test Player {i}"),
+            name_lower: format!("test player {i}"),
+            age: Some(age),
+            nat: Some(nat),
+            height: Some(180),
+            ca: Some(ca),
+            pa: Some(pa),
+            pa_range: None,
+            rep: Some(3000),
+            wrep: Some(3000),
+            club: "Club A".into(),
+            club_lower: "club a".into(),
+            club_uid: "10".into(),
+            club_nat: Some(nat),
+            club_rep: Some(4000),
+            loan: false,
+            loan_from: String::new(),
+            value: Some(1_000_000),
+            wage: Some(5_000),
+            end: "2029-06-30".into(),
+            status: "First Team".into(),
+            foot: None,
+            lf: Some(10),
+            rf: Some(18),
+            attrs: [10; Attr::COUNT],
+            pos_r: [0; ScoutPosKey::COUNT],
+            pos_mask: PosGroup::St.bit(),
+            nat_pos_mask: PosGroup::St.bit() as u16,
+            pos_raw: "STC".into(),
+            pers: [0; ScoutPers::COUNT],
+            hid: [0; ScoutHid::COUNT],
+        };
+        ScoutDb {
+            players: vec![
+                player(1, 17, 80, 160, 1),
+                player(2, 24, 130, 140, 1),
+                player(3, 19, 90, 170, 99),
+            ],
+            nations: [(1, "England".to_string())].into_iter().collect(),
+            date: Some("2027-01-15".into()),
+            ..ScoutDb::default()
+        }
+    }
 
     /// Every screen renders a full frame in both languages with a loaded squad (no panics
     /// from indexing, empty states or engine calls inside render paths).
@@ -914,6 +968,62 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{lang:?} {section:?} {team_tab:?} {tactic_tab:?}: {e}"));
                 }
             }
+            // Scouting with a loaded DB: the Scout in FM modal in every preset and state.
+            cx.update_window(handle.into(), |_, window, cx| {
+                app.update(cx, |app, cx| {
+                    if app.state.squad.is_empty() {
+                        load_sample_squad(app, cx);
+                    }
+                    app.state.scout_db = Some(sample_scout_db());
+                    app.section = NavSection::Scouting;
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, cx| {
+                    scout_focus::build_modal(app, window, cx).expect("modal opens with a DB");
+                });
+                window.draw(cx).clear(cx);
+                for preset in Preset::ALL {
+                    app.update(cx, |app, cx| scout_focus::apply_preset(app, preset, window, cx));
+                    window.draw(cx).clear(cx);
+                }
+                app.update(cx, |app, _| {
+                    let m = app.scout_ui.focus_modal.as_mut().expect("modal open");
+                    m.fetching = false;
+                    m.focuses.loading = false;
+                    m.catalog = Load::Ready(vec![
+                        BridgeFocusArea { id: 83_886_080, label: "Africa".into() },
+                        BridgeFocusArea { id: 83_886_082, label: "Europe".into() },
+                        BridgeFocusArea { id: 318_767_104, label: "Western Europe".into() },
+                    ]);
+                    m.regions_open = true;
+                    m.areas = vec![83_886_082, 318_767_104];
+                    m.nations = vec![1, 99];
+                    m.oop = true;
+                    m.focuses.items = vec![
+                        BridgeFocusItem { id: 7, name: "TA Wonderkids".into() },
+                        BridgeFocusItem { id: 8, name: String::new() },
+                    ];
+                    m.focuses.confirm = Some(7);
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = app.scout_ui.focus_modal.as_mut().expect("modal open");
+                    m.create.running = true;
+                    m.create.steps = vec!["Age and ability".into(), "Areas".into()];
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = app.scout_ui.focus_modal.as_mut().expect("modal open");
+                    m.create.running = false;
+                    m.create.err = Some("FM did not create the Recruitment Focus.".into());
+                    m.focuses.err = Some("bridge offline".into());
+                    m.catalog = Load::Failed("bridge offline".into());
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| app.scout_ui.focus_modal = None);
+            })
+            .unwrap_or_else(|e| panic!("{lang:?} scout focus modal: {e}"));
         }
         let _ = std::fs::remove_dir_all(dir);
     }

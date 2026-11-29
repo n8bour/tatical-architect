@@ -10,7 +10,7 @@ use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use ta_core::live::FmbIds;
-use ta_core::types::{BridgeContext, BridgeFocusArea, BridgeFocusRequest, BridgeLivePerson, ShortlistEntry};
+use ta_core::types::{BridgeFocusArea, BridgeFocusPosition, BridgeFocusRequest, BridgeLivePerson, ShortlistEntry};
 
 /// Reference type of one recruitment focus item (`-1` = the focus being created).
 const FOCUS_ITEM: &str = "RecruitmentFocusItemReference";
@@ -25,7 +25,6 @@ const FOCUS_LIST_ALT: i64 = 1_145_779_256;
 const FOCUS_SCOUTS: i64 = 1_785_818_164;
 /// Item properties of unknown meaning that `focus read` dumps next to the known ones.
 const FOCUS_UNKNOWN_A: i64 = 1_449_617_238;
-const FOCUS_UNKNOWN_B: i64 = 1_366_773_845;
 const FOCUS_UNKNOWN_C: i64 = 1_682_798_689;
 /// The CA/PA range records are the same `DynamicReference` shape as a tactic role rating: current/min level,
 /// max level and a boolean flag.
@@ -41,7 +40,7 @@ const FOCUS_READ_PROPS: [(&str, i64); 10] = [
     ("region", FmbIds::FOCUS_AREA),
     ("scouts", FOCUS_SCOUTS),
     ("a", FOCUS_UNKNOWN_A),
-    ("b", FOCUS_UNKNOWN_B),
+    ("anyPos", FmbIds::FOCUS_ANY_POSITION),
     ("c", FOCUS_UNKNOWN_C),
     ("name", FmbIds::FOCUS_NAME),
 ];
@@ -86,6 +85,8 @@ pub struct RefreshPlayersArgs {
 pub enum FocusCmd {
     /// List the existing focuses (id=name) from both known `ScoutingInfoReference` lists.
     List,
+    /// List the continents and regions FM offers as focus areas (id=name), named by the running game.
+    Areas,
     /// Dump the properties of a focus item (default: the one being created).
     Read {
         /// Focus item id; -1 is the focus being created.
@@ -142,6 +143,13 @@ pub enum FocusCmd {
         /// Label of the area to add.
         #[arg(long, default_value = "South America (North)")]
         area_label: String,
+        /// Pitch position to tick, `CODE` (in possession) or `CODE:oop` (out of possession); repeatable.
+        /// Codes: GK DL DC DR WBL WBR DM ML MC MR AML AMC AMR ST.
+        #[arg(long = "position", value_name = "CODE[:oop]", conflicts_with = "any_position")]
+        position: Vec<String>,
+        /// Leave FM's "Any position" on (clears any ticked position).
+        #[arg(long)]
+        any_position: bool,
     },
     /// WRITES: send one number event to a focus item and show which properties changed.
     Diff {
@@ -264,13 +272,6 @@ fn step_to(ctx: &mut Ctx, pairs: &str, prop: i64, ev: i64, target: i64) -> Resul
 
 fn level_text(v: Option<i64>) -> String {
     v.map_or_else(|| "(not reached)".to_string(), |n| n.to_string())
-}
-
-/// Sends the remove event for focus `id`.
-fn remove_focus(ctx: &mut Ctx, c: BridgeContext, id: i64) -> Result<String> {
-    let info = FmbIds::focus_info_pairs(c);
-    let reply = ctx.fmb.send(FmbIds::FOCUS_REMOVE, SCOUTING, &info, &json!([DYN_NUMBER, id.to_string()]))?;
-    Ok(reply_line(&reply))
 }
 
 /// Prints the 10 known properties of a focus item.
@@ -453,6 +454,12 @@ pub fn refresh_players(ctx: &mut Ctx, args: RefreshPlayersArgs) -> Result<()> {
 pub fn focus(ctx: &mut Ctx, c: FocusCmd) -> Result<()> {
     match c {
         FocusCmd::List => focus_list(ctx),
+        FocusCmd::Areas => {
+            for a in ctx.fmb.area_catalog()? {
+                println!("{}={}", a.id, a.label);
+            }
+            Ok(())
+        }
         FocusCmd::Read { id, at } => {
             let c = ctx.context()?;
             dump_focus(ctx, &FmbIds::focus_pairs(c, id), at.as_deref())
@@ -460,14 +467,14 @@ pub fn focus(ctx: &mut Ctx, c: FocusCmd) -> Result<()> {
         FocusCmd::Write { age_min, age_max, ca_min, ca_max, pa_min, pa_max } => {
             focus_write(ctx, [age_min, age_max, ca_min, ca_max, pa_min, pa_max])
         }
-        FocusCmd::Create { confirm, name, age_min, age_max, ca_level, pa_level, area_id, area_label } => {
-            focus_create(ctx, confirm, &name, (age_min, age_max), (ca_level, pa_level), (area_id, &area_label))
+        FocusCmd::Create { confirm, name, age_min, age_max, ca_level, pa_level, area_id, area_label, position, any_position } => {
+            focus_create(ctx, confirm, &name, (age_min, age_max), (ca_level, pa_level), (area_id, &area_label), (any_position, &position))
         }
         FocusCmd::Diff { event, value, id } => focus_diff(ctx, event, &value, id),
         FocusCmd::Delete { id } => {
             ctx.require_yes("delete a recruitment focus")?;
-            let c = ctx.context()?;
-            println!("remove {id}: {}", remove_focus(ctx, c, id)?);
+            ctx.fmb.delete_focus(id)?;
+            println!("removed focus {id}");
             Ok(())
         }
     }
@@ -518,6 +525,16 @@ fn focus_write(ctx: &mut Ctx, [age_min, age_max, ca_min, ca_max, pa_min, pa_max]
     dump_focus(ctx, &p, None)
 }
 
+/// `CODE` / `CODE:oop` -> the pitch position FM expects (in possession unless `:oop`).
+fn parse_position(spec: &str) -> Result<BridgeFocusPosition> {
+    let (code, in_possession) = match spec.rsplit_once(':') {
+        Some((code, tag)) if tag.eq_ignore_ascii_case("oop") => (code, false),
+        _ => (spec, true),
+    };
+    FmbIds::focus_position(code, in_possession)
+        .ok_or_else(|| CliError(format!("unknown --position `{spec}`: use GK DL DC DR WBL WBR DM ML MC MR AML AMC AMR ST, optionally `:oop`")))
+}
+
 fn focus_create(
     ctx: &mut Ctx,
     confirm: bool,
@@ -525,8 +542,10 @@ fn focus_create(
     ages: (i64, i64),
     levels: (i64, i64),
     area: (i64, &str),
+    positions: (bool, &[String]),
 ) -> Result<()> {
     ctx.require_yes("create a recruitment focus")?;
+    let ticked = positions.1.iter().map(|s| parse_position(s)).collect::<Result<Vec<_>>>()?;
     let c = ctx.context()?;
     let p = FmbIds::focus_pairs(c, -1);
     let min = write_item(ctx, &p, FmbIds::FOCUS_AGE_MIN, &age_record(ages.0))?;
@@ -539,6 +558,9 @@ fn focus_create(
     let add = send_item(ctx, FmbIds::FOCUS_ADD_AREA, &p, &Value::Null)?;
     println!("area {set} {add}");
     ctx.sleep_ms(400);
+    ctx.fmb.set_focus_positions(&p, positions.0, &ticked)?;
+    println!("positions {}", if ticked.is_empty() { "any".to_string() } else { positions.1.join(" ") });
+    ctx.sleep_ms(300);
     println!("name {}", write_item(ctx, &p, FmbIds::FOCUS_NAME, &json!(["System.String", name]))?);
     ctx.sleep_ms(400);
     for (label, prop) in [
@@ -622,6 +644,8 @@ pub fn recruit(ctx: &mut Ctx, a: RecruitArgs) -> Result<()> {
             BridgeFocusArea { id: FmbIds::focus_nation(191), label: "Colombia".into() },
             BridgeFocusArea { id: FmbIds::focus_nation(170), label: "Spain".into() },
         ],
+        any_position: true,
+        ..Default::default()
     };
     let made = ctx.fmb.create_focus(&req, |t| println!("   {t}"))?;
     println!("created: {}", json!({ "id": made.id, "name": made.name }));
@@ -648,7 +672,7 @@ pub fn recruit(ctx: &mut Ctx, a: RecruitArgs) -> Result<()> {
         println!("kept focus {} (delete it with `fmb --yes focus delete {}`)", made.id, made.id);
         return Ok(());
     }
-    remove_focus(ctx, c, made.id)?;
+    ctx.fmb.delete_focus(made.id)?;
     ctx.sleep_ms(700);
     let names: Vec<String> = ctx.fmb.focus_list(c)?.into_iter().map(|f| f.name).collect();
     println!("after delete: {}", names.join(" | "));
@@ -783,8 +807,8 @@ mod tests {
     #[test]
     fn focus_create_defaults_and_overrides() {
         match focus_cmd(&["create"]) {
-            FocusCmd::Create { confirm, name, age_min, age_max, ca_level, pa_level, area_id, area_label } => {
-                assert!(!confirm);
+            FocusCmd::Create { confirm, name, age_min, age_max, ca_level, pa_level, area_id, area_label, position, any_position } => {
+                assert!(!confirm && position.is_empty() && !any_position);
                 assert_eq!(name, "TB Wonderkids");
                 assert_eq!((age_min, age_max, ca_level, pa_level), (15, 19, 12, 18));
                 assert_eq!((area_id, area_label.as_str()), (318_767_126, "South America (North)"));
@@ -798,6 +822,24 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        match focus_cmd(&["create", "--position", "DC", "--position", "mc:oop"]) {
+            FocusCmd::Create { position, any_position, .. } => {
+                assert_eq!((position, any_position), (vec!["DC".to_string(), "mc:oop".to_string()], false));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(focus_cmd(&["create", "--any-position"]), FocusCmd::Create { any_position: true, .. }));
+        assert!(W::try_parse_from(["w", "create", "--any-position", "--position", "DC"]).is_err());
+    }
+
+    #[test]
+    fn position_specs_map_to_pitch_cells() {
+        let dc = parse_position("DC").unwrap();
+        assert_eq!((dc.bits, dc.slot, dc.in_possession), (16, -11, true));
+        let mc = parse_position("mc:OOP").unwrap();
+        assert_eq!((mc.bits, mc.slot, mc.in_possession), (1_024, -1, false));
+        assert!(parse_position("SW").is_err());
+        assert!(parse_position("DC:x").is_err());
     }
 
     #[test]

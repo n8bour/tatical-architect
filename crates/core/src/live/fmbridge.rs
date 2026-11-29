@@ -6,7 +6,8 @@
 //! `EVENTS` / `RECORD` commands (do the action by hand in FM, then read what FM sent).
 
 use crate::types::{
-    Attr, AttrLookup, BridgeContext, BridgeError, BridgeFocusItem, BridgeFocusRequest,
+    Attr, AttrLookup, BridgeContext, BridgeError, BridgeFocusArea, BridgeFocusItem,
+    BridgeFocusPosition, BridgeFocusRequest,
     BridgeLivePerson, BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption,
     BridgeRoutineSlot, BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult,
     BridgeShortlistResult, BridgeSlot, BridgeSquadResult, BridgeStatus, BridgeTacticSlotInfo,
@@ -516,6 +517,46 @@ impl FmbIds {
     pub const FOCUS_ID: i64 = 1_919_314_276;
     /// FM NationReference id = fmsave `nation_id + 0x0A00_0000`.
     pub const FOCUS_NATION_BASE: i64 = 167_772_160;
+    /// "Any position" flag of the focus. FM keeps the ticked pitch positions only while it is `False`: writing it
+    /// resets the pitch (clears every tick, in and out of possession); a toggle does not change it. A focus
+    /// confirmed with it `True` ignores positions (verified live FM27 27.1.1, plugin 0.4.2).
+    pub const FOCUS_ANY_POSITION: i64 = 1_366_773_845;
+    /// Pitch position toggle event on the focus item (tick / untick one pitch cell).
+    pub const FOCUS_POSITION_TOGGLE: i64 = 879_773_492;
+    /// Toggle payload: `True` = in possession, `False` = out of possession.
+    pub const FOCUS_POS_IN_POSSESSION: i64 = 1_265_792_339;
+    /// Toggle payload: FM position bits of the cell (`POS_BITS`).
+    pub const FOCUS_POS_BITS: i64 = 1_349_481_321;
+    /// Toggle payload: pitch cell index (FM identifies the cell by this value alone).
+    pub const FOCUS_POS_SLOT: i64 = 1_330_991_441;
+    /// First FM continent area id (`+0..`: Africa, Asia, Europe, ...).
+    pub const FOCUS_CONTINENT_BASE: i64 = 83_886_080;
+    /// How many continent ids `area_catalog` probes (FM27 27.1.1 has 7).
+    pub const FOCUS_CONTINENT_SCAN: i64 = 16;
+    /// First FM region area id (Africa, Asia, Caribbean, ...).
+    pub const FOCUS_REGION_BASE: i64 = 318_767_104;
+    /// How many region ids `area_catalog` probes (FM27 27.1.1 has 28).
+    pub const FOCUS_REGION_SCAN: i64 = 48;
+
+    /// Pitch cell of every position FM's Recruitment Focus pitch offers in its centre variant:
+    /// `(app position code, FM position bits, pitch slot)`. The slot is the cell's index in the pitch list
+    /// `1934782831` (row by row from the goalkeeper; verified live FM27 27.1.1, plugin 0.4.2).
+    pub const FOCUS_PITCH: &'static [(&'static str, u64, i32)] = &[
+        ("GK", 1, -15),
+        ("DR", 4, -13),
+        ("DC", 16, -11),
+        ("DL", 8, -9),
+        ("WBR", 32, -8),
+        ("DM", 128, -6),
+        ("WBL", 64, -4),
+        ("MR", 256, -3),
+        ("MC", 1_024, -1),
+        ("ML", 512, 1),
+        ("AMR", 2_048, 2),
+        ("AMC", 8_192, 4),
+        ("AML", 4_096, 6),
+        ("ST", 16_384, 9),
+    ];
 
     /// FM position bits (low 20 bits) -> app slot base.
     pub const POS_BITS: &'static [(u64, &'static str)] = &[
@@ -594,6 +635,26 @@ impl FmbIds {
 
     pub fn person_pairs(id: i64) -> String {
         Self::team_pairs(id)
+    }
+
+    /// `NationReference` pairs for fmsave `nation_id` (same pair layout as teams/people).
+    pub fn nation_pairs(nat_id: i64) -> String {
+        Self::team_pairs(Self::focus_nation(nat_id))
+    }
+
+    /// `NationReference` pairs for any FM area id (continent, region or nation): the reference type is not
+    /// checked by the game, only the id decides which area is read.
+    pub fn area_pairs(area_id: i64) -> String {
+        Self::team_pairs(area_id)
+    }
+
+    /// Pitch position (bits + slot) for an app position code (`GK`, `DL`, `DC`, `DR`, `WBL`, `WBR`, `DM`,
+    /// `ML`, `MC`, `MR`, `AML`, `AMC`, `AMR`, `ST`); `None` for codes the focus pitch doesn't have.
+    pub fn focus_position(code: &str, in_possession: bool) -> Option<BridgeFocusPosition> {
+        Self::FOCUS_PITCH
+            .iter()
+            .find(|(c, _, _)| c.eq_ignore_ascii_case(code.trim()))
+            .map(|&(_, bits, slot)| BridgeFocusPosition { bits, in_possession, slot })
     }
 
     pub fn search_pairs() -> String {
@@ -2901,6 +2962,62 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(out)
     }
 
+    /// Nation names for fmsave `nation_id`s, read from the running game (the save stores none).
+    /// Read-only; ids FM doesn't know are left out.
+    pub fn nation_names(&mut self, ids: &[i32]) -> Result<HashMap<i32, String>, BridgeError> {
+        let pairs: Vec<String> = ids.iter().map(|&id| FmbIds::nation_pairs(id as i64)).collect();
+        let reqs: Vec<(&str, &str, i64)> = pairs
+            .iter()
+            .map(|p| ("NationReference", p.as_str(), FmbIds::PROP_NAME))
+            .collect();
+        let res = self.read(&reqs)?;
+        Ok(ids
+            .iter()
+            .zip(res.iter())
+            .filter_map(|(&id, v)| {
+                let name = Self::text(v.as_ref());
+                (!name.is_empty()).then_some((id, name))
+            })
+            .collect())
+    }
+
+    /// Continents and regions FM offers for a recruitment focus, named by the running game (read-only).
+    /// Continents first, then regions, each in FM (id) order; ids FM returns nothing for are skipped.
+    /// Ids are the full area ids `create_focus` expects in `BridgeFocusArea::id`.
+    pub fn area_catalog(&mut self) -> Result<Vec<BridgeFocusArea>, BridgeError> {
+        let ids: Vec<i64> = (0..FmbIds::FOCUS_CONTINENT_SCAN)
+            .map(|n| FmbIds::FOCUS_CONTINENT_BASE + n)
+            .chain((0..FmbIds::FOCUS_REGION_SCAN).map(|n| FmbIds::FOCUS_REGION_BASE + n))
+            .collect();
+        let pairs: Vec<String> = ids.iter().map(|&id| FmbIds::area_pairs(id)).collect();
+        let reqs: Vec<(&str, &str, i64)> = pairs
+            .iter()
+            .map(|p| ("NationReference", p.as_str(), FmbIds::PROP_NAME))
+            .collect();
+        let res = self.read(&reqs)?;
+        Ok(ids
+            .into_iter()
+            .zip(res)
+            .filter_map(|(id, v)| {
+                let label = Self::text(v.as_ref());
+                (!label.is_empty()).then_some(BridgeFocusArea { id, label })
+            })
+            .collect())
+    }
+
+    /// Delete recruitment focus `id` (event `53` on the scouting info reference).
+    pub fn delete_focus(&mut self, id: i64) -> Result<(), BridgeError> {
+        let c = self.context()?;
+        let info_pairs = FmbIds::focus_info_pairs(c);
+        self.send(
+            FmbIds::FOCUS_REMOVE,
+            "ScoutingInfoReference",
+            &info_pairs,
+            &json!(["SI.Core.DynamicNumber", id.to_string()]),
+        )?;
+        Ok(())
+    }
+
     /// Read all existing recruitment focuses in FM27.
     pub fn focus_list(&mut self, c: BridgeContext) -> Result<Vec<BridgeFocusItem>, BridgeError> {
         let info_pairs = FmbIds::focus_info_pairs(c);
@@ -2994,6 +3111,9 @@ impl<T: BridgeTransport> FmbClient<T> {
             self.transport.sleep_ms(250);
         }
 
+        say(self.l("Posições", "Positions"));
+        self.set_focus_positions(&p, req.any_position, &req.positions)?;
+
         let short_focus_name: String = req.name.chars().take(25).collect();
         self.write(
             "RecruitmentFocusItemReference",
@@ -3025,6 +3145,44 @@ impl<T: BridgeTransport> FmbClient<T> {
                     .to_string(),
                 )
             })
+    }
+
+    /// Resets the focus item `pairs` (the write clears stale ticks): "Any position" when `any_position` or no
+    /// position is given, otherwise "Any position" off and one pitch toggle per distinct cell.
+    /// A duplicate cell is sent once: a second toggle would untick the first.
+    pub fn set_focus_positions(
+        &mut self,
+        pairs: &str,
+        any_position: bool,
+        positions: &[BridgeFocusPosition],
+    ) -> Result<(), BridgeError> {
+        let any = any_position || positions.is_empty();
+        self.write(
+            "RecruitmentFocusItemReference",
+            pairs,
+            FmbIds::FOCUS_ANY_POSITION,
+            &json!(["System.Boolean", if any { "True" } else { "False" }]),
+        )?;
+        self.transport.sleep_ms(250);
+        if any {
+            return Ok(());
+        }
+        let mut seen = HashSet::new();
+        for pos in positions.iter().filter(|p| seen.insert((p.slot, p.in_possession))) {
+            let rec = dyn_ref(vec![
+                dyn_bool(FmbIds::FOCUS_POS_IN_POSSESSION, pos.in_possession),
+                dyn_num(FmbIds::FOCUS_POS_BITS, pos.bits),
+                dyn_num(FmbIds::FOCUS_POS_SLOT, pos.slot),
+            ]);
+            self.send(
+                FmbIds::FOCUS_POSITION_TOGGLE,
+                "RecruitmentFocusItemReference",
+                pairs,
+                &rec,
+            )?;
+            self.transport.sleep_ms(150);
+        }
+        Ok(())
     }
 
     fn step_focus_stars(
@@ -3283,7 +3441,7 @@ fn short_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::types::{
-        BridgeFocusArea, CornerTaker, Mentality, SetPieceRole, XiMember,
+        CornerTaker, Mentality, SetPieceRole, XiMember,
     };
     use std::collections::VecDeque;
 
@@ -4253,6 +4411,217 @@ mod tests {
     }
 
     #[test]
+    fn nation_names_reads_nation_references_and_skips_unknown() {
+        let mock = MockTransport::new(|cmd, _| {
+            assert!(cmd.starts_with("READ "), "nation lookup must be read-only: {cmd}");
+            assert!(cmd.contains(&format!("NationReference|{}|", FmbIds::nation_pairs(170))));
+            Ok("OK \"\\u0001AwAA\\u0002Spain\\u0001\"\x1enull".into())
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        let names = client.nation_names(&[170, 999_999]).unwrap();
+        assert_eq!(names, HashMap::from([(170, "Spain".to_string())]));
+    }
+
+    #[test]
+    fn focus_position_maps_app_codes_to_pitch_cells() {
+        let codes = ["GK", "DL", "DC", "DR", "WBL", "WBR", "DM", "ML", "MC", "MR", "AML", "AMC", "AMR", "ST"];
+        let mut slots = HashSet::new();
+        for code in codes {
+            let p = FmbIds::focus_position(code, true).unwrap_or_else(|| panic!("{code}"));
+            assert!(p.in_possession);
+            assert!(slots.insert(p.slot), "slot of {code} is unique");
+            assert!(
+                FmbIds::POS_BITS.contains(&(p.bits, code)),
+                "{code} uses the FM bits the app already decodes"
+            );
+        }
+        let dc = FmbIds::focus_position("dc", false).unwrap();
+        assert_eq!((dc.bits, dc.slot, dc.in_possession), (16, -11, false));
+        let st = FmbIds::focus_position("ST", true).unwrap();
+        assert_eq!((st.bits, st.slot), (16_384, 9));
+        assert_eq!(FmbIds::focus_position("SW", true), None);
+        assert_eq!(FmbIds::focus_position("", true), None);
+    }
+
+    /// Game that already holds one focus; confirming adds a second. CA/PA already sit at 1.0 stars (level 12).
+    fn focus_creation_mock() -> MockTransport {
+        let mut confirmed = false;
+        MockTransport::new(move |cmd, _| {
+            if cmd == "REFS" {
+                return Ok("OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20".into());
+            }
+            if cmd.contains(&FmbIds::FOCUS_AREAS.to_string()) {
+                return Ok("OK []".into());
+            }
+            if cmd.contains(&FmbIds::FOCUS_LIST.to_string()) {
+                let ids: &[i64] = if confirmed { &[1, 2] } else { &[1] };
+                let list: Vec<Value> = ids
+                    .iter()
+                    .map(|id| json!(["FM.UI.RecruitmentFocusItemReference", { "pairs": [[FmbIds::FOCUS_ID, id]] }]))
+                    .collect();
+                return Ok(format!("OK {}", Value::Array(list)));
+            }
+            if cmd.starts_with("READ ") && cmd.contains(&format!("|{}", FmbIds::FOCUS_NAME)) {
+                return Ok(if confirmed { "OK \"Old\"\x1e\"New\"".into() } else { "OK \"Old\"".into() });
+            }
+            if cmd.contains(&format!("|{}", FmbIds::FOCUS_CA)) || cmd.contains(&format!("|{}", FmbIds::FOCUS_PA)) {
+                let rec = json!({ "entries": [[FmbIds::FOCUS_LEVEL, "SI.Core.DynamicNumber", "12"]] });
+                return Ok(format!("OK {rec}"));
+            }
+            if cmd.starts_with(&format!("SENDJ {} ", FmbIds::FOCUS_CONFIRM)) {
+                confirmed = true;
+            }
+            if cmd.starts_with("WRITE ") || cmd.starts_with("SENDJ ") {
+                return Ok("OK".into());
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        })
+    }
+
+    fn focus_request(any_position: bool, positions: Vec<BridgeFocusPosition>) -> BridgeFocusRequest {
+        BridgeFocusRequest {
+            name: "Wonderkids".into(),
+            age_min: 16,
+            age_max: 21,
+            ca_stars: 1.0,
+            pa_stars: 1.0,
+            areas: vec![BridgeFocusArea { id: FmbIds::FOCUS_CONTINENT_BASE + 2, label: "Europe".into() }],
+            any_position,
+            positions,
+        }
+    }
+
+    fn toggle_line(pairs: &str, pos: BridgeFocusPosition) -> String {
+        let rec = dyn_ref(vec![
+            dyn_bool(FmbIds::FOCUS_POS_IN_POSSESSION, pos.in_possession),
+            dyn_num(FmbIds::FOCUS_POS_BITS, pos.bits),
+            dyn_num(FmbIds::FOCUS_POS_SLOT, pos.slot),
+        ]);
+        format!(
+            "SENDJ {} FM.UI.RecruitmentFocusItemReference {pairs} {rec}",
+            FmbIds::FOCUS_POSITION_TOGGLE
+        )
+    }
+
+    #[test]
+    fn create_focus_unticks_any_position_and_toggles_each_pitch_cell_once() {
+        let mut client = FmbClient::new(focus_creation_mock(), Lang::En);
+        let dc = FmbIds::focus_position("DC", true).unwrap();
+        let ml_oop = FmbIds::focus_position("ML", false).unwrap();
+        let mut steps = Vec::new();
+        let req = focus_request(false, vec![dc, ml_oop, dc]);
+        let made = client.create_focus(&req, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(made.id, 2);
+        assert_eq!(steps, ["Age and ability", "Areas", "Positions", "Confirming"]);
+
+        let pairs = FmbIds::focus_pairs(BridgeContext { manager: 10, team: 20 }, -1);
+        let sent = &client.transport().sent;
+        let at = |needle: &str| sent.iter().position(|c| c == needle).unwrap_or_else(|| panic!("missing {needle}: {sent:?}"));
+        let any_off = at(&format!(
+            "WRITE FM.UI.RecruitmentFocusItemReference|{pairs}|{} [\"System.Boolean\",\"False\"]",
+            FmbIds::FOCUS_ANY_POSITION
+        ));
+        let first = at(&toggle_line(&pairs, dc));
+        let second = at(&toggle_line(&pairs, ml_oop));
+        let area = at(&format!("SENDJ {} FM.UI.RecruitmentFocusItemReference {pairs} null", FmbIds::FOCUS_ADD_AREA));
+        let name = sent
+            .iter()
+            .position(|c| c.starts_with("WRITE ") && c.contains(&format!("|{} ", FmbIds::FOCUS_NAME)))
+            .unwrap();
+        assert!(area < any_off && any_off < first && first < second && second < name, "{sent:?}");
+        let toggles = sent
+            .iter()
+            .filter(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::FOCUS_POSITION_TOGGLE)))
+            .count();
+        assert_eq!(toggles, 2, "the duplicate DC cell is toggled once: {sent:?}");
+    }
+
+    #[test]
+    fn create_focus_any_position_writes_the_flag_and_sends_no_toggle() {
+        for (any, positions) in [
+            (true, vec![FmbIds::focus_position("DC", true).unwrap()]),
+            (false, vec![]),
+        ] {
+            let mut client = FmbClient::new(focus_creation_mock(), Lang::En);
+            client.create_focus(&focus_request(any, positions), |_| {}).unwrap();
+            let pairs = FmbIds::focus_pairs(BridgeContext { manager: 10, team: 20 }, -1);
+            let sent = &client.transport().sent;
+            assert!(
+                sent.contains(&format!(
+                    "WRITE FM.UI.RecruitmentFocusItemReference|{pairs}|{} [\"System.Boolean\",\"True\"]",
+                    FmbIds::FOCUS_ANY_POSITION
+                )),
+                "{sent:?}"
+            );
+            assert!(
+                sent.iter().all(|c| !c.starts_with(&format!("SENDJ {} ", FmbIds::FOCUS_POSITION_TOGGLE))),
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn area_catalog_lists_named_continents_then_regions_and_skips_unknown_ids() {
+        let known = |id: i64| match id {
+            83_886_080 => Some("\\u0001AgAA\\u0002Africa\\u0001"),
+            83_886_082 => Some("\\u0001AgAA\\u0002Europe\\u0001"),
+            318_767_104 => Some("Africa"),
+            318_767_110 => Some("Middle East"),
+            _ => None,
+        };
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = reads.clone();
+        let mock = MockTransport::new(move |cmd, _| {
+            assert!(cmd.starts_with("READ "), "area names are read-only: {cmd}");
+            counter.set(counter.get() + 1);
+            let replies: Vec<String> = cmd["READ ".len()..]
+                .split(";;")
+                .map(|req| {
+                    assert!(req.contains(&format!("|{}", FmbIds::PROP_NAME)), "{req}");
+                    let id: i64 = req
+                        .split("1685218662=")
+                        .nth(1)
+                        .and_then(|r| r.split('|').next())
+                        .and_then(|i| i.parse().ok())
+                        .unwrap();
+                    known(id).map_or("null".to_string(), |n| format!("\"{n}\""))
+                })
+                .collect();
+            Ok(format!("OK {}", replies.join("\x1e")))
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        let areas = client.area_catalog().unwrap();
+        let got: Vec<(i64, &str)> = areas.iter().map(|a| (a.id, a.label.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (83_886_080, "Africa"),
+                (83_886_082, "Europe"),
+                (318_767_104, "Africa"),
+                (318_767_110, "Middle East"),
+            ]
+        );
+        assert_eq!(reads.get(), 2, "64 ids are read in two chunks of at most 60");
+    }
+
+    #[test]
+    fn delete_focus_sends_the_remove_event_with_the_focus_id() {
+        let mock = MockTransport::new(|cmd, _| {
+            if cmd == "REFS" {
+                return Ok("OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20".into());
+            }
+            Ok("OK".into())
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        client.delete_focus(7).unwrap();
+        let info = FmbIds::focus_info_pairs(BridgeContext { manager: 10, team: 20 });
+        assert_eq!(
+            client.transport().sent.last().unwrap(),
+            &format!("SENDJ 53 FM.UI.ScoutingInfoReference {info} [\"SI.Core.DynamicNumber\",\"7\"]")
+        );
+    }
+
+    #[test]
     fn create_focus_steps_stars_adds_areas_and_confirms() {
         let mut ca_level = 14i64; // starts at 2.0 stars -> target 3.0 stars = 16 (2 up steps)
         let mut pa_level = 18i64; // starts at 4.0 stars -> target 3.5 stars = 17 (1 down step)
@@ -4322,6 +4691,8 @@ mod tests {
                 id: FmbIds::focus_nation(1651),
                 label: "Brazil".into(),
             }],
+            any_position: true,
+            ..Default::default()
         };
         let made = client.create_focus(&req, |_| {}).unwrap();
         assert_eq!(made.id, 2);
@@ -4348,6 +4719,7 @@ mod tests {
             ca_stars: 2.5,
             pa_stars: 4.0,
             areas: vec![],
+            ..Default::default()
         };
         let err = client.create_focus(&req, |_| {}).unwrap_err();
         assert!(err.to_string().contains("half-created"));

@@ -1,17 +1,18 @@
 //! Scouting view: 100k+ player database loaded via `export_save_db` or CSV picker,
 //! 11 preset pills, 5 collapsible filter groups (incl. dynamic `+ Attribute` rows),
 //! Results vs Shortlist tabs, sortable paginated table, CSV export, Player Profile
-//! overlay modal, Shortlist -> FM push, and Scout in FM Recruitment Focus modal.
+//! overlay modal, Shortlist -> FM push, and the Scout in FM entry point (`scout_focus`).
 
 use crate::state::{non_empty, BackendBridgeTransport, ToastKind};
 use crate::widgets::common::{
-    collapsible_card, empty_state_card, fmt_money, head_font, modal_overlay, page_title, pal,
+    collapsible_card, empty_state_card, fmt_money, head_font, page_title, pal,
     panel, score_color, sort_header,
 };
 use crate::widgets::profile::{
     attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
     profile_overlay, score_bar_row, traits_sheet,
 };
+use crate::views::scout_focus::{self, FocusModal};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::widgets::common::ToggleStyle;
@@ -33,23 +34,12 @@ use ta_core::planning::{
     scout_filter, scout_presets,
 };
 use ta_core::types::{
-    Attr, AttrLookup, BridgeFocusArea, BridgeFocusRequest, Foot, Lang, LoanFilter, Phase,
+    Attr, AttrLookup, Foot, Lang, LoanFilter, Phase,
     PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutMatch,
     ScoutPlayer, ScoutPosKey, ScoutSort, ShortlistEntry, SortDir,
 };
 
 const PAGE_SIZE: usize = 50;
-
-/// Modal state for creating an in-game FM27 Recruitment Focus from current search results.
-#[derive(Debug, Clone)]
-pub struct FocusModalState {
-    pub name: String,
-    pub age_min: u16,
-    pub age_max: u16,
-    pub ca_stars: f32,
-    pub pa_stars: f32,
-    pub selected_nations: HashSet<i32>,
-}
 
 /// Persistent `InputState` handles for Scouting search text fields.
 pub struct ScoutingInputs {
@@ -131,7 +121,7 @@ pub struct ScoutingViewState {
     pub page: usize,
     pub show_shortlist: bool,
     pub open_player_id: Option<String>,
-    pub focus_modal: Option<FocusModalState>,
+    pub focus_modal: Option<FocusModal>,
     pub last_err: Option<String>,
     /// A scouting DB load is running (prevents overlapping loads).
     pub loading: bool,
@@ -616,54 +606,6 @@ fn spawn_push_shortlist_to_fm(app: &mut ArchitectApp, cx: &mut Context<Architect
     .detach();
 }
 
-fn spawn_create_focus_in_fm(
-    app: &mut ArchitectApp,
-    req: BridgeFocusRequest,
-    cx: &mut Context<ArchitectApp>,
-) {
-    let lang = app.state.lang;
-    app.state.set_busy(
-        lang.pick(
-            "A criar Recruitment Focus no FM27…",
-            "Creating Recruitment Focus in FM27…",
-        ),
-        Some(0.45),
-    );
-    cx.notify();
-
-    cx.spawn(async move |this, cx| {
-        let res = cx
-            .background_executor()
-            .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
-                client.create_focus(&req, |_| {})
-            })
-            .await;
-
-        let _ = this.update(cx, |this, cx| {
-            this.state.clear_busy();
-            match res {
-                Ok(item) => {
-                    this.scout_ui.focus_modal = None;
-                    this.state.set_toast(
-                        format!(
-                            "{}: {}",
-                            this.state
-                                .lang
-                                .pick("Recruitment Focus criado no FM27", "Recruitment Focus created in FM27"),
-                            item.name
-                        ),
-                        ToastKind::Success,
-                    );
-                }
-                Err(e) => this.state.set_toast(e.to_string(), ToastKind::Error),
-            }
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
 fn export_matches_csv(db: &ScoutDb, matches: &[ScoutMatch]) -> String {
     let mut lines = Vec::with_capacity(matches.len() + 1);
     lines.push("name,age,pos,club,ca,pa,value,wage,contract_end".to_string());
@@ -928,41 +870,7 @@ pub fn render_scouting(
                         .small()
                         .label(lang.pick("Observar no FM (Focus)", "Scout in FM (Focus)"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let mut counts: HashMap<i32, usize> = HashMap::new();
-                            if let Some(db) = &this.state.scout_db {
-                                for m in &this.scout_ui.cached_matches {
-                                    if let Some(nat) = db.players.get(m.index).and_then(|p| p.nat) {
-                                        if db.nations.contains_key(&nat) {
-                                            *counts.entry(nat).or_insert(0) += 1;
-                                        }
-                                    }
-                                }
-                            }
-                            let mut top: Vec<(i32, usize)> = counts.into_iter().collect();
-                            top.sort_by(|a, b| b.1.cmp(&a.1));
-                            let selected_nations: HashSet<i32> =
-                                top.into_iter().take(3).map(|(n, _)| n).collect();
-                            let f = &this.scout_ui.filter;
-                            let age_min = f.age_min.unwrap_or(15).max(15);
-                            let age_max = f.age_max.unwrap_or(28).max(age_min);
-                            let name = if this.scout_ui.preset.is_empty() {
-                                "Tactical Architect".to_string()
-                            } else {
-                                this.scout_ui.preset.chars().take(25).collect()
-                            };
-                            if let Some(inp) = &this.scout_ui.inputs {
-                                let nm = name.clone();
-                                inp.focus_name.update(cx, |s, cx| s.set_value(nm, window, cx));
-                            }
-                            this.scout_ui.focus_modal = Some(FocusModalState {
-                                name,
-                                age_min,
-                                age_max,
-                                ca_stars: 1.0,
-                                pa_stars: if f.pa_min.unwrap_or(0) >= 140 { 4.0 } else { 3.0 },
-                                selected_nations,
-                            });
-                            cx.notify();
+                            scout_focus::open(this, window, cx);
                         })),
                 ),
         );
@@ -1783,11 +1691,7 @@ pub fn render_scouting(
         open_player.map(|p| render_player_profile_modal(p, db, &ctx, lang, viewport, cx));
 
     // Optional Scout in FM (Recruitment Focus) Modal
-    let focus_modal_el = app
-        .scout_ui
-        .focus_modal
-        .as_ref()
-        .map(|fm| render_focus_modal(fm, db, matches, inputs, lang, viewport, cx));
+    let focus_modal_el = scout_focus::render_focus_modal(app, viewport, cx);
 
     div()
         .relative()
@@ -2009,208 +1913,6 @@ fn render_player_profile_modal(
         side,
         cx.listener(|this, _, _, cx| {
             this.scout_ui.open_player_id = None;
-            cx.notify();
-        }),
-        cx,
-    )
-}
-
-fn render_focus_modal(
-    fm: &FocusModalState,
-    db: &ScoutDb,
-    matches: &[ScoutMatch],
-    inputs: &ScoutingInputs,
-    lang: Lang,
-    viewport: Size<Pixels>,
-    cx: &mut Context<ArchitectApp>,
-) -> Deferred {
-    let theme = cx.theme();
-    let mut counts: HashMap<i32, usize> = HashMap::new();
-    for m in matches {
-        if let Some(nat) = db.players.get(m.index).and_then(|p| p.nat) {
-            if db.nations.contains_key(&nat) {
-                *counts.entry(nat).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut top: Vec<(i32, String, usize)> = counts
-        .into_iter()
-        .filter_map(|(k, c)| db.nations.get(&k).map(|n| (k, n.clone(), c)))
-        .collect();
-    top.sort_by(|a, b| b.2.cmp(&a.2));
-    top.truncate(10);
-
-    let mut nat_chips = div().h_flex().flex_wrap().gap_1();
-    for (i, (nat_id, nat_name, cnt)) in top.iter().enumerate() {
-        let nid = *nat_id;
-        let active = fm.selected_nations.contains(&nid);
-        nat_chips = nat_chips.child(
-            Button::new(("fm-nat", i))
-                .xsmall()
-                .label(format!("{} · {}", nat_name, cnt))
-                .toggle_style(active)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = &mut this.scout_ui.focus_modal {
-                        if !m.selected_nations.remove(&nid) {
-                            m.selected_nations.insert(nid);
-                        }
-                        cx.notify();
-                    }
-                })),
-        );
-    }
-
-    let areas_req: Vec<BridgeFocusArea> = fm
-        .selected_nations
-        .iter()
-        .filter_map(|nid| {
-            db.nations.get(nid).map(|lbl| BridgeFocusArea {
-                id: *nid as i64,
-                label: lbl.clone(),
-            })
-        })
-        .collect();
-    let req = BridgeFocusRequest {
-        name: fm.name.clone(),
-        age_min: fm.age_min,
-        age_max: fm.age_max,
-        ca_stars: fm.ca_stars,
-        pa_stars: fm.pa_stars,
-        areas: areas_req,
-    };
-    let can_submit = !req.areas.is_empty();
-
-    let header = div()
-        .h_flex()
-        .justify_between()
-        .items_center()
-        .px_5()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .font_family(head_font())
-                .text_size(px(18.0))
-                .font_semibold()
-                .text_color(theme.foreground)
-                .child(lang.pick(
-                    "Criar Recruitment Focus no FM27",
-                    "Create Recruitment Focus in FM27",
-                )),
-        )
-        .child(
-            Button::new("fm-focus-close")
-                .ghost()
-                .xsmall()
-                .label("✕")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.scout_ui.focus_modal = None;
-                    cx.notify();
-                })),
-        );
-
-    let body = div()
-        .v_flex()
-        .gap_3()
-        .p_5()
-        .child(Input::new(&inputs.focus_name))
-        .child(
-            div()
-                .h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(step_filter_btn(
-                    "fm-age-min",
-                    &format!("{} ≥ {}", lang.pick("Idade", "Age"), fm.age_min),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.age_min = match m.age_min {
-                                15 => 17,
-                                17 => 19,
-                                19 => 21,
-                                _ => 15,
-                            };
-                            if m.age_max < m.age_min {
-                                m.age_max = m.age_min;
-                            }
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "fm-age-max",
-                    &format!("{} ≤ {}", lang.pick("Idade", "Age"), fm.age_max),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.age_max = match m.age_max {
-                                19 => 21,
-                                21 => 23,
-                                23 => 28,
-                                28 => 32,
-                                _ => 19,
-                            }
-                            .max(m.age_min);
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "fm-ca-st",
-                    &format!("CA ★ {:.1}", fm.ca_stars),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.ca_stars = if m.ca_stars >= 4.5 { 0.5 } else { m.ca_stars + 0.5 };
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "fm-pa-st",
-                    &format!("PA ★ {:.1}", fm.pa_stars),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.scout_ui.focus_modal {
-                            m.pa_stars = if m.pa_stars >= 5.0 { 1.5 } else { m.pa_stars + 0.5 };
-                            cx.notify();
-                        }
-                    }),
-                )),
-        )
-        .child(nat_chips)
-        .child(
-            div()
-                .h_flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("fm-focus-cancel")
-                        .outline()
-                        .small()
-                        .label(lang.pick("Cancelar", "Cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.scout_ui.focus_modal = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("fm-focus-create")
-                        .primary()
-                        .small()
-                        .disabled(!can_submit)
-                        .label(lang.pick("Criar no FM27", "Create in FM27"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            spawn_create_focus_in_fm(this, req.clone(), cx);
-                        })),
-                ),
-        );
-
-    modal_overlay(
-        viewport,
-        560.0,
-        header,
-        body,
-        cx.listener(|this, _, _, cx| {
-            this.scout_ui.focus_modal = None;
             cx.notify();
         }),
         cx,

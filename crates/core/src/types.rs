@@ -2499,14 +2499,29 @@ pub struct BridgeFocusArea {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// One position ticked on FM's Recruitment Focus pitch (event `879773492`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BridgeFocusPosition {
+    /// FM position bits (`FmbIds::POS_BITS`, e.g. 16 = DC).
+    pub bits: u64,
+    /// In possession (true) or out of possession (false).
+    pub in_possession: bool,
+    /// Pitch slot index FM expects with the toggle.
+    pub slot: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct BridgeFocusRequest {
     pub name: String,
     pub age_min: u16,
     pub age_max: u16,
     pub ca_stars: f32,
     pub pa_stars: f32,
+    /// Continents, regions and nations (full FM area ids, e.g. `FmbIds::focus_nation`).
     pub areas: Vec<BridgeFocusArea>,
+    /// FM's "Any position" (`1366773845`); `positions` are ignored when true.
+    pub any_position: bool,
+    pub positions: Vec<BridgeFocusPosition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
