@@ -45,14 +45,14 @@ You can drag any file anywhere onto the window. Your club's squads go to Squad; 
 ## Install & Build
 
 **Native desktop app (Rust + GPUI — GitHub Actions, nothing to install on your PC):**
-1. Push the repository to GitHub. The workflow in `.github/workflows/build.yml` runs on every push to `main` (or via **Actions › Build desktop app › Run workflow**).
-2. It reads `[workspace.package] version` from `Cargo.toml` and, if release `v<version>` doesn't exist yet, runs all Rust tests, compiles the native GPUI desktop binary (`ta-app`), and publishes the release with `.github/RELEASE_NOTES.md`.
+1. The workflow in `.github/workflows/build.yml` runs on pushes to `rc` (release candidate builds & `v<version>-rc` pre-releases) and `main` (official releases), or on demand via **Actions › Build & Release › Run workflow**. Every Pull Request runs `.github/workflows/ci.yml` (`Rust tests & checks`, Conventional PR title, and branch flow checks).
+2. On `main`, it reads `[workspace.package] version` from `Cargo.toml` and, if release `v<version>` doesn't exist yet, runs all Rust tests, compiles the native GPUI desktop binary (`ta-app`), and publishes the release with `.github/RELEASE_NOTES.md`.
 3. Open **Releases** and download from *Assets*:
    - `FM27-Tactical-Architect-<version>-setup.exe` (Windows NSIS installer)
    - `FM27-Tactical-Architect-portable.exe` (Windows portable binary, runs without installing)
    - Optional macOS `.dmg` and Linux `.tar.gz` when running with `all_platforms` enabled in *Run workflow*.
 
-**To publish a new version:** bump `[workspace.package] version` in `Cargo.toml`, update `.github/RELEASE_NOTES.md`, and push to `main`.
+**Development & release workflow:** branch off `rc` (`feat/*`, `fix/*`, `chore/*`), open a Pull Request into `rc` using Conventional Commits, bump `[workspace.package] version` in `Cargo.toml` and `.github/RELEASE_NOTES.md` to test the `v<version>-rc` pre-release, then open a PR from `rc` → `main` to publish the official release. Direct pushes to `main` are blocked. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 **Locally (native Rust + GPUI desktop app):**
 The workspace uses the Rust toolchain pinned in `rust-toolchain.toml` (`1.100.1`).
@@ -103,6 +103,9 @@ assets/icons/  application icons (.ico, .icns, PNG, SVG)
 packaging/     installer.nsi (Windows NSIS installer script)
 tests/         fixtures/ (shared squad & save test fixtures)
 bridge/        TacticalBibleBridge (C# BepInEx plugin source), dist/ (prebuilt DLL embedded in ta-backend), README.md (decoded FM ids, the `fmb` tool: `cargo run -p ta-bridge -- --help`)
+.github/       CI & Build/Release workflows (`ci.yml`, `build.yml`), PR template, and release notes
+.githooks/     Local git hooks (`commit-msg`, `pre-push`); enable via `git config core.hooksPath .githooks`
+CONTRIBUTING.md  Branching flow (`feat/*` -> `rc` -> `main`), Conventional Commits, and release process
 ```
 
 Not affiliated with Sports Interactive or SEGA.
