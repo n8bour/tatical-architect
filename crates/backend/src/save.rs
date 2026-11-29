@@ -186,8 +186,7 @@ fn fmsave_exec(
                 let err = String::from_utf8_lossy(&o.stderr).into_owned();
                 let last = err
                     .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .last()
+                    .rfind(|l| !l.trim().is_empty())
                     .unwrap_or("falhou")
                     .to_string();
                 errors.push(format!("{} {}: {}", exe, prefix.join(" "), last));

@@ -19,10 +19,66 @@ build, copy `bin/Release/TacticalBibleBridge.dll` to `bridge/dist/`, and bump `P
 The desktop app re-checks the bridge (`PING`/`VERSION`) every 15 s, so the "… in FM" buttons turn primary as soon as FM has loaded a game; while disconnected they open *Settings* instead.
 BepInEx 6 (IL2CPP) itself is not installed by the app: install it from builds.bepinex.dev.
 
-## Testing without the app
-- `node bridge/ping.mjs [port] [commands…]`: tiny TCP client (default `PING`, `VERSION`, `REFS` on 27029).
-- `bridge/fmb-node.mjs`: runs the app's real `src/ui/fmbridge.js` (`FMB`) from Node over TCP, for scripted tests
-  (`readTactic`, `personsOf`, `applyXI`, `applySetPieces`…). Writes go to the running game: use a save you won't keep.
+## Testing without the app: the `fmb` command-line tool
+`fmb` (package `ta-bridge`, `crates/bridge-cli`) talks to the plugin on `127.0.0.1:27029` through the same Rust client the app
+uses (`ta_core::live::FmbClient` / `FmbIds` over `ta_backend::BridgeClient`). It is the only bridge developer tooling
+(there are no Node scripts any more), so bridge work only needs `cargo`:
+```
+cargo run -p ta-bridge -- --help
+cargo run -q -p ta-bridge -- raw PING VERSION REFS
+cargo run -q -p ta-bridge -- --yes tactic apply possession433
+```
+(Or `cargo build -p ta-bridge` once and run `target/debug/fmb`.) Global options, accepted before or after the subcommand:
+`--port <u16>` (default 27029, env `FMB_PORT`), `--timeout-ms <ms>` (replaces every call's own timeout), `--yes`.
+Manager, team and session ids come from `REFS` through the plugin, not from constants: nothing is tied to one save.
+
+**`--yes` rule.** Every command that WRITES to the running game (`SENDJ`, `WRITE`, `WRITEUI`, `SETDATA`, applies, creates, deletes,
+button presses) refuses to run without `--yes`, before sending anything, and says why. Read-only commands need no flag. Writes go to
+the game you have open: use a save you won't keep. `fmb raw` applies the same rule to lines whose verb is `SENDJ`, `WRITE`, `WRITEUI`
+or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TAP…`) change plugin state only and need no flag.
+
+### Commands (read-only unless marked **writes**)
+| Command | What it does |
+|---|---|
+| `fmb raw [CMD …]` | each arg is one protocol line, the reply is printed (record separators as new lines); without args, lines are read from stdin until EOF (REPL; the no-recompile decoding loop) |
+| `fmb status` | `PING` + `VERSION` (plugin version, FM version, ready/waiting) |
+| `fmb context` | manager and team ids (`REFS`) |
+| `fmb tactics` | FM's tactic names |
+| `fmb squad` | live squad summary |
+| `fmb opponent` | next opponent and its players' unique ids |
+| `fmb tactic dump [PROP …]` | the tactic's `TeamTacticReference` props as FM holds them |
+| `fmb tactic snap save FILE [--at]` / `snap diff A B` | snapshot every prop the screen uses (taken from the `SEQ 1` log) and diff two snapshots |
+| `fmb tactic apply [TEMPLATE] [--new] [--pi]` **writes** | apply a built-in template (default `possession433`) to the active tactic, or to a new one (`--new`); `--pi` adds a player-instruction set |
+| `fmb tactic formation show` | slots, positions, mentality |
+| `fmb tactic formation move SLOT TO [--oop]` / `formation mentality N LABEL` **writes** | move a slot (`TO` = position bits or code such as `DCL`), set the mentality |
+| `fmb tactic role SLOT ROLE [--oop] [--name N]` **writes** | set a slot's role (`ROLE` = app role id or FM role bits) and read both role lists back |
+| `fmb tactic ti KEY=VAL …` **writes** | team instructions by app key = app option index |
+| `fmb enumerate ti [IDS …]` **writes** | team-instruction options: per id rewind the tile, step it, read the label FM's screen shows; merges into `%TEMP%/ti_options.json` (`--out`) |
+| `fmb enumerate pi [MAX_CAT] [--slot N]` **writes** | player-instruction categories of the player selected in FM; merges into `%TEMP%/pi_cats.json` (`--out`) |
+| `fmb enumerate pi-raw SLOT CAT [PRESSES]` **writes** | raw strings FM's screen sets after each press of one category |
+| `fmb setpiece show [--options]` / `state` / `view 1` | routine of the open Set Pieces screen, one-line state |
+| `fmb setpiece view 2` **writes** | defending view (switches the engine view with `SETDATA 7600:4`, then restores view 1) |
+| `fmb setpiece tab N LABEL` / `tabs` **writes** | switch the Set Pieces tab (`WRITEUI`) / walk Shooting Range, Attacking Third, Corners |
+| `fmb setpiece slot GROUP SLOT OPTION LABEL [--kind 5]` **writes** | set one routine slot's instruction, print the read-back |
+| `fmb setpiece move SRC_GROUP SRC_SLOT group DST_GROUP` / `… slot DST_GROUP DST_SLOT` **writes** | move a routine slot |
+| `fmb setpiece routine [--keep]` **writes** | end-to-end corner routine: apply a fake plan, read back, restore every slot |
+| `fmb search NAME [UNIQUE_ID]` **writes** | FM's person search (writes the search text into FM's search box), lists person ids with their `unique_id`, marks the match |
+| `fmb focus list` / `read [--id N] [--at …]` | recruitment focuses: ids and names / one item's properties (default item `-1`, the one being created) |
+| `fmb focus write` / `create [--confirm]` / `diff EVENT VALUE` / `delete ID` **writes** | set age and CA/PA ranges / create a focus step by step / send one event and show the properties that changed / delete a focus |
+| `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
+| `fmb fixture` | which `TeamReference` property holds the next fixture |
+
+**`enumerate` prerequisites.** These commands read FM's own screen text from the plugin's channel log, `%APPDATA%\FM27TacticalBible\bridge_seq.txt`
+(override with env `FMB_SEQ_LOG`), so first send `fmb raw "SEQ 1" "DATAHOOK 1"` (and `SEQ 0` afterwards: the log grows ~100 MB/min), and open the
+matching FM panel (Team Instructions; for `pi`/`pi-raw` the player's instructions panel with the player selected). `tactic snap save` also reads the
+`SEQ 1` log (to learn which props the screen uses). Slot numbers and option ids in the set-piece commands belong to one session: use `show`/`state` first.
+
+Environment: `FMB_PORT`, `FMB_SEQ_LOG`, and `FMB_NO_SETTLE=1` (skips the pauses between events; the integration tests set it, never use it against a real game).
+
+### Tests of the tool
+`cargo test -p ta-bridge`: unit tests for argument parsing and the pure decoding logic, plus integration tests that start a fake plugin
+(`std::net::TcpListener` on port 0 answering the line protocol, `crates/bridge-cli/tests/common`) and run the real `fmb` binary against it
+(`raw` with args and stdin, `status`, read commands, the `--yes` refusal and the exact lines each write command sends). No FM needed.
 
 ## Verified on FM27 (27.1.0.2505117, Windows, plugin 0.1.0)
 - Loads next to FM27Bridge (27027) and other BepInEx plugins; no Harmony conflicts.
@@ -36,7 +92,7 @@ BepInEx 6 (IL2CPP) itself is not installed by the app: install it from builds.be
   entries removed, no duplicates), corner technique (inswinging) and aim for (far post) applied.
 - **Corner routines** ✅ (app `FMB.applyRoutine`, plugin ≥ 0.3): with Tactics › Set Pieces › Corners open in FM, each slot gets
   the instruction the app planned for the player FM put there (attacking and defending; the app asks the user to click
-  Attacking/Defending). Verified on both, with read-back and restore (`bridge/dev/_routine.mjs`).
+  Attacking/Defending). Verified on both, with read-back and restore (`fmb setpiece routine`).
 - Read-back limits: `1786266473` (takers) returns just one 2-entry list `{sel, person}` with no kind/foot, unchanged by
   the apply. A plain `READ` of `1867869768` (routine) returns FM's empty default: use `READAT auto` (see below).
 
@@ -60,16 +116,16 @@ Settings › Integrations › Tactical Bible Bridge › **Record an action in FM
 its own, ideally twice with two different values, so the id and the value field are easy to tell apart.
 
 ### Set pieces: what is decoded (FM27 EN, recorded through FM27Bridge)
-| Setting | Event | Payload | In the app |
-|---|---|---|---|
-| Corner / FK takers per foot | add L `1213227378`, add R `1416066355`, remove `910380099` | entry {kind, list, sel, person} | ✅ |
-| Corner technique | `927877996` | DynamicNumber 0 in / 1 out | ✅ |
-| Corner aim for | `1249537108` | {label, number}: Mixed 0, Short 1, Near Post 2, Far Post 3, Edge of Area 4, Centre 5 | ✅ |
-| Penalty order | `1649488964` | {inner {sel: current index, person}, `1782997593`: new index} | needs current order |
-| Move in a taker list | `1144009829` | {inner {kind, list, sel: current index, person}, `1782997593`: new index}; kind 9 = long throws | needs current order |
-| Corner slot instruction | `1633039705` | {`1903577654` label, `1886680684` {group `1114920816`, slot `1883858041`, option `1750627616`, kind `1398883404`, `1279880290` 0}} | ✅ verified (plugin ≥ 0.3) |
-| Move an instruction to another category / position | `1449477207` | SI.Core.Record {`929121399` (source): {`929121399`: slot {slot, group}, `1769491558` 0, `857762170` 1, `877999731` 0}, `944851554` (target): {`944851554`: group {group} (drop into the group) or slot {slot, group} (drop on that slot), same 3 flags}} | ✅ verified with minimal records; the moved slot's instruction resets to a default, so set it again after |
-| Captains | — | — | left manual |
+| Setting | Event | Payload |
+|---|---|---|
+| Corner / FK takers per foot | add L `1213227378`, add R `1416066355`, remove `910380099` | entry {kind, list, sel, person} |
+| Corner technique | `927877996` | DynamicNumber 0 in / 1 out |
+| Corner aim for | `1249537108` | {label, number}: Mixed 0, Short 1, Near Post 2, Far Post 3, Edge of Area 4, Centre 5 |
+| Penalty order | `1649488964` | {inner {sel: current index, person}, `1782997593`: new index} |
+| Move in a taker list | `1144009829` | {inner {kind, list, sel: current index, person}, `1782997593`: new index}; kind 9 = long throws |
+| Corner slot instruction | `1633039705` | {`1903577654` label, `1886680684` {group `1114920816`, slot `1883858041`, option `1750627616`, kind `1398883404`, `1279880290` 0}} |
+| Move an instruction to another category / position | `1449477207` | SI.Core.Record {`929121399` (source): {`929121399`: slot {slot, group}, `1769491558` 0, `857762170` 1, `877999731` 0}, `944851554` (target): {`944851554`: group {group} (drop into the group) or slot {slot, group} (drop on that slot), same 3 flags}} |
+| Captains | — | — |
 
 **Routine kinds** (`1398883404`): attacking corners 5, defending corners 0, attacking free kicks 6, defending free kicks 1,
 throw-ins 9. Routine field `1919054668`: 1 attacking, 2 defending. Tab channel `1668375608` {number, label}: Corners 0,
@@ -101,7 +157,7 @@ Shooting Range 1, Attacking Third 2 (the full tab list, with Wide 3, Deep 4, Mid
 - **Find a player** (any player in the save): `WRITE FM.UI.SearchReference|825307168=98;<session>;1719300978=1;1954115685=0|1851878757 ["System.String","<name>"]`,
   then `READ` the same reference, property `1886547059` → list of `SearchResultReference` whose `1685218662` is the FM
   **person id**. Confirm with `PersonReference|…|1970170212` = fmsave **`unique_id`** (not `uid`). fmsave doesn't export
-  the person id, so this lookup is required. Verified (`bridge/dev/_search.mjs`).
+  the person id, so this lookup is required. Verified (`fmb search`).
 - **Shortlist add / remove**: event `44` on `ActionReference|825307168=1;<session>;1633904996=<action>`; add = action
   `1097488485` ("PersonAddPlayersToShortlist"), remove = `1500280650`. Payload {`1853189474` 1, `1214805357` {manager},
   `1685218662` {person}, `1685218636` [{person}], `2004054900` [""], `1936223853` "", `1954115685` 0, `1818719336` 0};
@@ -114,7 +170,7 @@ Shooting Range 1, Attacking Third 2 (the full tab list, with Wide 3, Deep 4, Mid
   regions `318767104`…`131`, nations `167772160` + fmsave `nation_id`) · "Any position" `1366773845` · pitch position
   toggle event `879773492` {`1265792339` in/out of possession, `1349481321` position bits, `1330991441` slot} ·
   tactic `1750627946` · confirm event `55` (null). List: `ScoutingInfoReference|825307168=97;…|1953983593` (focus refs);
-  delete: event `53` on `ScoutingInfoReference` with the id. Create/list/delete verified (`bridge/dev/_focus*.mjs`).
+  delete: event `53` on `ScoutingInfoReference` with the id. Create/list/delete verified (`fmb focus …`, `fmb recruit`).
 
 ### Next opponent (verified FM27, used by My team › Opponent › Next opponent from FM)
 `TeamReference|825307168=28;<session>;1685218662=<my team>` property `1852130921` = next fixture (`1668247142` = the previous
@@ -177,10 +233,10 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Never patch SetData/AddData/SetTarget at plugin load (crashed FM before the main menu); `DATAHOOK 1` mid-game is fine.
 - `SEQ 1` logs to `bridge_seq.txt` at ~100 MB/min: turn it off (`SEQ 0`) when done; FM can stall past ~0.5–1.5 GB.
 - Don't touch the user's saves; ask before changing a real game; keep port 27029 and the Harmony ids unique.
-- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions were verified through `dev/*.mjs` (the browser build's `FMB` over TCP); the native client is `crates/core/src/live/fmbridge.rs` (`FmbIds`).
+- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions are verified with the `fmb` tool (`cargo run -p ta-bridge`, see above); the native client is `crates/core/src/live/fmbridge.rs` (`FmbIds`).
 
 ## Open gaps
-1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`dev/_tienum.mjs` / `dev/_pienum.mjs` show the technique).
+1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`fmb enumerate ti` / `fmb enumerate pi` show the technique).
 2. **App instructions with no FM tile:** player instructions Hold position, Move into channels, Arrive Late, Attack the Defensive Line; team instruction "Play for Set Pieces → Balanced". Hold Up Ball (5), Attack Box Side/Depth, Marking Target options and the second option of Marking (12) were never mapped.
 3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions, captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
 4. **Opposition report and live match data:** not started. Leads: FM's opposition analysis screen and `MatchTacticReference` (same event ids as the tactic).

@@ -11,7 +11,7 @@ use ta_core::live::FmbIds;
 /// Commands that WRITE to the running game (applies, creates, deletes, raw SENDJ/WRITE/WRITEUI/SETDATA)
 /// refuse to run without `--yes`; read-only commands need no flag.
 #[derive(Debug, Parser)]
-#[command(name = "fmb", version, propagate_version = true)]
+#[command(name = "fmb", bin_name = "fmb", version, propagate_version = true)]
 pub struct Cli {
     /// Bridge TCP port (127.0.0.1).
     #[arg(long, global = true, env = "FMB_PORT", default_value_t = FmbIds::DEFAULT_PORT)]

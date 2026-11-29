@@ -10,8 +10,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub use ta_core::live::fmbridge::{
-    core_record, dyn_bool, dyn_entry, dyn_num, dyn_ref, dyn_str, move_record, person_ref,
-    pi_press_record, pi_revert_record, set_role_record,
+    core_record, dyn_bool, dyn_entry, dyn_num, dyn_ref, dyn_str, move_record,
+    pi_press_record, set_role_record,
 };
 
 /// Default timeout of one protocol call (same as `FmbClient::DEFAULT_TIMEOUT_MS`).

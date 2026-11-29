@@ -2832,7 +2832,7 @@ pub fn core_record(entries: Vec<Value>) -> Value {
     })
 }
 
-pub fn person_ref(person_id: i64) -> Value {
+fn person_ref(person_id: i64) -> Value {
     json!({
         "type": FmbIds::REF_PERSON,
         "pairs": [
@@ -2897,7 +2897,7 @@ pub fn set_role_record(slot: i32, bits: u64, name: &str, in_possession: bool) ->
     ])
 }
 
-pub fn pi_revert_record(slot: i32, in_possession: bool) -> Value {
+fn pi_revert_record(slot: i32, in_possession: bool) -> Value {
     core_record(vec![
         dyn_num(FmbIds::TACTIC_SLOT_IDX, slot),
         dyn_bool(FmbIds::TACTIC_ROLE_IP, in_possession),

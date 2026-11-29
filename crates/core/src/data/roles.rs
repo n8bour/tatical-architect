@@ -105,7 +105,7 @@ pub fn norm_header(h: &str) -> String {
 /// Look up an `Attr` by its normalized CSV/FM alias or normalized PT name.
 pub fn attr_from_norm_header(norm: &str) -> Option<Attr> {
     for m in &ATTR_META {
-        if m.aliases.iter().any(|&a| a == norm) || norm_header(m.pt) == norm {
+        if m.aliases.contains(&norm) || norm_header(m.pt) == norm {
             return Some(m.attr);
         }
     }
