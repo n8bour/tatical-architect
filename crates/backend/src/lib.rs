@@ -19,7 +19,11 @@ pub use plugin::{
     fm_dir, parse_vdf_library_paths, plugin_install, plugin_path, plugin_status, PluginStatus,
     PLUGIN_VERSION,
 };
-pub use save::{export_save, export_save_db, latest_save, save_dirs, SaveDb, SaveExport, SaveInfo};
+pub use save::{
+    export_save, export_save_db, fmsave_update_due, latest_save, read_scout_db_bin_cache,
+    save_dirs, scout_db_cache_key, update_fmsave, write_scout_db_bin_cache, SaveDb, SaveExport,
+    SaveInfo,
+};
 pub use storage::{
     app_data_dir, import_legacy_file, parse_legacy_backup, LegacyBackup, StateStore,
 };

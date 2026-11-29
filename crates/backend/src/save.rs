@@ -1,14 +1,14 @@
 //! FM27 `.fm` save discovery and `fmsave` export (managed squad + cached scouting DB).
 //!
-//! Always operates on a temporary copy of the `.fm` save — never writes to or modifies
-//! the user's save files.
+//! Reads `.fm` saves read-only (falling back to a temporary copy only if direct reading
+//! fails) — never writes to or modifies the user's save files.
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -44,14 +44,77 @@ pub struct SaveDb {
 }
 
 /// Ordered fallback runners for invoking `fmsave`.
-/// 1st: latest PyPI via `uvx`, 2nd: cached `uvx`, then direct CLI / Python module installs.
-pub const FMSAVE_RUNNERS: [(&str, &[&str]); 5] = [
-    ("uvx", &["fmsave@latest"]),
+/// 1st: cached `uvx fmsave` (no PyPI `@latest` check per call), then direct CLI / Python module installs.
+pub const FMSAVE_RUNNERS: [(&str, &[&str]); 4] = [
     ("uvx", &["fmsave"]),
     ("fmsave", &[]),
     ("py", &["-m", "fmsave"]),
     ("python", &["-m", "fmsave"]),
 ];
+
+const PYTHON_DB_RUNNERS: [(&str, &[&str]); 3] = [
+    ("uvx", &["--with", "fmsave", "python"]),
+    ("py", &[]),
+    ("python", &[]),
+];
+
+const FMSAVE_UPDATE_INTERVAL_SECS: u64 = 86_400;
+const FMSAVE_UPDATE_META: &str = "fmsave_update.meta";
+
+const PYTHON_DB_EXPORT_SCRIPT: &str = r#"import itertools, json, sys, fmsave
+from fmsave import Nation, Player, export
+
+save_path, db_out, nat_out, info_out, squad_out, cols_arg = sys.argv[1:7]
+req_cols = [c.strip() for c in cols_arg.split(",") if c.strip()]
+
+with fmsave.open(save_path) as s:
+    players = list(s.players())
+    try:
+        nations = list(s.nations())
+    except Exception:
+        nations = []
+    try:
+        managed_uids = frozenset(m.club_uid for m in s.managed_clubs())
+    except Exception:
+        managed_uids = frozenset()
+    info = s.info
+
+all_p_cols = list(export.column_names(Player))
+known_p_cols = frozenset(all_p_cols)
+if req_cols and all(c in known_p_cols for c in req_cols):
+    try:
+        rows = export.flat_rows(players, Player)
+        if players:
+            first = export.select_columns(next(rows), req_cols)
+            rows = itertools.chain((first,), rows)
+        export.write_csv(rows, req_cols, db_out)
+    except Exception:
+        export.write_csv(export.flat_rows(players, Player), all_p_cols, db_out)
+else:
+    export.write_csv(export.flat_rows(players, Player), all_p_cols, db_out)
+
+nat_cols = list(export.column_names(Nation))
+export.write_csv(export.flat_rows(nations, Nation), nat_cols, nat_out)
+
+info_obj = {
+    "fmsave_version": getattr(fmsave, "__version__", ""),
+    "game": info.game,
+    "build": info.build,
+    "known_build": info.known_build,
+    "db_version": info.db_version,
+    "game_date": info.game_date.isoformat() if info.game_date else None,
+    "time_slot": info.time_slot,
+    "section_count": len(info.section_schemas),
+    "section_schemas": dict(sorted(info.section_schemas.items())),
+}
+with open(info_out, "w", encoding="utf-8") as f:
+    json.dump(info_obj, f, indent=2, ensure_ascii=True)
+    f.write("\n")
+
+if managed_uids:
+    squad_players = [p for p in players if p.club_uid in managed_uids]
+    export.write_csv(export.flat_rows(squad_players, Player), all_p_cols, squad_out)
+"#;
 
 /// Matches `SCOUT_COLUMNS` in the scouting engine. If `fmsave` rejects any column name,
 /// `export_save_db` automatically falls back to exporting all columns.
@@ -150,6 +213,41 @@ pub fn latest_save(custom_dir: Option<&str>) -> Option<SaveInfo> {
     latest_save_in_dirs(&dirs)
 }
 
+fn hidden_command(exe: &str) -> Command {
+    let mut cmd = Command::new(exe);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+fn runner_label(exe: &str, prefix: &[&str]) -> String {
+    format!("{} {}", exe, prefix.join(" ")).trim().to_string()
+}
+
+fn stderr_tail(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or("falhou")
+        .to_string()
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn atomic_write(target: &Path, tmp_ext: &str, bytes: &[u8]) -> Result<(), String> {
+    let tmp = target.with_extension(tmp_ext);
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 fn fmsave_exec(
     args: &[OsString],
     out: Option<&Path>,
@@ -170,10 +268,8 @@ fn fmsave_exec(
         if let Some(o) = out {
             let _ = fs::remove_file(o);
         }
-        let mut cmd = Command::new(exe);
+        let mut cmd = hidden_command(exe);
         cmd.args(prefix.iter()).args(args.iter());
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         match cmd.output() {
             Ok(o) if o.status.success() && out.map(|p| p.is_file()).unwrap_or(true) => {
                 let data = match out {
@@ -182,19 +278,65 @@ fn fmsave_exec(
                 };
                 return Ok((i, data));
             }
-            Ok(o) => {
-                let err = String::from_utf8_lossy(&o.stderr).into_owned();
-                let last = err
-                    .lines()
-                    .rfind(|l| !l.trim().is_empty())
-                    .unwrap_or("falhou")
-                    .to_string();
-                errors.push(format!("{} {}: {}", exe, prefix.join(" "), last));
-            }
+            Ok(o) => errors.push(format!("{} {}: {}", exe, prefix.join(" "), stderr_tail(&o.stderr))),
             Err(e) => errors.push(format!("{} {}: {}", exe, prefix.join(" "), e)),
         }
     }
     Err(errors.join(" | "))
+}
+
+fn run_python_db_export(
+    save_target: &Path,
+    dbf: &Path,
+    natf: &Path,
+    infof: &Path,
+    squadf: &Path,
+) -> Result<String, String> {
+    let mut errors: Vec<String> = Vec::new();
+    for (exe, prefix) in PYTHON_DB_RUNNERS {
+        let _ = fs::remove_file(dbf);
+        let _ = fs::remove_file(natf);
+        let _ = fs::remove_file(infof);
+        let _ = fs::remove_file(squadf);
+
+        let mut cmd = hidden_command(exe);
+        cmd.args(prefix.iter())
+            .arg("-c")
+            .arg(PYTHON_DB_EXPORT_SCRIPT)
+            .arg(save_target)
+            .arg(dbf)
+            .arg(natf)
+            .arg(infof)
+            .arg(squadf)
+            .arg(DB_COLUMNS);
+        match cmd.output() {
+            Ok(o) if o.status.success() && dbf.is_file() => {
+                return Ok(runner_label(exe, prefix));
+            }
+            Ok(o) => errors.push(format!("{} {}: {}", exe, prefix.join(" "), stderr_tail(&o.stderr))),
+            Err(e) => errors.push(format!("{} {}: {}", exe, prefix.join(" "), e)),
+        }
+    }
+    Err(errors.join(" | "))
+}
+
+fn with_readonly_or_copy<T>(
+    src: &Path,
+    tmp: &Path,
+    mut op: impl FnMut(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    match op(src) {
+        Ok(val) => Ok(val),
+        Err(direct_err) => {
+            let copy = tmp.join("save_copia.fm");
+            if fs::copy(src, &copy).is_err() {
+                return Err(direct_err);
+            }
+            let res = op(&copy);
+            let _ = fs::remove_file(&copy);
+            res
+        }
+    }
 }
 
 fn read_lossy(p: &Path) -> String {
@@ -207,44 +349,193 @@ fn cache_temp_dir() -> PathBuf {
     std::env::temp_dir().join("fm27-tactical-bible")
 }
 
-/// Runs `fmsave` on a temporary copy of `path` and returns the managed club squad CSV.
+/// Returns `true` if `fmsave_update.meta` in `tmp` is missing or more than 24h older than `now_secs`.
+pub(crate) fn fmsave_update_due_in_cache(tmp: &Path, now_secs: u64) -> bool {
+    let Ok(text) = fs::read_to_string(tmp.join(FMSAVE_UPDATE_META)) else {
+        return true;
+    };
+    let Ok(last_secs) = text.trim().parse::<u64>() else {
+        return true;
+    };
+    now_secs.saturating_sub(last_secs) > FMSAVE_UPDATE_INTERVAL_SECS
+}
+
+/// Returns `true` if `fmsave` has not been checked for updates in the last 24 hours.
+pub fn fmsave_update_due() -> bool {
+    fmsave_update_due_in_cache(&cache_temp_dir(), now_epoch_secs())
+}
+
+pub(crate) fn update_fmsave_in_cache(tmp: &Path) -> Result<String, String> {
+    let output = hidden_command("uvx")
+        .args(["fmsave@latest", "--version"])
+        .output()
+        .map_err(|e| format!("Não consegui correr uvx fmsave@latest: {}", e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "uvx fmsave@latest falhou: {}",
+            stderr_tail(&output.stderr)
+        ));
+    }
+    let version = {
+        let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if out.is_empty() {
+            stderr_tail(&output.stderr)
+        } else {
+            out
+        }
+    };
+    fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+    let stamp = now_epoch_secs().to_string();
+    let _ = fs::write(tmp.join(FMSAVE_UPDATE_META), stamp);
+    Ok(version)
+}
+
+/// Refreshes the cached `uvx` `fmsave` package via `uvx fmsave@latest --version` and records the timestamp.
+pub fn update_fmsave() -> Result<String, String> {
+    update_fmsave_in_cache(&cache_temp_dir())
+}
+
+/// Returns the scouting DB binary cache key `"{path}|{modified_secs}"` for a `.fm` save.
+pub fn scout_db_cache_key(path: &str) -> String {
+    format!("{}|{}", path, modified_secs(Path::new(path)))
+}
+
+pub(crate) fn read_scout_db_bin_cache_in_cache(key: &str, tmp: &Path) -> Option<Vec<u8>> {
+    let meta = tmp.join("db_cache.meta");
+    let bin = tmp.join("db_cache.bin");
+    if fs::read_to_string(&meta).map(|m| m == key).unwrap_or(false) && bin.is_file() {
+        fs::read(&bin).ok()
+    } else {
+        None
+    }
+}
+
+/// Reads the cached binary scouting DB if `db_cache.meta` matches `key`.
+pub fn read_scout_db_bin_cache(key: &str) -> Option<Vec<u8>> {
+    read_scout_db_bin_cache_in_cache(key, &cache_temp_dir())
+}
+
+pub(crate) fn write_scout_db_bin_cache_in_cache(
+    key: &str,
+    bytes: &[u8],
+    tmp: &Path,
+) -> Result<(), String> {
+    fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+    atomic_write(&tmp.join("db_cache.bin"), "bin.tmp", bytes)?;
+    atomic_write(&tmp.join("db_cache.meta"), "meta.tmp", key.as_bytes())?;
+    Ok(())
+}
+
+/// Atomically writes `db_cache.bin` and `db_cache.meta` alongside `db_players.csv`.
+pub fn write_scout_db_bin_cache(key: &str, bytes: &[u8]) -> Result<(), String> {
+    write_scout_db_bin_cache_in_cache(key, bytes, &cache_temp_dir())
+}
+
+/// Runs `fmsave` on `path` (cached by `path|mtime`) and returns the managed club squad CSV.
 pub fn export_save(path: &str) -> Result<SaveExport, String> {
+    export_save_in_cache(path, &cache_temp_dir())
+}
+
+pub(crate) fn export_save_in_cache(path: &str, tmp: &Path) -> Result<SaveExport, String> {
     let src = PathBuf::from(path);
     if !src.is_file() {
         return Err(format!("Save não encontrado: {}", path));
     }
-    let tmp = cache_temp_dir();
-    fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    let copy = tmp.join("save_copia.fm");
-    fs::copy(&src, &copy).map_err(|e| format!("Não consegui copiar o save: {}", e))?;
+    let save_name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let modified = modified_secs(&src);
+    fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+    let meta = tmp.join("squad.meta");
     let out = tmp.join("plantel.csv");
+    let key = format!("{}|{}", path, modified);
 
-    let args: Vec<OsString> = vec![
-        "export".into(),
-        copy.clone().into_os_string(),
-        "players".into(),
-        "--managed-club".into(),
-        "-o".into(),
-        out.clone().into_os_string(),
-    ];
+    if fs::read_to_string(&meta).map(|m| m == key).unwrap_or(false) && out.is_file() {
+        return Ok(SaveExport {
+            save: save_name,
+            modified,
+            content: read_lossy(&out),
+            runner: "cache".to_string(),
+        });
+    }
 
-    let res = fmsave_exec(&args, Some(out.as_path()), None);
-    let _ = fs::remove_file(&copy);
+    let (ri, bytes) = with_readonly_or_copy(&src, tmp, |target| {
+        let args: Vec<OsString> = vec![
+            "export".into(),
+            target.as_os_str().to_os_string(),
+            "players".into(),
+            "--managed-club".into(),
+            "-o".into(),
+            out.clone().into_os_string(),
+        ];
+        fmsave_exec(&args, Some(out.as_path()), None)
+    })
+    .map_err(|e| format!("Não consegui correr o fmsave. {}", e))?;
 
-    let (ri, bytes) = res.map_err(|e| format!("Não consegui correr o fmsave. {}", e))?;
+    let _ = fs::write(&meta, &key);
     let (exe, prefix) = FMSAVE_RUNNERS[ri];
     Ok(SaveExport {
-        save: src
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        modified: modified_secs(&src),
+        save: save_name,
+        modified,
         content: String::from_utf8_lossy(&bytes).into_owned(),
-        runner: format!("{} {}", exe, prefix.join(" ")).trim().to_string(),
+        runner: runner_label(exe, prefix),
     })
 }
 
-/// Runs `fmsave` on a temporary copy of `path` to export the full scouting DB (players + nations + info).
+fn export_save_db_cli(
+    target: &Path,
+    dbf: &Path,
+    natf: &Path,
+    infof: &Path,
+) -> Result<(String, String, String, String), String> {
+    let base: Vec<OsString> = vec![
+        "export".into(),
+        target.as_os_str().to_os_string(),
+        "players".into(),
+        "--all".into(),
+    ];
+    let mut with_cols = base.clone();
+    with_cols.push("--columns".into());
+    with_cols.push(DB_COLUMNS.into());
+    with_cols.push("-o".into());
+    with_cols.push(dbf.as_os_str().to_os_string());
+
+    let (ri, data) = fmsave_exec(&with_cols, Some(dbf), None).or_else(|_| {
+        let mut all = base;
+        all.push("-o".into());
+        all.push(dbf.as_os_str().to_os_string());
+        fmsave_exec(&all, Some(dbf), None)
+    })?;
+
+    let players = String::from_utf8_lossy(&data).into_owned();
+    let nat_args: Vec<OsString> = vec![
+        "export".into(),
+        target.as_os_str().to_os_string(),
+        "nations".into(),
+        "--all".into(),
+        "-o".into(),
+        natf.as_os_str().to_os_string(),
+    ];
+    let nations = fmsave_exec(&nat_args, Some(natf), Some(ri))
+        .map(|(_, d)| String::from_utf8_lossy(&d).into_owned())
+        .unwrap_or_default();
+
+    let info_args: Vec<OsString> = vec![
+        "info".into(),
+        target.as_os_str().to_os_string(),
+        "--json".into(),
+    ];
+    let info = fmsave_exec(&info_args, None, Some(ri))
+        .map(|(_, d)| String::from_utf8_lossy(&d).into_owned())
+        .unwrap_or_default();
+    let _ = fs::write(infof, &info);
+
+    let (exe, prefix) = FMSAVE_RUNNERS[ri];
+    Ok((runner_label(exe, prefix), players, nations, info))
+}
+
+/// Runs `fmsave` on `path` to export the full scouting DB (players + nations + info).
 /// Cached on disk by `path|mtime` until the save file changes.
 pub fn export_save_db(path: &str) -> Result<SaveDb, String> {
     export_save_db_in_cache(path, &cache_temp_dir())
@@ -265,6 +556,8 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let dbf = tmp.join("db_players.csv");
     let natf = tmp.join("db_nations.csv");
     let infof = tmp.join("db_info.json");
+    let squad_meta = tmp.join("squad.meta");
+    let squadf = tmp.join("plantel.csv");
     let key = format!("{}|{}", path, modified);
 
     if fs::read_to_string(&meta).map(|m| m == key).unwrap_or(false) && dbf.is_file() {
@@ -279,70 +572,34 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         });
     }
 
-    let copy = tmp.join("save_db_copia.fm");
-    fs::copy(&src, &copy).map_err(|e| format!("Não consegui copiar o save: {}", e))?;
+    let _ = fs::remove_file(&squad_meta);
+    let _ = fs::remove_file(&squadf);
 
-    let base: Vec<OsString> = vec![
-        "export".into(),
-        copy.clone().into_os_string(),
-        "players".into(),
-        "--all".into(),
-    ];
-    let mut with_cols = base.clone();
-    with_cols.push("--columns".into());
-    with_cols.push(DB_COLUMNS.into());
-    with_cols.push("-o".into());
-    with_cols.push(dbf.clone().into_os_string());
-
-    let res = fmsave_exec(&with_cols, Some(dbf.as_path()), None).or_else(|_| {
-        let mut all = base.clone();
-        all.push("-o".into());
-        all.push(dbf.clone().into_os_string());
-        fmsave_exec(&all, Some(dbf.as_path()), None)
-    });
-
-    let (ri, data) = match res {
-        Ok(x) => x,
-        Err(e) => {
-            let _ = fs::remove_file(&copy);
-            return Err(format!("Não consegui correr o fmsave. {}", e));
+    let (runner, players, nations, info) = with_readonly_or_copy(&src, tmp, |target| {
+        if let Ok(py_runner) = run_python_db_export(target, &dbf, &natf, &infof, &squadf) {
+            return Ok((
+                py_runner,
+                read_lossy(&dbf),
+                read_lossy(&natf),
+                read_lossy(&infof),
+            ));
         }
-    };
+        export_save_db_cli(target, &dbf, &natf, &infof)
+    })
+    .map_err(|e| format!("Não consegui correr o fmsave. {}", e))?;
 
-    let players = String::from_utf8_lossy(&data).into_owned();
-    let nat_args: Vec<OsString> = vec![
-        "export".into(),
-        copy.clone().into_os_string(),
-        "nations".into(),
-        "--all".into(),
-        "-o".into(),
-        natf.clone().into_os_string(),
-    ];
-    let nations = fmsave_exec(&nat_args, Some(natf.as_path()), Some(ri))
-        .map(|(_, d)| String::from_utf8_lossy(&d).into_owned())
-        .unwrap_or_default();
-
-    let info_args: Vec<OsString> = vec![
-        "info".into(),
-        copy.clone().into_os_string(),
-        "--json".into(),
-    ];
-    let info = fmsave_exec(&info_args, None, Some(ri))
-        .map(|(_, d)| String::from_utf8_lossy(&d).into_owned())
-        .unwrap_or_default();
-
-    let _ = fs::write(&infof, &info);
     let _ = fs::write(&meta, &key);
-    let _ = fs::remove_file(&copy);
+    if squadf.is_file() {
+        let _ = fs::write(&squad_meta, &key);
+    }
 
-    let (exe, prefix) = FMSAVE_RUNNERS[ri];
     Ok(SaveDb {
         save: save_name,
         modified,
         players,
         nations,
         info,
-        runner: format!("{} {}", exe, prefix.join(" ")).trim().to_string(),
+        runner,
         cached: false,
     })
 }
@@ -366,6 +623,18 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn fmsave_runners_has_no_latest_tag() {
+        assert_eq!(FMSAVE_RUNNERS[0], ("uvx", &["fmsave"][..]));
+        for (exe, args) in FMSAVE_RUNNERS {
+            assert!(!exe.contains("@latest"));
+            for arg in args {
+                assert!(!arg.contains("fmsave@latest"));
+                assert!(!arg.contains("@latest"));
+            }
+        }
     }
 
     #[test]
@@ -397,6 +666,40 @@ mod tests {
     }
 
     #[test]
+    fn export_save_in_cache_hits_and_invalidates_on_mtime_change() {
+        let dir = unique_temp_dir("squad_cache");
+        let save_file = dir.join("squad.fm");
+        fs::write(&save_file, b"dummy fm save").unwrap();
+
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let mtime = modified_secs(&save_file);
+        let save_str = save_file.to_string_lossy().into_owned();
+
+        fs::write(cache.join("squad.meta"), format!("{}|{}", save_str, mtime)).unwrap();
+        fs::write(cache.join("plantel.csv"), "uid,name\n10,Diogo Costa\n").unwrap();
+
+        let hit = export_save_in_cache(&save_str, &cache).expect("squad cache hit should succeed");
+        assert_eq!(hit.runner, "cache");
+        assert_eq!(hit.save, "squad.fm");
+        assert_eq!(hit.modified, mtime);
+        assert!(hit.content.contains("Diogo Costa"));
+
+        // Ensure mtime advances by >= 1s so cache invalidates cleanly.
+        thread::sleep(Duration::from_millis(1100));
+        fs::write(&save_file, b"updated dummy fm save").unwrap();
+        let new_mtime = modified_secs(&save_file);
+        assert_ne!(new_mtime, mtime);
+
+        // With dummy bytes, cache miss must attempt export and fail rather than returning stale cache.
+        let miss = export_save_in_cache(&save_str, &cache).unwrap_err();
+        assert!(miss.contains("Não consegui correr o fmsave"));
+        assert!(!cache.join("save_copia.fm").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_save_db_uses_cache_when_meta_key_matches() {
         let dir = unique_temp_dir("cache");
         let save_file = dir.join("test.fm");
@@ -421,6 +724,98 @@ mod tests {
         assert!(db.info.contains("2027-08-01"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scout_db_bin_cache_roundtrip_and_key_invalidation() {
+        let dir = unique_temp_dir("bin_cache");
+        let save_file = dir.join("career.fm");
+        fs::write(&save_file, b"dummy").unwrap();
+        let cache = dir.join("cache");
+
+        let save_str = save_file.to_string_lossy().into_owned();
+        let key = scout_db_cache_key(&save_str);
+        assert!(key.starts_with(&format!("{}|", save_str)));
+        assert_eq!(read_scout_db_bin_cache_in_cache(&key, &cache), None);
+
+        let payload = b"postcard-binary-payload-v1";
+        write_scout_db_bin_cache_in_cache(&key, payload, &cache).unwrap();
+        assert!(cache.join("db_cache.meta").is_file());
+        assert!(cache.join("db_cache.bin").is_file());
+        assert_eq!(
+            read_scout_db_bin_cache_in_cache(&key, &cache).as_deref(),
+            Some(payload.as_slice())
+        );
+
+        let stale_key = format!("{}|{}", save_str, modified_secs(&save_file) + 1);
+        assert_eq!(read_scout_db_bin_cache_in_cache(&stale_key, &cache), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fmsave_update_due_in_cache_checks_missing_fresh_and_stale() {
+        let dir = unique_temp_dir("update_due");
+        let now = 1_700_100_000u64;
+
+        assert!(fmsave_update_due_in_cache(&dir, now));
+
+        fs::write(dir.join(FMSAVE_UPDATE_META), "not-a-number").unwrap();
+        assert!(fmsave_update_due_in_cache(&dir, now));
+
+        fs::write(dir.join(FMSAVE_UPDATE_META), (now - 3_600).to_string()).unwrap();
+        assert!(!fmsave_update_due_in_cache(&dir, now));
+
+        fs::write(
+            dir.join(FMSAVE_UPDATE_META),
+            (now - FMSAVE_UPDATE_INTERVAL_SECS).to_string(),
+        )
+        .unwrap();
+        assert!(!fmsave_update_due_in_cache(&dir, now));
+
+        fs::write(
+            dir.join(FMSAVE_UPDATE_META),
+            (now - FMSAVE_UPDATE_INTERVAL_SECS - 1).to_string(),
+        )
+        .unwrap();
+        assert!(fmsave_update_due_in_cache(&dir, now));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn python_db_export_script_compiles() {
+        assert!(PYTHON_DB_EXPORT_SCRIPT.contains("fmsave.open"));
+        assert!(PYTHON_DB_EXPORT_SCRIPT.contains("export.flat_rows"));
+        assert!(PYTHON_DB_EXPORT_SCRIPT.contains("export.select_columns"));
+        assert!(PYTHON_DB_EXPORT_SCRIPT.contains("export.write_csv"));
+        assert!(PYTHON_DB_EXPORT_SCRIPT.contains("s.managed_clubs()"));
+
+        let check_code = "import sys; compile(sys.argv[1], 'db_export.py', 'exec')";
+        for (exe, prefix) in [
+            ("uvx", &["--with", "fmsave", "python"][..]),
+            ("py", &[][..]),
+            ("python", &[][..]),
+        ] {
+            let mut cmd = hidden_command(exe);
+            cmd.args(prefix.iter())
+                .arg("-c")
+                .arg(check_code)
+                .arg(PYTHON_DB_EXPORT_SCRIPT);
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    return;
+                }
+                let err = String::from_utf8_lossy(&out.stderr);
+                if err.contains("SyntaxError") {
+                    panic!(
+                        "Python syntax check failed via {}: {}",
+                        exe,
+                        stderr_tail(&out.stderr)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
