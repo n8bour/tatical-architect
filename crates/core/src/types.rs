@@ -1657,8 +1657,57 @@ impl ScoutPosKey {
     }
 }
 
+mod serde_attr_array {
+    use super::Attr;
+    use serde::de::{SeqAccess, Visitor};
+    use serde::ser::SerializeTuple;
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S>(arr: &[u8; Attr::COUNT], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut tup = serializer.serialize_tuple(Attr::COUNT)?;
+        for &b in arr.iter() {
+            tup.serialize_element(&b)?;
+        }
+        tup.end()
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<[u8; Attr::COUNT], D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct AttrArrayVisitor;
+
+        impl<'de> Visitor<'de> for AttrArrayVisitor {
+            type Value = [u8; Attr::COUNT];
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "an array of {} bytes", Attr::COUNT)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut arr = [0u8; Attr::COUNT];
+                for (idx, slot) in arr.iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(idx, &self))?;
+                }
+                Ok(arr)
+            }
+        }
+
+        deserializer.deserialize_tuple(Attr::COUNT, AttrArrayVisitor)
+    }
+}
+
 /// Compact player record for full-save scouting databases (100k+ rows).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScoutPlayer {
     pub id: String,
     pub uid: Option<String>,
@@ -1688,6 +1737,7 @@ pub struct ScoutPlayer {
     pub lf: Option<u8>,
     pub rf: Option<u8>,
     /// 0 means absent; 1..=20 is the FM attribute value.
+    #[serde(with = "serde_attr_array")]
     pub attrs: [u8; Attr::COUNT],
     /// 0 means absent; 1..=20 is the FM position proficiency.
     pub pos_r: [u8; ScoutPosKey::COUNT],
@@ -1856,7 +1906,10 @@ impl AttrLookup for ScoutPlayer {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
+pub const SCOUT_DB_CACHE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutDb {
     pub players: Vec<ScoutPlayer>,
     pub nations: HashMap<i32, String>,
@@ -2376,6 +2429,34 @@ pub struct BridgeSquadResult {
     pub players: Vec<Player>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeLivePerson {
+    pub person_id: i64,
+    pub player: Player,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeScoutRefreshResult {
+    pub refreshed: Vec<BridgeLivePerson>,
+    pub missing: Vec<String>,
+    pub person_ids: HashMap<String, i64>,
+    pub search_lookups: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeSearchProbe {
+    pub refs_raw: String,
+    pub tap_raw: String,
+    pub candidate_person_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeSearchScreenResult {
+    pub players: Vec<BridgeLivePerson>,
+    pub person_ids: HashMap<String, i64>,
+    pub raw_source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeNextOpponent {
     pub team: i64,
@@ -2577,6 +2658,96 @@ mod tests {
         assert_eq!(p.attr(Attr::Fin), Some(16.0));
         assert!(p.has_pos_side(PosGroup::AmLr, Side::L));
         assert!(!p.has_pos_side(PosGroup::AmLr, Side::R));
+    }
+
+    #[test]
+    fn scout_db_postcard_roundtrip_and_bridge_types() {
+        let mut attrs = [0u8; Attr::COUNT];
+        attrs[0] = 18;
+        attrs[Attr::COUNT - 1] = 12;
+        let sp = ScoutPlayer {
+            id: "1".into(),
+            uid: Some("1".into()),
+            uniq: Some("42".into()),
+            name: "Player One".into(),
+            name_lower: "player one".into(),
+            age: Some(20),
+            nat: Some(10),
+            height: Some(180),
+            ca: Some(130),
+            pa: Some(160),
+            pa_range: Some([150, 170]),
+            rep: Some(5000),
+            wrep: Some(4000),
+            club: "Club".into(),
+            club_lower: "club".into(),
+            club_uid: "2".into(),
+            club_nat: Some(10),
+            club_rep: Some(5500),
+            loan: false,
+            loan_from: String::new(),
+            value: Some(1_000_000),
+            wage: Some(10_000),
+            end: "2029-06-30".into(),
+            status: "Important Player".into(),
+            foot: Some(Foot::B),
+            lf: Some(20),
+            rf: Some(18),
+            attrs,
+            pos_r: [15; ScoutPosKey::COUNT],
+            pos_mask: PosGroup::Mc.bit(),
+            nat_pos_mask: PosGroup::Mc.bit() as u16,
+            pos_raw: "MC".into(),
+            pers: [14; ScoutPers::COUNT],
+            hid: [13; ScoutHid::COUNT],
+        };
+        let db = ScoutDb {
+            players: vec![sp.clone()],
+            nations: HashMap::from([(10, "England".into())]),
+            date: Some("2026-08-01".into()),
+            date_guess: false,
+            save: "save.csv".into(),
+            cached: true,
+            parse_ms: 12,
+            columns: 80,
+            attr_cols: 47,
+        };
+
+        assert_eq!(SCOUT_DB_CACHE_MAGIC, *b"TASD");
+        assert_eq!(SCOUT_DB_CACHE_VERSION, 1);
+
+        let bytes = postcard::to_stdvec(&db).expect("postcard serialize ScoutDb");
+        let decoded: ScoutDb = postcard::from_bytes(&bytes).expect("postcard deserialize ScoutDb");
+        assert_eq!(decoded.players, db.players);
+        assert_eq!(decoded.nations, db.nations);
+        assert_eq!(decoded.save, db.save);
+
+        let json = serde_json::to_string(&sp).expect("json serialize ScoutPlayer");
+        let sp_json: ScoutPlayer = serde_json::from_str(&json).expect("json deserialize ScoutPlayer");
+        assert_eq!(sp_json, sp);
+
+        let probe = BridgeSearchProbe {
+            refs_raw: "refs".into(),
+            tap_raw: "tap".into(),
+            candidate_person_ids: vec![1, 2],
+        };
+        let refresh = BridgeScoutRefreshResult {
+            refreshed: vec![BridgeLivePerson {
+                person_id: 1,
+                player: sp.to_player(),
+            }],
+            missing: vec!["99".into()],
+            person_ids: HashMap::from([("1".into(), 1)]),
+            search_lookups: 1,
+        };
+        let screen = BridgeSearchScreenResult {
+            players: refresh.refreshed.clone(),
+            person_ids: refresh.person_ids.clone(),
+            raw_source: "search".into(),
+        };
+        assert_eq!(probe.candidate_person_ids, vec![1, 2]);
+        assert_eq!(refresh.search_lookups, 1);
+        assert_eq!(screen.players.len(), 1);
     }
 }
 
