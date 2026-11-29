@@ -7,8 +7,10 @@ use crate::engine::scoring::{pos_factor, role_score, slot_score};
 use crate::types::{
     Attr, AttrLookup, BestGain, Foot, JoinLikelihood, Lang, LoanFilter, Phase, Player, PosGroup,
     PosLevel, Role, ScoutContext, ScoutDb, ScoutFilter, ScoutHid, ScoutMatch, ScoutPers,
-    ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, SortDir, Tactic,
+    ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
+    SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -177,6 +179,67 @@ fn hidden_attr_from_suffix(suffix: &str) -> Option<ScoutHid> {
     }
 }
 
+const SCOUT_POS_KEYS: [ScoutPosKey; ScoutPosKey::COUNT] = [
+    ScoutPosKey::Gk,
+    ScoutPosKey::Dl,
+    ScoutPosKey::Dc,
+    ScoutPosKey::Dr,
+    ScoutPosKey::Dm,
+    ScoutPosKey::Ml,
+    ScoutPosKey::Mc,
+    ScoutPosKey::Mr,
+    ScoutPosKey::Aml,
+    ScoutPosKey::Amc,
+    ScoutPosKey::Amr,
+    ScoutPosKey::Stc,
+    ScoutPosKey::Wbl,
+    ScoutPosKey::Wbr,
+];
+
+fn compute_pos_fields(pos_r: &[u8; ScoutPosKey::COUNT]) -> (u32, u16, String) {
+    let mut pos_mask = 0u32;
+    let mut nat_pos_mask = 0u16;
+    let mut good_pos: Vec<(u8, &'static str)> = Vec::new();
+    for pk in SCOUT_POS_KEYS {
+        let v = pos_r[pk as usize];
+        if v == 0 {
+            continue;
+        }
+        let (grp, side) = pk.group_and_side();
+        if v >= 15 {
+            pos_mask |= grp.bit();
+            if let Some(s) = side {
+                pos_mask |= grp.side_bit(s);
+            }
+            good_pos.push((v, ScoutPosKey::NAMES[pk as usize]));
+        }
+        if v >= 18 {
+            nat_pos_mask |= grp.bit() as u16;
+        }
+    }
+    good_pos.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let pos_raw = good_pos
+        .iter()
+        .map(|(_, k)| k.to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .join(", ");
+    (pos_mask, nat_pos_mask, pos_raw)
+}
+
+#[inline]
+fn foot_from_scores(lf: Option<u8>, rf: Option<u8>) -> Option<Foot> {
+    match (lf, rf) {
+        (Some(l), Some(r)) => Some(if l >= 15 && r >= 15 {
+            Foot::B
+        } else if l > r {
+            Foot::L
+        } else {
+            Foot::R
+        }),
+        _ => None,
+    }
+}
+
 struct RowReader {
     attr_cols: Vec<(usize, Attr)>,
     hid_cols: Vec<(usize, ScoutHid)>,
@@ -205,7 +268,6 @@ struct RowReader {
     squad_status: Option<usize>,
     left_foot: Option<usize>,
     right_foot: Option<usize>,
-    rows: usize,
 }
 
 impl RowReader {
@@ -236,24 +298,8 @@ impl RowReader {
             }
         }
 
-        let pos_keys = [
-            ScoutPosKey::Gk,
-            ScoutPosKey::Dl,
-            ScoutPosKey::Dc,
-            ScoutPosKey::Dr,
-            ScoutPosKey::Dm,
-            ScoutPosKey::Ml,
-            ScoutPosKey::Mc,
-            ScoutPosKey::Mr,
-            ScoutPosKey::Aml,
-            ScoutPosKey::Amc,
-            ScoutPosKey::Amr,
-            ScoutPosKey::Stc,
-            ScoutPosKey::Wbl,
-            ScoutPosKey::Wbr,
-        ];
         let mut pos_cols = Vec::with_capacity(14);
-        for pk in pos_keys {
+        for pk in SCOUT_POS_KEYS {
             let cname = format!("positions_{}", ScoutPosKey::NAMES[pk as usize]);
             if let Some(ci) = col(&cname) {
                 pos_cols.push((ci, pk));
@@ -306,7 +352,6 @@ impl RowReader {
             squad_status: col("contract_squad_status"),
             left_foot: col("left_foot"),
             right_foot: col("right_foot"),
-            rows: 0,
         })
     }
 
@@ -321,33 +366,97 @@ impl RowReader {
     }
 
     #[inline]
+    fn parse_ascii_i64(s: &str) -> Option<i64> {
+        let b = s.as_bytes();
+        if b.is_empty() {
+            return None;
+        }
+        let (neg, digits) = match b[0] {
+            b'-' => (true, &b[1..]),
+            b'+' => (false, &b[1..]),
+            _ => (false, b),
+        };
+        if digits.is_empty() || digits.len() > 18 {
+            return None;
+        }
+        let mut acc: i64 = 0;
+        for &c in digits {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            acc = acc * 10 + (c - b'0') as i64;
+        }
+        Some(if neg { -acc } else { acc })
+    }
+
+    #[inline]
+    fn parse_int_or_f64<T>(
+        s: Option<&str>,
+        from_i64: impl FnOnce(i64) -> T,
+        from_f64: impl FnOnce(f64) -> T,
+    ) -> Option<T> {
+        let s = s?.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(v) = Self::parse_ascii_i64(s) {
+            return Some(from_i64(v));
+        }
+        if s.as_bytes()
+            .iter()
+            .any(|&b| matches!(b, b'.' | b'e' | b'E'))
+            || s.len() > 18
+        {
+            return Self::parse_f64(Some(s)).map(from_f64);
+        }
+        None
+    }
+
+    #[inline]
     fn parse_u8(s: Option<&str>) -> Option<u8> {
-        Self::parse_f64(s).map(|v| v.round().clamp(0.0, 255.0) as u8)
+        Self::parse_int_or_f64(
+            s,
+            |v| v.clamp(0, 255) as u8,
+            |v| v.round().clamp(0.0, 255.0) as u8,
+        )
     }
 
     #[inline]
     fn parse_u16(s: Option<&str>) -> Option<u16> {
-        Self::parse_f64(s).map(|v| v.round().clamp(0.0, u16::MAX as f64) as u16)
+        Self::parse_int_or_f64(
+            s,
+            |v| v.clamp(0, u16::MAX as i64) as u16,
+            |v| v.round().clamp(0.0, u16::MAX as f64) as u16,
+        )
     }
 
     #[inline]
     fn parse_i32(s: Option<&str>) -> Option<i32> {
-        Self::parse_f64(s).map(|v| v.round() as i32)
+        Self::parse_int_or_f64(
+            s,
+            |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            |v| v.round() as i32,
+        )
     }
 
     #[inline]
     fn parse_i64(s: Option<&str>) -> Option<i64> {
-        Self::parse_f64(s).map(|v| v.round() as i64)
+        Self::parse_int_or_f64(s, |v| v, |v| v.round() as i64)
     }
 
-    fn read_line(&mut self, line: &str, fields_buf: &mut Vec<String>) -> Option<ScoutPlayer> {
+    fn read_line(
+        &self,
+        line: &str,
+        row_idx: usize,
+        fields_buf: &mut Vec<String>,
+    ) -> Option<ScoutPlayer> {
         if line.is_empty() {
             return None;
         }
         // Fast path: zero quotes -> borrow slices directly without allocating per field!
         if !line.contains('"') {
             let parts: Vec<&str> = line.split(',').collect();
-            return self.build_player(|idx| parts.get(idx).copied());
+            return self.build_player(row_idx, |idx| parts.get(idx).copied());
         }
         fields_buf.clear();
         let mut cur = String::new();
@@ -369,10 +478,14 @@ impl RowReader {
             }
         }
         fields_buf.push(cur.trim().to_string());
-        self.build_player(|idx| fields_buf.get(idx).map(|s| s.as_str()))
+        self.build_player(row_idx, |idx| fields_buf.get(idx).map(|s| s.as_str()))
     }
 
-    fn build_player<'a>(&mut self, get: impl Fn(usize) -> Option<&'a str>) -> Option<ScoutPlayer> {
+    fn build_player<'a>(
+        &self,
+        row_idx: usize,
+        get: impl Fn(usize) -> Option<&'a str>,
+    ) -> Option<ScoutPlayer> {
         let name = get(self.name)?.trim();
         if name.is_empty() {
             return None;
@@ -396,31 +509,12 @@ impl RowReader {
             }
         }
         let mut pos_r = [0u8; ScoutPosKey::COUNT];
-        let mut pos_mask = 0u32;
-        let mut nat_pos_mask = 0u16;
-        let mut good_pos: Vec<(u8, &'static str)> = Vec::new();
         for &(ci, pk) in &self.pos_cols {
             if let Some(v) = Self::parse_u8(get(ci)) {
                 pos_r[pk as usize] = v;
-                let (grp, side) = pk.group_and_side();
-                if v >= 15 {
-                    pos_mask |= grp.bit();
-                    if let Some(s) = side {
-                        pos_mask |= grp.side_bit(s);
-                    }
-                    good_pos.push((v, ScoutPosKey::NAMES[pk as usize]));
-                }
-                if v >= 18 {
-                    nat_pos_mask |= grp.bit() as u16;
-                }
             }
         }
-        good_pos.sort_by_key(|a| std::cmp::Reverse(a.0));
-        let pos_raw = good_pos
-            .iter()
-            .map(|(_, k)| k.to_ascii_uppercase())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let (pos_mask, nat_pos_mask, pos_raw) = compute_pos_fields(&pos_r);
 
         let pa_direct = self.pa.and_then(|c| Self::parse_u16(get(c)));
         let pa_code = self.pa_code.and_then(|c| Self::parse_i32(get(c)));
@@ -436,16 +530,7 @@ impl RowReader {
 
         let lf = self.left_foot.and_then(|c| Self::parse_u8(get(c)));
         let rf = self.right_foot.and_then(|c| Self::parse_u8(get(c)));
-        let foot = match (lf, rf) {
-            (Some(l), Some(r)) => Some(if l >= 15 && r >= 15 {
-                Foot::B
-            } else if l > r {
-                Foot::L
-            } else {
-                Foot::R
-            }),
-            _ => None,
-        };
+        let foot = foot_from_scores(lf, rf);
 
         let uid_s = self
             .uid
@@ -459,13 +544,10 @@ impl RowReader {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let id = format!(
-            "db{}",
-            uid_s
-                .as_deref()
-                .map(str::to_string)
-                .unwrap_or_else(|| self.rows.to_string())
-        );
+        let id = match uid_s.as_deref() {
+            Some(u) => format!("db{u}"),
+            None => format!("db{row_idx}"),
+        };
 
         let club = self
             .club_name
@@ -488,7 +570,6 @@ impl RowReader {
             .and_then(&get)
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
 
-        self.rows += 1;
         Some(ScoutPlayer {
             id,
             uid: uid_s,
@@ -562,23 +643,69 @@ pub fn parse_scout_db(
     let mut lines = src.lines();
     let head_line = lines.next().unwrap_or("");
     let head = split_csv_line(head_line.trim_end_matches('\r'), ',');
-    let mut reader = RowReader::new(&head, lang)?;
+    let reader = RowReader::new(&head, lang)?;
     let attr_cols = reader.attr_cols.len();
-    let est_rows = (src.len() / 240).max(64);
-    let mut players = Vec::with_capacity(est_rows);
-    let mut fields_buf = Vec::with_capacity(head.len());
+    let raw_lines: Vec<&str> = lines.collect();
+    let mut players = Vec::with_capacity(raw_lines.len());
     let mut consumed = head_line.len() + 1;
-    let mut counter = 0usize;
+    let mut any_missing_uid = false;
 
-    for raw_line in lines {
-        let line = raw_line.trim_end_matches('\r');
-        consumed += raw_line.len() + 1;
-        if let Some(p) = reader.read_line(line, &mut fields_buf) {
-            players.push(p);
+    if raw_lines.len() < 1024 {
+        let mut fields_buf = Vec::with_capacity(head.len());
+        for (i, raw_line) in raw_lines.iter().enumerate() {
+            let line = raw_line.trim_end_matches('\r');
+            consumed += raw_line.len() + 1;
+            if let Some(p) = reader.read_line(line, players.len(), &mut fields_buf) {
+                players.push(p);
+            }
+            if (i + 1) & 2047 == 0 {
+                on_progress((consumed as f32 / total as f32).min(1.0), players.len());
+            }
         }
-        counter += 1;
-        if counter & 2047 == 0 {
+    } else {
+        const PAR_BATCH: usize = 4096;
+        const CHUNK_SIZE: usize = 512;
+        let head_len = head.len();
+        let mut line_offset = 0usize;
+        for batch in raw_lines.chunks(PAR_BATCH) {
+            let chunk_results: Vec<(Vec<ScoutPlayer>, usize, bool)> = batch
+                .par_chunks(CHUNK_SIZE)
+                .enumerate()
+                .map(|(ci, chunk)| {
+                    let base_idx = line_offset + ci * CHUNK_SIZE;
+                    let mut buf = Vec::with_capacity(head_len);
+                    let mut local = Vec::with_capacity(chunk.len());
+                    let mut chunk_bytes = 0usize;
+                    let mut missing_uid = false;
+                    for (j, raw_line) in chunk.iter().enumerate() {
+                        chunk_bytes += raw_line.len() + 1;
+                        let line = raw_line.trim_end_matches('\r');
+                        if let Some(p) = reader.read_line(line, base_idx + j, &mut buf) {
+                            if p.uid.is_none() {
+                                missing_uid = true;
+                            }
+                            local.push(p);
+                        }
+                    }
+                    (local, chunk_bytes, missing_uid)
+                })
+                .collect();
+
+            for (local, chunk_bytes, missing_uid) in chunk_results {
+                consumed += chunk_bytes;
+                any_missing_uid |= missing_uid;
+                players.extend(local);
+            }
+            line_offset += batch.len();
             on_progress((consumed as f32 / total as f32).min(1.0), players.len());
+        }
+    }
+
+    if any_missing_uid {
+        for (idx, p) in players.iter_mut().enumerate() {
+            if p.uid.is_none() {
+                p.id = format!("db{idx}");
+            }
         }
     }
     on_progress(1.0, players.len());
@@ -594,6 +721,42 @@ pub fn parse_scout_db(
         columns: head.len(),
         attr_cols,
     })
+}
+
+impl ScoutDb {
+    /// Serialize this `ScoutDb` into a compact versioned binary cache payload.
+    pub fn to_cache_bytes(&self) -> Result<Vec<u8>, String> {
+        let payload = postcard::to_stdvec(self)
+            .map_err(|e| format!("failed to serialize ScoutDb cache: {e}"))?;
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&SCOUT_DB_CACHE_MAGIC);
+        out.extend_from_slice(&SCOUT_DB_CACHE_VERSION.to_le_bytes());
+        out.extend_from_slice(&payload);
+        Ok(out)
+    }
+
+    /// Deserialize a `ScoutDb` from a versioned binary cache payload produced by `to_cache_bytes`.
+    pub fn from_cache_bytes(bytes: &[u8]) -> Result<ScoutDb, String> {
+        if bytes.len() < 8 {
+            return Err(format!(
+                "invalid ScoutDb cache: expected at least 8 header bytes, got {}",
+                bytes.len()
+            ));
+        }
+        if bytes[..4] != SCOUT_DB_CACHE_MAGIC {
+            return Err("invalid ScoutDb cache magic".to_string());
+        }
+        let ver = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if ver != SCOUT_DB_CACHE_VERSION {
+            return Err(format!(
+                "unsupported ScoutDb cache version {ver} (expected {SCOUT_DB_CACHE_VERSION})"
+            ));
+        }
+        let mut db: ScoutDb = postcard::from_bytes(&bytes[8..])
+            .map_err(|e| format!("failed to deserialize ScoutDb cache: {e}"))?;
+        db.cached = true;
+        Ok(db)
+    }
 }
 
 /// Synchronous parse for small fmsave exports (squad enrichment).
@@ -1710,4 +1873,209 @@ pub fn enrich_from_scout(players: &mut [Player], text: &str) -> usize {
         count += 1;
     }
     count
+}
+
+fn update_scout_positions_from_live(sp: &mut ScoutPlayer, lp: &Player) {
+    if !lp.pos_r.is_empty() {
+        let mut pos_r = [0u8; ScoutPosKey::COUNT];
+        for (k, &v) in &lp.pos_r {
+            let norm = k.trim().to_ascii_lowercase();
+            let idx = match norm.as_str() {
+                "st" => Some(ScoutPosKey::Stc as usize),
+                other => ScoutPosKey::NAMES.iter().position(|&n| n == other),
+            };
+            if let Some(i) = idx {
+                pos_r[i] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let (pos_mask, nat_pos_mask, mut pos_raw) = compute_pos_fields(&pos_r);
+        if pos_raw.is_empty() && !lp.pos_raw.is_empty() {
+            pos_raw = lp.pos_raw.clone();
+        }
+        sp.pos_r = pos_r;
+        sp.pos_mask = pos_mask;
+        sp.nat_pos_mask = nat_pos_mask;
+        sp.pos_raw = pos_raw;
+    } else if !lp.pos.is_empty() {
+        let mut pos_mask = 0u32;
+        for tag in &lp.pos {
+            for g in PosGroup::ALL {
+                if tag == g.code() {
+                    pos_mask |= g.bit();
+                } else if g.is_wide_group() {
+                    if let Some(suffix) = tag.strip_prefix(g.code()) {
+                        if suffix == ":L" {
+                            pos_mask |= g.bit() | g.side_bit(Side::L);
+                        } else if suffix == ":R" {
+                            pos_mask |= g.bit() | g.side_bit(Side::R);
+                        }
+                    }
+                }
+            }
+        }
+        sp.pos_mask = pos_mask;
+        if !lp.nat_pos.is_empty() {
+            let mut nat_pos_mask = 0u16;
+            for tag in &lp.nat_pos {
+                for g in PosGroup::ALL {
+                    if tag == g.code() {
+                        nat_pos_mask |= g.bit() as u16;
+                    }
+                }
+            }
+            sp.nat_pos_mask = nat_pos_mask;
+        }
+        sp.pos_raw = if !lp.pos_raw.is_empty() {
+            lp.pos_raw.clone()
+        } else {
+            lp.pos.join(", ")
+        };
+    }
+}
+
+/// Merge live bridge `Player` data into a cached/parsed `ScoutDb`, matching by `unique_id` / `uid`.
+///
+/// Updates live visible attributes, age, height, foot, positions, name, and club (when present and
+/// non-empty) while strictly preserving `fmsave`-only fields (`ca`, `pa`, `pa_range`, `hid`,
+/// `pers`, `value`, `wage`, `end`, `status`, `rep`, `wrep`, `club_uid`, `club_nat`, `club_rep`,
+/// `loan`, `loan_from`, `nat`). Returns the number of matched and updated players.
+pub fn merge_live_players_into_scout_db(db: &mut ScoutDb, live: &[Player]) -> usize {
+    if db.players.is_empty() || live.is_empty() {
+        return 0;
+    }
+
+    let mut by_id: HashMap<&str, &Player> = HashMap::with_capacity(live.len() * 2);
+    for lp in live {
+        if let Some(u) = lp.uid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            by_id.insert(u, lp);
+        }
+    }
+    for lp in live {
+        if let Some(u) = lp
+            .meta
+            .uid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            by_id.insert(u, lp);
+        }
+    }
+    for lp in live {
+        if let Some(u) = lp.uniq.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            by_id.insert(u, lp);
+        }
+    }
+
+    let mut updated = 0usize;
+    for sp in &mut db.players {
+        let key = sp
+            .uniq
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| sp.uid.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+        let Some(lp) = key.and_then(|k| by_id.get(k).copied()) else {
+            continue;
+        };
+
+        let nm = lp.name.trim();
+        if !nm.is_empty() {
+            sp.name = nm.to_string();
+            sp.name_lower = nm.to_lowercase();
+        }
+        if let Some(age) = lp.age {
+            sp.age = Some(age.round().clamp(0.0, u16::MAX as f32) as u16);
+        }
+        if let Some(height) = lp.height {
+            sp.height = Some(height.round().clamp(0.0, u16::MAX as f32) as u16);
+        }
+        if let Some(lf) = lp.lf {
+            sp.lf = Some(lf.round().clamp(0.0, 255.0) as u8);
+        }
+        if let Some(rf) = lp.rf {
+            sp.rf = Some(rf.round().clamp(0.0, 255.0) as u8);
+        }
+        if lp.foot.is_some() {
+            sp.foot = lp.foot;
+        } else if lp.lf.is_some() || lp.rf.is_some() {
+            sp.foot = foot_from_scores(sp.lf, sp.rf);
+        }
+        for (&attr, &val) in &lp.a {
+            let v = val.round().clamp(0.0, 255.0) as u8;
+            if v > 0 {
+                sp.attrs[attr.index()] = v;
+            }
+        }
+        update_scout_positions_from_live(sp, lp);
+        if let Some(ref club) = lp.club {
+            let trimmed = club.trim();
+            if !trimmed.is_empty() {
+                sp.club = trimmed.to_string();
+                sp.club_lower = trimmed.to_lowercase();
+            }
+        }
+        updated += 1;
+    }
+
+    updated
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RowReader;
+
+    #[test]
+    fn integer_fast_path_matches_f64_behavior() {
+        let cases = [
+            None,
+            Some(""),
+            Some("   "),
+            Some("0"),
+            Some("-0"),
+            Some(" 15 "),
+            Some("+15"),
+            Some("-5"),
+            Some("255"),
+            Some("300"),
+            Some("70000"),
+            Some("-70000"),
+            Some("14.6"),
+            Some("-14.6"),
+            Some("-0.4"),
+            Some("1.5e2"),
+            Some("-2.5E1"),
+            Some("1e-2"),
+            Some("abc"),
+            Some("-"),
+            Some("+"),
+            Some("inf"),
+            Some("-inf"),
+            Some("NaN"),
+            Some("999999999999999999999"),
+        ];
+
+        for c in cases {
+            assert_eq!(
+                RowReader::parse_u8(c),
+                RowReader::parse_f64(c).map(|v| v.round().clamp(0.0, 255.0) as u8),
+                "parse_u8 mismatch for {c:?}"
+            );
+            assert_eq!(
+                RowReader::parse_u16(c),
+                RowReader::parse_f64(c).map(|v| v.round().clamp(0.0, u16::MAX as f64) as u16),
+                "parse_u16 mismatch for {c:?}"
+            );
+            assert_eq!(
+                RowReader::parse_i32(c),
+                RowReader::parse_f64(c).map(|v| v.round() as i32),
+                "parse_i32 mismatch for {c:?}"
+            );
+            assert_eq!(
+                RowReader::parse_i64(c),
+                RowReader::parse_f64(c).map(|v| v.round() as i64),
+                "parse_i64 mismatch for {c:?}"
+            );
+        }
+    }
 }
