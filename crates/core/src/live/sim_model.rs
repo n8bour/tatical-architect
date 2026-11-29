@@ -387,12 +387,12 @@ impl WorkPlayer {
 
     #[inline]
     fn ip_has(&self, tag: RoleTag) -> bool {
-        self.ip.map_or(false, |r| r.has_tag(tag))
+        self.ip.is_some_and(|r| r.has_tag(tag))
     }
 
     #[inline]
     fn oop_has(&self, tag: RoleTag) -> bool {
-        self.oop.map_or(false, |r| r.has_tag(tag))
+        self.oop.is_some_and(|r| r.has_tag(tag))
     }
 
     #[inline]
@@ -491,7 +491,7 @@ fn dedup_ball(pts: Vec<BallPoint>) -> Vec<BallPoint> {
 fn fwd_pts(pts: Vec<BallPoint>) -> Vec<BallPoint> {
     let mut acc: Vec<BallPoint> = Vec::with_capacity(pts.len());
     for pt in pts {
-        if acc.last().map_or(true, |last| pt.y >= last.y - 6.0) {
+        if acc.last().is_none_or(|last| pt.y >= last.y - 6.0) {
             acc.push(pt);
         }
     }
@@ -510,6 +510,7 @@ fn arrow(from: SimPoint, to: SimPoint, color: &'static str, kind: SimArrowKind) 
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn zone_rect(
     kind: SimZoneKind,
     x1: f32,
@@ -1075,8 +1076,7 @@ pub fn sim_model(t: &Tactic, lang: Lang) -> SimModel {
     };
 
     let prog_rec: Option<usize>;
-    if direct_build && build_rec.is_some() && build_rec == st0.or(runner) {
-        let br_idx = build_rec.unwrap();
+    if let Some(br_idx) = build_rec.filter(|_| direct_build && build_rec == st0.or(runner)) {
         let br_y = players[br_idx].pos_at(SimPhase::Prog).y;
         let mut flicks: Vec<usize> = players
             .iter()
@@ -1123,9 +1123,8 @@ pub fn sim_model(t: &Tactic, lang: Lang) -> SimModel {
             bp_at(&players, build_rec, SimPhase::Prog, 0.0, 0.0, BallKind::Loft),
             tgt,
         ]);
-    } else if drib_v == 2 && prog_target.is_some() {
+    } else if let Some(pt_idx) = prog_target.filter(|_| drib_v == 2) {
         prog_rec = prog_target;
-        let pt_idx = prog_target.unwrap();
         let mid_pt = bp_at(&players, prog_target, SimPhase::Prog, 0.0, -14.0, BallKind::Dribble);
         let br_y = build_rec.map_or(50.0, |i| players[i].pos_at(SimPhase::Prog).y);
         let mut pts = vec![bp_at(&players, build_rec, SimPhase::Prog, 0.0, 0.0, BallKind::Pass)];
@@ -1148,20 +1147,20 @@ pub fn sim_model(t: &Tactic, lang: Lang) -> SimModel {
             "#ffe27a",
             SimArrowKind::Run,
         ));
-    } else if cre_v == 2 && creator.is_some() && runner.is_some() && creator != build_rec {
+    } else if let (Some(cr_idx), true) = (creator, cre_v == 2 && runner.is_some() && creator != build_rec) {
         prog_rec = runner;
         let br_y = build_rec.map_or(50.0, |i| players[i].pos_at(SimPhase::Prog).y);
-        let cr_y = players[creator.unwrap()].pos_at(SimPhase::Prog).y;
+        let cr_y = players[cr_idx].pos_at(SimPhase::Prog).y;
         let mut pts = vec![bp_at(&players, build_rec, SimPhase::Prog, 0.0, 0.0, BallKind::Pass)];
         if cr_y >= br_y - 2.0 {
             pts.push(bp_at(&players, creator, SimPhase::Prog, 0.0, 0.0, BallKind::Pass));
         }
         pts.push(bp_at(&players, runner, SimPhase::Prog, 0.0, 4.0, BallKind::Curve));
         ball[SimPhase::Prog.index()] = dedup_ball(pts);
-    } else if drib_v == 0 && mid2.is_some() && mid2 != build_rec && mid2 != prog_target {
+    } else if let Some(mid2_idx) = mid2.filter(|_| drib_v == 0 && mid2 != build_rec && mid2 != prog_target) {
         prog_rec = prog_target.or(mid2);
         let mut pts = vec![bp_at(&players, build_rec, SimPhase::Prog, 0.0, 0.0, BallKind::Pass)];
-        let m2_y = players[mid2.unwrap()].pos_at(SimPhase::Prog).y;
+        let m2_y = players[mid2_idx].pos_at(SimPhase::Prog).y;
         let br_y = build_rec.map_or(50.0, |i| players[i].pos_at(SimPhase::Prog).y);
         let pr_y = prog_rec.map_or(50.0, |i| players[i].pos_at(SimPhase::Prog).y);
         if m2_y >= br_y - 2.0 && m2_y <= pr_y + 2.0 {

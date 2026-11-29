@@ -102,13 +102,14 @@ The app opens in **English** by default. Portuguese is chosen with the **EN/PT**
 crates/
   core/        ta-core: pure-Rust engine (data/, engine/, planning/, live/, types.rs) + parity tests
   backend/     ta-backend: fmsave runner/cache, embedded bridge DLL installer, TCP bridge client (127.0.0.1:27029), native dialogs & JSON state store
+  bridge-cli/  ta-bridge: `fmb` developer CLI for the bridge plugin (raw protocol REPL, status, tactic/set-piece/recruitment commands; writes need `--yes`), built on ta-core + ta-backend
   app/         ta-app: native GPUI desktop app (state, custom canvas widgets, 14 bilingual screens)
 assets/icons/  application icons (.ico, .icns, PNG, SVG)
 packaging/     installer.nsi (Windows NSIS installer script)
 src/           offline browser HTML sources (i18n/, core/, ui/, styles.css)
 build.mjs      bundles src/ into app/index.html (single file)
 tests/         npm test (engine.test.cjs) · sim_canvas.test.cjs · Playwright UI checks ui_*.py
-bridge/        TacticalBibleBridge (C# BepInEx plugin source), dist/ (prebuilt DLL embedded in ta-backend), dev/ scripts, README.md (decoded FM ids)
+bridge/        TacticalBibleBridge (C# BepInEx plugin source), dist/ (prebuilt DLL embedded in ta-backend), README.md (decoded FM ids, the `fmb` tool: `cargo run -p ta-bridge -- --help`)
 ```
 
 Not affiliated with Sports Interactive or SEGA.

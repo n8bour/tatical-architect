@@ -2799,33 +2799,33 @@ impl<T: BridgeTransport> FmbClient<T> {
 }
 
 // ============================================================================
-// Pure Protocol & Helper Functions
+// Pure Protocol & Helper Functions (record builders are `pub`: shared with the `fmb` CLI)
 // ============================================================================
 
-fn dyn_entry(key: i64, ty: &str, val: Value) -> Value {
+pub fn dyn_entry(key: i64, ty: &str, val: Value) -> Value {
     json!([key, ty, val])
 }
 
-fn dyn_num(key: i64, val: impl ToString) -> Value {
+pub fn dyn_num(key: i64, val: impl ToString) -> Value {
     json!([key, "SI.Core.DynamicNumber", val.to_string()])
 }
 
-fn dyn_bool(key: i64, val: bool) -> Value {
+pub fn dyn_bool(key: i64, val: bool) -> Value {
     json!([key, "System.Boolean", if val { "True" } else { "False" }])
 }
 
-fn dyn_str(key: i64, val: &str) -> Value {
+pub fn dyn_str(key: i64, val: &str) -> Value {
     json!([key, "System.String", val])
 }
 
-fn dyn_ref(entries: Vec<Value>) -> Value {
+pub fn dyn_ref(entries: Vec<Value>) -> Value {
     json!({
         "type": "SI.Bindable.DynamicReference",
         "entries": entries,
     })
 }
 
-fn core_record(entries: Vec<Value>) -> Value {
+pub fn core_record(entries: Vec<Value>) -> Value {
     json!({
         "type": "SI.Core.Record",
         "entries": entries,
@@ -2843,7 +2843,7 @@ fn person_ref(person_id: i64) -> Value {
     })
 }
 
-fn move_record(slot: i32, from: u64, to: u64, in_possession: bool) -> Value {
+pub fn move_record(slot: i32, from: u64, to: u64, in_possession: bool) -> Value {
     core_record(vec![
         dyn_entry(
             FmbIds::TACTIC_MOVE_FROM,
@@ -2865,7 +2865,7 @@ fn move_record(slot: i32, from: u64, to: u64, in_possession: bool) -> Value {
     ])
 }
 
-fn set_role_record(slot: i32, bits: u64, name: &str, in_possession: bool) -> Value {
+pub fn set_role_record(slot: i32, bits: u64, name: &str, in_possession: bool) -> Value {
     core_record(vec![
         dyn_num(FmbIds::TACTIC_SLOT_IDX, slot),
         dyn_entry(
@@ -2912,7 +2912,7 @@ fn pi_revert_record(slot: i32, in_possession: bool) -> Value {
     ])
 }
 
-fn pi_press_record(slot: i32, cat: i64, in_possession: bool) -> Value {
+pub fn pi_press_record(slot: i32, cat: i64, in_possession: bool) -> Value {
     dyn_ref(vec![
         dyn_num(FmbIds::TACTIC_SLOT_IDX, slot),
         dyn_num(FmbIds::TACTIC_PI_CAT, cat),

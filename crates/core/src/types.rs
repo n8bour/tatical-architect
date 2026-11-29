@@ -2450,6 +2450,7 @@ pub struct PersistedState {
 }
 
 /// Legacy `.fm27tb.json` import/export envelope.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AppBackup {

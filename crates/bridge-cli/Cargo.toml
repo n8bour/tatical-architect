@@ -1,0 +1,16 @@
+[package]
+name = "ta-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "`fmb`: command-line tooling for the FM27 Tactical Bible Bridge plugin (127.0.0.1:27029), built on ta-core + ta-backend"
+
+[[bin]]
+name = "fmb"
+path = "src/main.rs"
+
+[dependencies]
+ta-core = { path = "../core" }
+ta-backend = { path = "../backend" }
+serde_json.workspace = true
+clap.workspace = true
