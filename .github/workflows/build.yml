@@ -28,10 +28,11 @@ jobs:
       platforms: ${{ steps.p.outputs.platforms }}
       version: ${{ steps.v.outputs.version }}
       exists: ${{ steps.v.outputs.exists }}
+      toolchain: ${{ steps.v.outputs.toolchain }}
     steps:
       - uses: actions/checkout@v4
       - id: v
-        name: Check version
+        name: Check version & Rust toolchain
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -41,7 +42,13 @@ jobs:
             echo "::error::Could not read version from Cargo.toml"
             exit 1
           fi
+          TOOLCHAIN=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r' | head -n1)
+          if [ -z "$TOOLCHAIN" ]; then
+            echo "::error::Could not read channel from rust-toolchain.toml"
+            exit 1
+          fi
           echo "version=$CARGO" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$TOOLCHAIN" >> "$GITHUB_OUTPUT"
           if gh release view "v$CARGO" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "v$CARGO already published — skipping release build."
@@ -56,11 +63,14 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig1-dev libasound2-dev \
             libssl-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.v.outputs.toolchain }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-ubuntu-24.04
+          cache-on-failure: "true"
       - name: Rust workspace tests (ta-core, ta-backend, ta-app)
-        run: cargo test --workspace
+        run: cargo test --workspace --config 'profile.dev.package."*".opt-level=0'
       - id: p
         name: Choose target platforms
         run: |
@@ -84,9 +94,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.test.outputs.toolchain }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: build-${{ matrix.platform }}
+          cache-on-failure: "true"
       - name: Install Linux GPUI dependencies
         if: matrix.platform == 'ubuntu-24.04'
         run: |

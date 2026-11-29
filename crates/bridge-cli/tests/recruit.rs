@@ -183,13 +183,9 @@ fn focus_write_sets_ages_and_ranges() {
     let pairs = FmbIds::focus_pairs(CTX, -1);
     let writes = p.received_verb("WRITE");
     assert_eq!(writes.len(), 4, "{writes:?}");
-    assert_eq!(
-        writes[0],
-        format!(
-            "WRITE {ITEM}|{pairs}|{} {{\"entries\":[[1886680684,\"SI.Core.DynamicNumber\",\"17\"],[1903577654,\"System.String\",\"17\"]],\"type\":\"SI.Bindable.DynamicReference\"}}",
-            FmbIds::FOCUS_AGE_MIN
-        )
-    );
+    let prefix = format!("WRITE {ITEM}|{pairs}|{} ", FmbIds::FOCUS_AGE_MIN);
+    let body = writes[0].strip_prefix(&prefix).unwrap_or_else(|| panic!("unexpected write: {}", writes[0]));
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), age_record(17));
     assert!(writes[2].contains(&format!("|{} ", FmbIds::FOCUS_CA)) && writes[2].contains("\"40\"") && writes[2].contains("\"200\""), "{}", writes[2]);
     assert!(writes[3].contains(&format!("|{} ", FmbIds::FOCUS_PA)) && writes[3].contains("\"140\""), "{}", writes[3]);
     assert!(r.stdout.contains("OK OK OK OK\nread (root):\n"), "{}", r.stdout);
