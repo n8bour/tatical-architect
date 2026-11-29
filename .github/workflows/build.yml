@@ -130,6 +130,7 @@ jobs:
           VER="${{ needs.test.outputs.version }}"
           mkdir -p dist
           cp target/release/fm27-tactical-architect.exe "dist/FM27-Tactical-Architect-portable.exe"
+          choco install nsis -y --no-progress
           export PATH="$PATH:/c/Program Files (x86)/NSIS:/c/Program Files/NSIS"
           makensis -DVERSION="$VER" packaging/installer.nsi
           ls -la dist
