@@ -8,8 +8,9 @@ use crate::proto::{
 };
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use ta_core::live::FmbIds;
-use ta_core::types::{BridgeContext, BridgeFocusArea, BridgeFocusRequest, ShortlistEntry};
+use ta_core::types::{BridgeContext, BridgeFocusArea, BridgeFocusRequest, BridgeLivePerson, ShortlistEntry};
 
 /// Reference type of one recruitment focus item (`-1` = the focus being created).
 const FOCUS_ITEM: &str = "RecruitmentFocusItemReference";
@@ -64,6 +65,20 @@ pub struct SearchArgs {
     pub name: String,
     /// `unique_id` (fmsave) of the wanted person: the matching result is marked.
     pub unique_id: Option<String>,
+}
+
+/// `refresh-players`: refresh live player data by FM `person_id` and/or `unique_id`.
+#[derive(Debug, Args)]
+pub struct RefreshPlayersArgs {
+    /// FM `person_id` to read directly (read-only; repeatable).
+    #[arg(long = "person-id", value_name = "ID")]
+    pub person_id: Vec<i64>,
+    /// Player spec `"Name|unique_id"` or `"unique_id"` (repeatable).
+    #[arg(long = "player", value_name = "SPEC")]
+    pub player: Vec<String>,
+    /// Allow `find_person` search-box writes for uncached `--player` targets (requires `--yes`).
+    #[arg(long)]
+    pub lookup: bool,
 }
 
 /// `focus <sub>`: recruitment focuses (scout assignments).
@@ -312,6 +327,123 @@ pub fn search(ctx: &mut Ctx, a: SearchArgs) -> Result<()> {
         return Ok(());
     }
     println!("no results");
+    Ok(())
+}
+
+/// `probe-search`: read-only probe of FM's Player Search screen (`REFS` + `TAP Search`).
+pub fn probe_search(ctx: &mut Ctx) -> Result<()> {
+    let probe = ctx.fmb.probe_player_search_screen()?;
+    println!("REFS: {}", probe.refs_raw);
+    if probe.tap_raw.is_empty() {
+        println!("TAP: (empty)");
+    } else {
+        println!("TAP:\n{}", probe.tap_raw.replace('\x1e', "\n"));
+    }
+    if probe.candidate_person_ids.is_empty() {
+        println!("candidate_person_ids: (none)");
+    } else {
+        let ids: Vec<String> = probe.candidate_person_ids.iter().map(i64::to_string).collect();
+        println!("candidate_person_ids ({}): {}", ids.len(), ids.join(", "));
+    }
+    Ok(())
+}
+
+/// Parse `"Name|unique_id"` or `"unique_id"` into a `ShortlistEntry`.
+fn parse_player_spec(spec: &str) -> Result<ShortlistEntry> {
+    let trimmed = spec.trim();
+    if let Some((name_part, uniq_part)) = trimmed.rsplit_once('|') {
+        let name = name_part.trim();
+        let uniq = uniq_part.trim();
+        if uniq.is_empty() {
+            return Err(CliError(format!(
+                "invalid --player spec `{spec}`: expected \"Name|unique_id\" or \"unique_id\""
+            )));
+        }
+        Ok(ShortlistEntry {
+            name: name.to_string(),
+            uniq: Some(uniq.to_string()),
+            ..Default::default()
+        })
+    } else {
+        if trimmed.is_empty() {
+            return Err(CliError("invalid --player spec: cannot be empty".into()));
+        }
+        Ok(ShortlistEntry {
+            name: String::new(),
+            uniq: Some(trimmed.to_string()),
+            ..Default::default()
+        })
+    }
+}
+
+/// `refresh-players`: read players by `--person-id` and/or `--player` specs (`--lookup` requires `--yes`).
+pub fn refresh_players(ctx: &mut Ctx, args: RefreshPlayersArgs) -> Result<()> {
+    if args.lookup {
+        ctx.require_yes("refresh-players --lookup")?;
+    }
+    if args.person_id.is_empty() && args.player.is_empty() {
+        return Err(CliError(
+            "pass at least one --person-id <ID> or --player <SPEC>".into(),
+        ));
+    }
+    let entries: Vec<ShortlistEntry> = args
+        .player
+        .iter()
+        .map(|s| parse_player_spec(s))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut refreshed: Vec<BridgeLivePerson> = Vec::new();
+    let mut seen_pids: HashSet<i64> = HashSet::new();
+    let mut missing: Vec<String> = Vec::new();
+
+    if !args.person_id.is_empty() {
+        for lp in ctx.fmb.read_persons(&args.person_id, None)? {
+            if seen_pids.insert(lp.person_id) {
+                refreshed.push(lp);
+            }
+        }
+        for &pid in &args.person_id {
+            if pid != 0 && !seen_pids.contains(&pid) {
+                missing.push(format!("person_id:{pid}"));
+            }
+        }
+    }
+
+    let mut search_lookups = 0usize;
+    if !entries.is_empty() {
+        let res = ctx.fmb.refresh_players_by_uniq(&entries, args.lookup, |_| {})?;
+        search_lookups = res.search_lookups;
+        missing.extend(res.missing);
+        for lp in res.refreshed {
+            if seen_pids.insert(lp.person_id) {
+                refreshed.push(lp);
+            }
+        }
+    }
+
+    println!("refreshed: {} players (search_lookups: {search_lookups})", refreshed.len());
+    for lp in &refreshed {
+        let p = &lp.player;
+        let uniq = p.uniq.as_deref().or(p.meta.uid.as_deref()).unwrap_or("-");
+        let age = p.age.map(|a| format!("{a:.0}")).unwrap_or_else(|| "-".into());
+        let club = p.club.as_deref().filter(|c| !c.is_empty()).unwrap_or("-");
+        let pos = if p.pos.is_empty() { "-".to_string() } else { p.pos.join("/") };
+        println!(
+            "  {} (person_id {}, unique_id {}, age {}, club {}, pos {}, attrs {})",
+            p.name,
+            lp.person_id,
+            uniq,
+            age,
+            club,
+            pos,
+            p.a.len()
+        );
+    }
+    if missing.is_empty() {
+        println!("missing: (none)");
+    } else {
+        println!("missing ({}): {}", missing.len(), missing.join(", "));
+    }
     Ok(())
 }
 
@@ -727,5 +859,19 @@ mod tests {
     fn team_names_are_cleaned_and_cut() {
         assert_eq!(team_name("\"\u{1}Some Club\u{2}\u{1}Real Madrid\u{1}\""), "Real Madrid");
         assert_eq!(team_name(&format!("\"{}\"", "x".repeat(40))), "x".repeat(30));
+    }
+
+    #[test]
+    fn parse_player_spec_handles_name_and_bare_uniq() {
+        let with_name = parse_player_spec("Rodrigo Mora|77001").unwrap();
+        assert_eq!(with_name.name, "Rodrigo Mora");
+        assert_eq!(with_name.uniq.as_deref(), Some("77001"));
+
+        let bare = parse_player_spec(" 77002 ").unwrap();
+        assert_eq!(bare.name, "");
+        assert_eq!(bare.uniq.as_deref(), Some("77002"));
+
+        assert!(parse_player_spec("Player|").is_err());
+        assert!(parse_player_spec("   ").is_err());
     }
 }
