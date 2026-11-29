@@ -2,9 +2,11 @@
 # Linux runners are pinned to ubuntu-24.04 so runner image upgrades don't break builds.
 #  - Default target: Windows (portable .exe + NSIS setup .exe via packaging/installer.nsi)
 #  - Optional all_platforms dispatch: adds macOS (.app / .dmg) and Linux (.tar.gz)
+#  - On push to rc: builds RC artifacts and publishes/updates GitHub Pre-release v<version>-rc
+#    if official release v<version> has not been published yet.
 #  - On push to main: reads [workspace.package] version from Cargo.toml and publishes
-#    GitHub Release v<version> if it does not already exist.
-name: Build desktop app
+#    official GitHub Release v<version> if it does not already exist.
+name: Build & Release
 
 on:
   workflow_dispatch:
@@ -14,8 +16,8 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
-    paths-ignore: ['README.md']
+    branches: [main, rc]
+    paths-ignore: ['README.md', 'CONTRIBUTING.md']
 
 concurrency:
   group: build-${{ github.ref }}
@@ -29,6 +31,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       exists: ${{ steps.v.outputs.exists }}
       toolchain: ${{ steps.v.outputs.toolchain }}
+      should_build: ${{ steps.v.outputs.should_build }}
     steps:
       - uses: actions/checkout@v4
       - id: v
@@ -51,9 +54,19 @@ jobs:
           echo "toolchain=$TOOLCHAIN" >> "$GITHUB_OUTPUT"
           if gh release view "v$CARGO" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "v$CARGO already published — skipping release build."
+            echo "v$CARGO already published."
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+          # Build on workflow_dispatch, always on rc (to produce testable artifacts),
+          # or on main when v<version> has not been released yet.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref }}" = "refs/heads/rc" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif ! gh release view "v$CARGO" >/dev/null 2>&1; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "v$CARGO already published on main — skipping release build."
           fi
       - name: Install Linux GPUI build dependencies
         run: |
@@ -69,7 +82,7 @@ jobs:
         with:
           key: test-ubuntu-24.04
           cache-on-failure: "true"
-      - name: Rust workspace tests (ta-core, ta-backend, ta-app)
+      - name: Rust workspace tests (ta-core, ta-backend, ta-bridge, ta-app)
         run: cargo test --workspace --config 'profile.dev.package."*".opt-level=0'
       - id: p
         name: Choose target platforms
@@ -83,7 +96,7 @@ jobs:
   build:
     needs: test
     timeout-minutes: 60
-    if: needs.test.outputs.exists == 'false'
+    if: needs.test.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -170,9 +183,39 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # Publish Release v<version> only when all tests and native builds pass.
+  # Publish/update GitHub Pre-release v<version>-rc when pushing an unreleased version to rc.
+  prerelease:
+    needs: [test, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/rc' && needs.test.outputs.exists == 'false'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: FM27-Tactical-Architect-*
+          path: out
+          merge-multiple: true
+      - name: Publish Release Candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VER="${{ needs.test.outputs.version }}"
+          TAG="v${VER}-rc"
+          ls -la out
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+          gh release create "$TAG" out/* --prerelease --target "${{ github.sha }}" \
+            --title "FM27 Tactical Architect $VER (Release Candidate)" \
+            --notes-file .github/RELEASE_NOTES.md
+
+  # Publish official Release v<version> only from main when all tests and native builds pass.
   release:
     needs: [test, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.outputs.exists == 'false'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
