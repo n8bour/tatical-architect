@@ -1,0 +1,60 @@
+//! Public sources behind the curated tactical knowledge (ported from the web `sources.ts`).
+
+/// One public reference (official article, guide, engine test or forum thread).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub publisher: &'static str,
+    pub url: &'static str,
+}
+
+/// All public sources, in the order they appear in the web project.
+pub const SOURCES: &[Source] = &[
+    Source { id: "si-fm26-tactics", title: "In Possession & Out of Possession: FM26's New Tactical Evolution", publisher: "Sports Interactive", url: "https://www.footballmanager.com/news/possession-out-possession-fm26s-new-tactical-evolution" },
+    Source { id: "si-fm27-effectiveness", title: "Tactical Effectiveness: Understanding FM27's Key New Feature", publisher: "Sports Interactive", url: "https://www.footballmanager.com/the-dugout/tactical-effectiveness-understanding-fm27s-key-new-feature" },
+    Source { id: "si-fm27-tweaks-me", title: "FM27 Tactical Tweaks and Match Engine Upgrades", publisher: "Sports Interactive", url: "https://www.footballmanager.com/fm27/features/fm27-tactical-tweaks-and-match-engine-upgrades" },
+    Source { id: "sortitoutsi-fm26-tactics", title: "FM26 New Tactics Revealed", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/74556/fm-26-new-tactics-revealed" },
+    Source { id: "sortitoutsi-fm26-roles", title: "Updated FM26 Player Roles Revealed", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/74008/updated-fm26-player-roles-revealed" },
+    Source { id: "sortitoutsi-fm26-role-attrs", title: "FM26 Important Attributes for Every Role", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/75078/fm26-important-attributes-for-every-role" },
+    Source { id: "sortitoutsi-player-roles-tool", title: "FM Player Roles & Attributes Reference Tool", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/tools/player-roles" },
+    Source { id: "sortitoutsi-fm27-training-tactics", title: "FM27 Training and Tactics: New System Breakdown", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/77912/fm27-training-and-tactics-new-system" },
+    Source { id: "sortitoutsi-fm27-me-tweaks", title: "FM27 Match Engine and Tactical Tweaks", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/77885/fm27-match-engine-and-tactical-tweaks" },
+    Source { id: "sortitoutsi-fm27-effectiveness-test", title: "Full Analysis and Testing of Tactical Effectiveness and Tactical Understanding", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/78377/full-analysis-and-testing-of-tactical-effectiveness-and-tactical-understanding" },
+    Source { id: "sortitoutsi-fm27-decay-test", title: "How to Stop Your Squad From Forgetting Your Tactic: Mastering FM27's Training & Tactical Effectiveness", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/78794/how-to-stop-your-squad-from-forgetting-your-tactic-mastering-fm27s-training-tactical-effectiveness" },
+    Source { id: "sortitoutsi-fm27-attr-test", title: "FM27 Attribute Test: Tactical Understanding, Training System & Engine Reverse-Engineering", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/78219/fm27-attribute-test-tactical-understanding-training-system-preset-tactics-ai-reverse-engineering-engine-for-test" },
+    Source { id: "sortitoutsi-oi-guide", title: "FM26 Guide: Opposition Instructions", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/76647/fm26-guide-opposition-instructions" },
+    Source { id: "sortitoutsi-mentality-ladder", title: "The Mentality Ladder (Part 2)", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/content/11189/the-mentality-ladder-part-2" },
+    Source { id: "sortitoutsi-fm26-set-pieces", title: "FM26 / FM27 Set Pieces Downloads & Routines Hub", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/football-manager-2026-downloads/type/set_piece" },
+    Source { id: "si-forums-lines-diamonds", title: "Lines and Diamonds: The Tactician's Handbook", publisher: "Sports Interactive Forums", url: "https://community.sigames.com/forums/topic/345094-lines-and-diamonds-the-tacticians-handbook-for-football-manager-2015/" },
+    Source { id: "si-forums-tactics", title: "Sports Interactive Forums — Tactics, Training & Strategies", publisher: "Sports Interactive Forums", url: "https://community.sports-interactive.com/forums/" },
+];
+
+/// Source ids backing the confirmed role attribute lists (`AttrSrc::Conf`).
+pub const ROLE_ATTR_SOURCES: &[&str] = &[
+    "si-fm26-tactics",
+    "sortitoutsi-fm26-roles",
+    "sortitoutsi-fm26-role-attrs",
+    "sortitoutsi-player-roles-tool",
+];
+
+/// Look up a source by id.
+pub fn source_by_id(id: &str) -> Option<&'static Source> {
+    SOURCES.iter().find(|s| s.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_attr_sources_resolve_and_ids_are_unique() {
+        for id in ROLE_ATTR_SOURCES {
+            assert!(source_by_id(id).is_some(), "unknown source {id}");
+        }
+        for (i, s) in SOURCES.iter().enumerate() {
+            assert!(s.url.starts_with("https://"));
+            assert!(SOURCES[..i].iter().all(|p| p.id != s.id), "duplicate {}", s.id);
+        }
+    }
+}

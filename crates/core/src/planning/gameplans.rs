@@ -4,8 +4,8 @@
 //! Ported 1:1 from `src/core/gameplans.js`.
 
 use crate::data::{
-    has_player_instruction, has_tactical_tweak, l, role_by_id, role_name, slot_info, t_name,
-    ti_by_key, ti_val, valid_role,
+    group_of, has_player_instruction, has_tactical_tweak, l, pi_allowed, pi_conflicts, role_by_id,
+    role_name, slot_info, t_name, ti_by_key, ti_val, valid_role,
 };
 use crate::engine::audit::audit_tactic;
 use crate::engine::insights::opponent_report;
@@ -165,20 +165,6 @@ fn attr_or_10(p: Option<&Player>, k: Attr) -> f64 {
 
 fn q_avg(p: Option<&Player>, ks: &[Attr]) -> f64 {
     ks.iter().map(|&k| attr_or_10(p, k)).sum::<f64>() / ks.len() as f64
-}
-
-fn opposite_pi(pi: &str) -> Option<&'static str> {
-    match pi {
-        "Hold position" => Some("Get further forward"),
-        "Get further forward" => Some("Hold position"),
-        "Take more risks" => Some("Take fewer risks"),
-        "Take fewer risks" => Some("Take more risks"),
-        "Shoot more" => Some("Shoot less"),
-        "Press more" => Some("Press less"),
-        "Press less" => Some("Press more"),
-        "Dribble more" => Some("Dribble less"),
-        _ => None,
-    }
 }
 
 /// Build a match-state plan (`Chase`, `Protect`, `AwayStrong`, `AwayEqual`, `HomeWeak`) from `base`.
@@ -476,8 +462,34 @@ pub fn game_plan(
         if !has_player_instruction(pi) {
             return;
         }
-        if let Some(opp_pi) = opposite_pi(pi) {
-            t.slots[slot_idx].pis.retain(|z| z != opp_pi);
+        if !pi_allowed(pi, group_of(&t.slots[slot_idx].ip_code)) {
+            return;
+        }
+        let clashes: Vec<String> = t.slots[slot_idx]
+            .pis
+            .iter()
+            .filter(|z| z.as_str() != pi && pi_conflicts(pi).contains(&z.as_str()))
+            .cloned()
+            .collect();
+        for old in clashes {
+            t.slots[slot_idx].pis.retain(|z| *z != old);
+            changes.push(GamePlanChange {
+                kind: GamePlanChangeKind::Pi,
+                key: None,
+                phase: None,
+                code: Some(t.slots[slot_idx].ip_code.clone()),
+                player: Some(p.name.clone()),
+                label: String::new(),
+                from: String::new(),
+                to: old,
+                removed: true,
+                why: l(
+                    lang,
+                    "Incompatível com a nova instrução.",
+                    "Incompatible with the new instruction.",
+                )
+                .to_string(),
+            });
         }
         if t.slots[slot_idx].pis.iter().any(|z| z == pi) || t.slots[slot_idx].pis.len() >= 3 {
             return;

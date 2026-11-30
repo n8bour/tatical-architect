@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use ta_core::data::l;
+use ta_core::data::{l, pi_violations};
 use ta_core::live::{ApplyTacticOptions, FmbClient};
 use ta_core::types::{BridgeStatus, Lang};
 
@@ -100,6 +100,28 @@ pub fn spawn_bridge_tactic(app: &mut ArchitectApp, create: bool, cx: &mut Contex
                 "You need at least 11 players in the squad",
             ),
             ToastKind::Warn,
+        );
+        cx.notify();
+        return;
+    }
+    let violations = pi_violations(&app.state.tactic);
+    if !violations.is_empty() {
+        const SHOWN: usize = 3;
+        let mut list: Vec<String> = violations.iter().take(SHOWN).map(|v| v.message(lang)).collect();
+        if violations.len() > SHOWN {
+            list.push(format!("(+{})", violations.len() - SHOWN));
+        }
+        app.state.set_toast(
+            format!(
+                "{} {}",
+                l(
+                    lang,
+                    "Instruções individuais inválidas, nada foi enviado ao FM:",
+                    "Invalid player instructions, nothing was sent to FM:",
+                ),
+                list.join(" · ")
+            ),
+            ToastKind::Error,
         );
         cx.notify();
         return;

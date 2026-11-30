@@ -1,7 +1,9 @@
 //! 12-category tactical audit engine (IP, OOP, Coherence, Complexity, Squad fit).
 
+use crate::data::pi_rules::{pi_violations, PiViolationKind};
 use crate::data::roles::{role_by_id, valid_role};
 use crate::data::tactics_data::{slot_info, ti_label, ti_val};
+use crate::engine::coverage::{compute_zone_coverage, zone_label, CoveragePhase, ZoneStatus};
 use crate::engine::scoring::{
     avg_attr, best_roles_for_player, complexity_of, pos_factor, role_score, slot_score,
 };
@@ -18,6 +20,28 @@ struct AuditSlot<'a> {
     ip: Option<&'static Role>,
     oop: Option<&'static Role>,
     p: Option<&'a Player>,
+}
+
+/// Shape distance above which IP and OOP shapes "differ sharply" (average pitch units per slot, 0–100 scale).
+pub const SHAPE_GAP_COUNTER_PRESS_MAX: f64 = 10.0;
+
+/// Average distance each slot travels between the in- and out-of-possession shapes (0–100 pitch units).
+pub fn shape_gap(t: &Tactic) -> f64 {
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for s in &t.slots {
+        if let (Some(a), Some(b)) = (
+            slot_info(&t.ip_form, &s.ip_code),
+            slot_info(&t.oop_form, &s.oop_code),
+        ) {
+            sum += ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        0.0
+    } else {
+        sum / n as f64
+    }
 }
 
 /// Run the full 12-rule tactical audit on `t` with optional `squad` players.
@@ -122,6 +146,37 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
                 ),
             );
         }
+    }
+
+    // 1b. Player-instruction rules
+    for v in pi_violations(t) {
+        let (sev, title, text, fix) = match &v.kind {
+            PiViolationKind::NotAllowed { .. } => (
+                Severity::Crit,
+                match lang {
+                    Lang::Pt => format!("Instrução individual inválida em {}", v.code),
+                    Lang::En => format!("Invalid player instruction at {}", v.code),
+                },
+                v.message(lang),
+                lang.pick(
+                    "O jogo rejeita esta instrução nesta posição. Remova-a.",
+                    "The game rejects this instruction for this position. Remove it.",
+                ),
+            ),
+            PiViolationKind::Conflict { .. } => (
+                Severity::Warn,
+                match lang {
+                    Lang::Pt => format!("Instruções individuais incompatíveis em {}", v.code),
+                    Lang::En => format!("Conflicting player instructions at {}", v.code),
+                },
+                v.message(lang),
+                lang.pick(
+                    "Mantenha apenas uma das duas instruções.",
+                    "Keep only one of the two instructions.",
+                ),
+            ),
+        };
+        add(AuditCat::Ip, sev, title, text, Some(fix.to_string()));
     }
 
     // 2. Width per flank
@@ -856,6 +911,51 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
             ),
         );
     }
+    let gap = shape_gap(t);
+    if dtr == 2 && gap > SHAPE_GAP_COUNTER_PRESS_MAX {
+        add(
+            AuditCat::Coherence,
+            Severity::Warn,
+            lang.pick(
+                "Counter-Press com formas muito diferentes com e sem bola",
+                "Counter-Press with very different in- and out-of-possession shapes",
+            )
+            .to_string(),
+            match lang {
+                Lang::Pt => format!("Cada jogador percorre ≈{gap:.0} entre as duas formas: a pressão na perda chega tarde e abre espaços."),
+                Lang::En => format!("Each player travels ≈{gap:.0} between the two shapes: the press after losing the ball arrives late and leaves gaps."),
+            },
+            Some(
+                lang.pick(
+                    "Regroup/Balanced, uma forma sem bola mais próxima da forma com bola, ou papéis Pressing DM / Tracking Winger.",
+                    "Regroup/Balanced, an out-of-possession shape closer to the in-possession one, or Pressing DM / Tracking Winger roles.",
+                )
+                .to_string(),
+            ),
+        );
+    }
+    if dl >= 3 && rd < 3 {
+        add(
+            AuditCat::Oop,
+            Severity::Crit,
+            match lang {
+                Lang::Pt => format!("Linha alta com só {rd} na rest-defence"),
+                Lang::En => format!("High line with only {rd} in rest-defence"),
+            },
+            lang.pick(
+                "Com a linha subida, o espaço nas costas é enorme: os corredores e meios-espaços ficam expostos ao contra-ataque.",
+                "With a high line the space in behind is huge: the flanks and half-spaces are exposed to the counter.",
+            )
+            .to_string(),
+            Some(
+                lang.pick(
+                    "Proteja as três faixas com um Half Back, Inside Full-Back ou Inside Wing-Back, ou baixe a linha.",
+                    "Cover the three lanes with a Half Back, Inside Full-Back or Inside Wing-Back, or drop the line.",
+                )
+                .to_string(),
+            ),
+        );
+    }
     let trap = ti_val(t, "press_trap");
     if trap == 2
         && !slots.iter().any(|x| {
@@ -1095,6 +1195,71 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
                     )
                     .to_string(),
                 ),
+            );
+        }
+    }
+
+    // 10b. Zone coverage
+    for (cov_phase, cat) in [
+        (CoveragePhase::Ip, AuditCat::Ip),
+        (CoveragePhase::Oop, AuditCat::Oop),
+    ] {
+        let rep = compute_zone_coverage(t, cov_phase);
+        let with_ball = cov_phase == CoveragePhase::Ip;
+        let mut zones: Vec<(usize, usize)> = Vec::new();
+        for s in &rep.swaps {
+            if !zones.contains(&s.zone) {
+                zones.push(s.zone);
+            }
+        }
+        for zone in zones {
+            let cell = rep.cell(zone.0, zone.1);
+            // Suggestions also target light/covered zones; only real gaps and overloads are audit findings.
+            if !matches!(cell.status, ZoneStatus::Gap | ZoneStatus::Crowded) {
+                continue;
+            }
+            let group: Vec<_> = rep.swaps.iter().filter(|s| s.zone == zone).collect();
+            // Only the central axis is worth a warning; flank suggestions are tips.
+            let sev = if zone.1 == 2 && group.iter().any(|s| s.severity == Severity::Warn) {
+                Severity::Warn
+            } else {
+                Severity::Info
+            };
+            let label = zone_label(zone.0, zone.1, lang);
+            let status = cell.status.label(lang).to_lowercase();
+            let phase_txt = if with_ball {
+                lang.pick("com bola", "in possession")
+            } else {
+                lang.pick("sem bola", "out of possession")
+            };
+            let crowded = cell.status == ZoneStatus::Crowded;
+            let fix: Vec<&str> = group.iter().take(2).map(|s| s.reason(lang)).collect();
+            add(
+                cat,
+                sev,
+                match lang {
+                    Lang::Pt => format!("Cobertura ({status}): {label}"),
+                    Lang::En => format!("Coverage ({status}): {label}"),
+                },
+                match (lang, crowded) {
+                    (Lang::Pt, true) => format!(
+                        "Zona sobrecarregada {phase_txt} ({}/100): demasiados jogadores a ocupar o mesmo espaço.",
+                        cell.score
+                    ),
+                    (Lang::Pt, false) => format!(
+                        "Pouca presença na zona {phase_txt} ({}/100): o espaço fica sem ninguém a cobri-lo.",
+                        cell.score
+                    ),
+                    (Lang::En, true) => format!(
+                        "Overloaded zone {phase_txt} ({}/100): too many players occupy the same space.",
+                        cell.score
+                    ),
+                    (Lang::En, false) => format!(
+                        "Little presence in this zone {phase_txt} ({}/100): nobody covers the space.",
+                        cell.score
+                    ),
+                },
+                Some(fix.join(" ")),
             );
         }
     }

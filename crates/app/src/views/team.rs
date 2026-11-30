@@ -1936,6 +1936,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                                     role_by_id(&s.ip),
                                     role_by_id(&s.oop),
                                     a.group,
+                                    &s.pis,
                                     lang,
                                 );
                                 if let Some(first) = recs.first() {
@@ -2041,7 +2042,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
             _ => 0,
         };
         let recs = match (p, &a) {
-            (Some(pl), Some(meta)) => recommend_pis(pl, ri, ro, meta.group, lang),
+            (Some(pl), Some(meta)) => recommend_pis(pl, ri, ro, meta.group, &s.pis, lang),
             _ => Vec::new(),
         };
         let bench_info = benches.get(i);

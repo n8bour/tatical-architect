@@ -422,7 +422,8 @@ fn ti_validates_every_setting_before_sending() {
     assert!(p.received().is_empty(), "invalid settings must not send anything: {:?}", p.received());
 }
 
-/// The fake plugin for `apply`: the slots of `template`, already in the template's formation.
+/// The fake plugin for `apply`: the slots of `template`, already in the template's formation and roles
+/// (the fake never changes, so the client's read-back confirms each move and role on the first send).
 fn template_slots(id: &str) -> Vec<FakeSlot> {
     let t = tactic_from_template(template_by_id(id).unwrap());
     t.slots
@@ -433,8 +434,8 @@ fn template_slots(id: &str) -> Vec<FakeSlot> {
             ip: ip_bits(&s.ip_code),
             oop: ip_bits(&s.oop_code),
             person: 200 + i as i64,
-            ip_role: 0,
-            oop_role_raw: 0,
+            ip_role: FmbIds::role_bits(&s.ip).unwrap_or(0),
+            oop_role_raw: FmbIds::role_bits(&s.oop).unwrap_or(0),
         })
         .collect()
 }
@@ -470,7 +471,7 @@ fn apply_sends_roles_mentality_and_team_instructions() {
         r.stdout
     );
     assert!(r.stdout.contains("  .. Formation\n") && r.stdout.contains("  .. Team instructions\n"), "{}", r.stdout);
-    assert!(r.stdout.contains("In-possession formation: 4-3-3 DM Wide (0 positions moved)"), "{}", r.stdout);
+    assert!(r.stdout.contains("In-possession formation: 4-3-3 DM Wide (0 positions moved, 0 confirmed)"), "{}", r.stdout);
     assert!(r.stdout.contains("Mentality: Positive"), "{}", r.stdout);
     let now = r.stdout.lines().find(|l| l.starts_with("FM now: ")).expect("FM now line");
     for s in &slots {

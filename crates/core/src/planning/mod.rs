@@ -389,6 +389,68 @@ mod tests {
         }
     }
 
+    // Team judgement: with no striker in the squad the generator must still field box attackers
+    // and a creator, not a tactic that only looks good slot by slot.
+    #[test]
+    fn generator_no_striker_squad_keeps_box_presence() {
+        let all = parse_squad(&fixture("fmsave_players.csv"), Lang::Pt).players;
+        let n = all.len();
+        let ps: Vec<_> = all
+            .into_iter()
+            .filter(|p| !p.pos.iter().any(|s| s.contains("ST")))
+            .collect();
+        assert!(!ps.is_empty() && ps.len() < n, "striker filter removed nothing");
+        for exp in [Expectation::Title, Expectation::Low] {
+            let cfg = GeneratorConfig {
+                expect: exp,
+                ..GeneratorConfig::default()
+            };
+            let r = generate_tactic(&ps, &cfg, Lang::Pt, |_| {}).unwrap().main;
+            let sr = synergy_report(&r.tactic, &ps, Lang::Pt);
+            assert!(sr.box_n >= 2, "box_n >= 2 without strikers {exp:?}, got {}", sr.box_n);
+            assert!(sr.creators >= 1, "creator without strikers {exp:?}, got {}", sr.creators);
+        }
+    }
+
+    // Plan styles: the chosen OOP plan constrains the shape and the line/press/transition instructions,
+    // and the generator never recommends counter-press when the IP and OOP shapes are far apart.
+    #[test]
+    fn generator_plan_style_shapes_and_instructions() {
+        use crate::engine::audit::{shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
+        use crate::types::PlanStyle;
+        let ps = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        for style in PlanStyle::ALL {
+            let cfg = GeneratorConfig {
+                expect: Expectation::Title,
+                style,
+                ..GeneratorConfig::default()
+            };
+            let r = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap();
+            for c in std::iter::once(&r.main).chain(&r.alts) {
+                let t = &c.tactic;
+                if let Some(shapes) = style.oop_shapes() {
+                    assert!(shapes.contains(&t.oop_form.as_str()), "{style:?} OOP {}", t.oop_form);
+                    assert_eq!(t.ti.get("dline"), Some(&3), "{style:?} line");
+                }
+                if t.ti.get("def_trans") == Some(&2) {
+                    assert!(
+                        shape_gap(t) <= SHAPE_GAP_COUNTER_PRESS_MAX,
+                        "{style:?} counter-press with shape gap {:.1}",
+                        shape_gap(t)
+                    );
+                }
+            }
+            match style {
+                PlanStyle::HighBlock => assert_eq!(r.main.tactic.ti.get("loe"), Some(&2)),
+                PlanStyle::ShiftingBlock => {
+                    assert_eq!(r.main.tactic.ti.get("def_trans"), Some(&0));
+                    assert!(r.main.tactic.ti.get("loe").is_some_and(|&v| v <= 1));
+                }
+                PlanStyle::Auto => {}
+            }
+        }
+    }
+
     // Parity #20: game plans across 3 squads × 5 scenarios
     #[test]
     fn parity_20_gameplans_3_squads_5_scenarios() {
@@ -420,6 +482,8 @@ mod tests {
                     ));
                     assert!(x.pis.len() <= 3);
                 }
+                let bad = crate::data::pi_violations(&r.tactic);
+                assert!(bad.is_empty(), "PI rule violations in {f} {sc:?}: {bad:?}");
                 let in_xi: HashSet<&str> = r
                     .tactic
                     .slots

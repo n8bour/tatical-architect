@@ -1,6 +1,7 @@
 //! Insights: recommended player instructions, bench & youth successors,
 //! opponent scouting report, set-piece ratings, and set-piece planner.
 
+use crate::data::pi_rules::{pi_allowed, pi_conflict_in, pi_conflicts};
 use crate::data::roles::attr_name;
 use crate::data::tactics_data::{
     has_player_instruction, slot_info, template_by_id, ti_val, TEMPLATES,
@@ -48,19 +49,26 @@ fn avg_players(players: &[&Player], keys: &[Attr]) -> Option<f32> {
 }
 
 /// Recommend up to 3 FM27 player instructions for a player in a given role and position group.
+/// `existing` are the PIs already on the slot: recommendations never include a PI that is not
+/// allowed for `group` or that conflicts with `existing` or with an earlier recommendation.
 pub fn recommend_pis(
     p: &Player,
     ip_role: Option<&Role>,
     _oop_role: Option<&Role>,
     group: PosGroup,
+    existing: &[String],
     lang: Lang,
 ) -> Vec<PiRecommendation> {
     if group == PosGroup::Gk {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut out: Vec<PiRecommendation> = Vec::new();
     let mut add = |pi: &'static str, why: String| {
-        if has_player_instruction(pi) {
+        if has_player_instruction(pi)
+            && pi_allowed(pi, group)
+            && pi_conflict_in(pi, existing).is_none()
+            && !out.iter().any(|r| pi_conflicts(pi).contains(&r.pi))
+        {
             out.push(PiRecommendation { pi, why });
         }
     };
@@ -1374,7 +1382,7 @@ pub fn set_piece_plan<'a>(
         )
         .to_string()
     } else {
-        "Misto".to_string()
+        lang.pick("Misto", "Mixed").to_string()
     };
 
     let zones = take(&mut used, SpKey::Zone, 3, &|_| true);
