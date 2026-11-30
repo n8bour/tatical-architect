@@ -21,7 +21,7 @@ use ta_core::data::{
 };
 use ta_core::engine::{recommend_pis, set_piece_plan, slot_score, training_plan};
 use ta_core::planning::{depth_chart, generate_tactic, weak_spots};
-use ta_core::types::{Expectation, GeneratorConfig, GeneratorResult, Lang, Player, SynergyPhase};
+use ta_core::types::{Expectation, GeneratorConfig, GeneratorResult, Lang, PlanStyle, Player, SynergyPhase};
 
 /// View-local UI state for the Tactic Generator.
 #[derive(Debug, Clone)]
@@ -157,6 +157,22 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gen_ui.config.expect = exp;
+                    cx.notify();
+                })),
+        );
+    }
+
+    let mut style_row = div().h_flex().flex_wrap().gap_1();
+    for style in PlanStyle::ALL {
+        let active = cfg.style == style;
+        style_row = style_row.child(
+            Button::new(("gen-style", style as usize))
+                .xsmall()
+                .label(style.label(lang))
+                .when(active, |b| b.primary())
+                .when(!active, |b| b.outline())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.gen_ui.config.style = style;
                     cx.notify();
                 })),
         );
@@ -314,6 +330,19 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                             .child(youth_chips),
                     )
                 })
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.muted_foreground)
+                                .child(lang.pick("Plano sem bola", "Out-of-possession plan")),
+                        )
+                        .child(style_row),
+                )
                 .child(
                     Switch::new("gen-use-synergy")
                         .checked(cfg.use_synergy)
@@ -758,7 +787,14 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             s.pid.as_deref().and_then(|id| pm.get(id)).copied(),
             slot_info(&tac.ip_form, &s.ip_code),
         ) {
-            let recs = recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), meta.group, lang);
+            let recs = recommend_pis(
+                p,
+                role_by_id(&s.ip),
+                role_by_id(&s.oop),
+                meta.group,
+                &s.pis,
+                lang,
+            );
             if !recs.is_empty() {
                 pi_count += 1;
                 let pills: String = recs

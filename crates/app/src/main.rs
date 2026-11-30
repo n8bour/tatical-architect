@@ -17,6 +17,7 @@ use crate::state::{
     TacticTab, TeamTab, ToastKind, ToggleCompactNav,
 };
 use crate::views::fm_bridge_ui::spawn_refresh_bridge_status;
+use crate::views::tactic_setpieces::{render_setpiece_guide, SetPiecesViewState};
 use crate::views::tactic_sheet::SheetViewState;
 use crate::views::generator::GeneratorViewState;
 use crate::views::home::render_home;
@@ -68,6 +69,7 @@ pub struct ArchitectApp {
     pub analyse_ui: AnalyseViewState,
     pub import_ui: ImportViewState,
     pub sheet_ui: SheetViewState,
+    pub setpiece_ui: SetPiecesViewState,
     focus_handle: FocusHandle,
 }
 
@@ -112,6 +114,7 @@ impl ArchitectApp {
             analyse_ui: AnalyseViewState::default(),
             import_ui: ImportViewState::default(),
             sheet_ui: SheetViewState::default(),
+            setpiece_ui: SetPiecesViewState::default(),
             focus_handle,
         }
     }
@@ -765,6 +768,9 @@ impl Render for ArchitectApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         let content = self.render_content(window, cx);
+        let setpiece_guide = (self.section == NavSection::Tactic && self.tactic_tab == TacticTab::SetPieces)
+            .then(|| render_setpiece_guide(self, cx))
+            .flatten();
         let topbar = self.render_topbar(width, cx).into_any_element();
         let subbar = self.render_subbar(cx).into_any_element();
         let theme = cx.theme();
@@ -807,6 +813,7 @@ impl Render for ArchitectApp {
             .when_some(self.state.busy.as_ref(), |d, busy| {
                 d.child(busy_floating_card(busy, cx))
             })
+            .when_some(setpiece_guide, |d, g| d.child(g))
             .when_some(self.state.toast.as_ref(), |d, toast| {
                 d.child(toast_banner(
                     toast,
@@ -967,6 +974,36 @@ mod tests {
                     })
                     .unwrap_or_else(|e| panic!("{lang:?} {section:?} {team_tab:?} {tactic_tab:?}: {e}"));
                 }
+            }
+            // Apply-in-FM popup phases (state set directly: no bridge connection is opened).
+            for phase in 0..3 {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.section = NavSection::Tactic;
+                        app.tactic_tab = TacticTab::SetPieces;
+                        let plan = ta_core::engine::set_piece_plan(
+                            &app.state.tactic,
+                            &app.state.squad,
+                            &app.state.opponent,
+                            lang,
+                        )
+                        .expect("set-piece plan with the sample squad");
+                        app.setpiece_ui.apply = Some(crate::views::tactic_setpieces::SpApplyState {
+                            plan,
+                            log: vec!["No FM, abra Táticas › Bolas paradas › Cantos".into(), "A aplicar o canto ofensivo".into()],
+                            running: phase == 0,
+                            open: true,
+                            result: match phase {
+                                0 => None,
+                                1 => Some(Ok(vec!["Corner takers set".into()])),
+                                _ => Some(Err("Bridge not connected".into())),
+                            },
+                        });
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap_or_else(|e| panic!("{lang:?} apply popup phase {phase}: {e}"));
             }
             // Scouting with a loaded DB: the Scout in FM modal in every preset and state.
             cx.update_window(handle.into(), |_, window, cx| {

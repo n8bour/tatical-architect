@@ -4,6 +4,7 @@
 //! FM-style player `profile` overlay, etc.) are shared across the screens in `views/`.
 
 pub mod common;
+pub mod coverage_map;
 pub mod pitch_animated;
 pub mod pitch_interactive;
 pub mod setpieces_diagram;
