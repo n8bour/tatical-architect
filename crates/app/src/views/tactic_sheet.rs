@@ -8,6 +8,7 @@ use crate::state::{AppState, TacticTab, ToastKind};
 use crate::widgets::common::{head_font, page_title, RADIUS};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -532,8 +533,7 @@ pub fn render_sheet(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl 
             Button::new(id)
                 .small()
                 .label(label)
-                .when(pt_names == value, |b| b.primary())
-                .when(pt_names != value, |b| b.outline())
+                .toggle_style(pt_names == value)
                 .when_some(tip, |b, t| b.tooltip(t))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state.sheet_names_pt = value;

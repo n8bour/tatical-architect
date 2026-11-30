@@ -9,6 +9,7 @@ use crate::widgets::synergy_map::dual_synergy_maps;
 use crate::views::tactic_sheet::sheet_text;
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -153,8 +154,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             Button::new(("gen-exp", exp as usize))
                 .xsmall()
                 .label(exp.label(lang))
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gen_ui.config.expect = exp;
                     cx.notify();
@@ -182,8 +182,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         Button::new("gen-star-none")
             .xsmall()
             .label(lang.pick("Nenhum", "None"))
-            .when(cfg.star.is_none(), |b| b.primary())
-            .when(cfg.star.is_some(), |b| b.outline())
+            .toggle_style(cfg.star.is_none())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.gen_ui.config.star = None;
                 cx.notify();
@@ -196,8 +195,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             Button::new(("gen-star", i))
                 .xsmall()
                 .label(p.name.clone())
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gen_ui.config.star = if this.gen_ui.config.star.as_deref() == Some(pid.as_str()) {
                         None
@@ -217,8 +215,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             Button::new(("gen-must", i))
                 .xsmall()
                 .label(p.name.clone())
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(pos) = this.gen_ui.config.must.iter().position(|x| x == &pid) {
                         this.gen_ui.config.must.remove(pos);
@@ -239,8 +236,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             Button::new(("gen-youth", i))
                 .xsmall()
                 .label(lbl)
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(pos) = this.gen_ui.config.youth.iter().position(|x| x == &pid) {
                         this.gen_ui.config.youth.remove(pos);

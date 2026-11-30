@@ -10,10 +10,10 @@ pub use generator::{
     FormationPair, GeneratedTis,
 };
 pub use scouting::{
-    best_gain, best_roles_any, enrich_from_scout, game_date_from_info, infer_game_date,
-    join_likelihood, months_until, pa_range, parse_nations, parse_scout_db, parse_scout_sync,
-    reach_likelihood, reach_likelihood_player, scout_filter, scout_presets, split_csv_line,
-    SCOUT_COLUMNS,
+    best_gain, best_roles, enrich_from_scout, game_date_from_info, infer_game_date,
+    join_likelihood, merge_live_players_into_scout_db, months_until, pa_range, parse_nations,
+    parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player, scout_filter,
+    scout_presets, split_csv_line, SCOUT_COLUMNS,
 };
 
 #[cfg(test)]
@@ -785,5 +785,292 @@ mod tests {
         let f9 = "Name,Position,Age,Finishing,Passing,Tackling\nA,ST,22,14,10,8\nB,DC,25,8,11,15";
         let mut f9_ps = parse_squad(f9, Lang::En).players;
         assert_eq!(enrich_from_scout(&mut f9_ps, f9), 0);
+    }
+
+    #[test]
+    fn parse_scout_db_parallel_vs_sequential_parity() {
+        // 1) With uid + quoted CSV fields + blank lines + >= 1024 rows (exercises parallel path).
+        let base_csv = gen_scout_db_csv(1_600, 77);
+        let mut lines: Vec<String> = base_csv.lines().map(str::to_string).collect();
+        // Inject blank lines and an unnamed row (col 2 `name` is empty).
+        lines.insert(10, String::new());
+        lines.insert(500, "999,999, ,25,130".into()); // missing name -> skipped
+        lines.insert(1000, String::new());
+        let full_csv = lines.join("\n");
+
+        let mut progress_steps = Vec::new();
+        let par_db = parse_scout_db(&full_csv, Lang::En, |pct, count| {
+            progress_steps.push((pct, count));
+        })
+        .unwrap();
+        assert_eq!(par_db.players.len(), 1_600);
+        assert!(progress_steps.last().is_some_and(|&(p, c)| (p - 1.0).abs() < 1e-6 && c == 1_600));
+
+        // Parse the same rows in < 1024-row slices (sequential path) and compare every player.
+        let header = &lines[0];
+        let body = &lines[1..];
+        let mut seq_players = Vec::new();
+        for chunk in body.chunks(600) {
+            let mut slice_csv = String::from(header);
+            for row in chunk {
+                slice_csv.push('\n');
+                slice_csv.push_str(row);
+            }
+            let sub = parse_scout_db(&slice_csv, Lang::En, |_, _| {}).unwrap();
+            seq_players.extend(sub.players);
+        }
+        assert_eq!(par_db.players, seq_players);
+
+        // 2) Without `uid` column: verify deterministic "db{idx}" fallback IDs, quoted commas,
+        // float/sci/negative/whitespace numeric parsing across >= 1024 rows + blank lines.
+        let hdr = "name,age,ability_current,ability_potential_range_code,club_name,transfer_value,attributes_finishing,positions_stc,left_foot,right_foot";
+        let mut no_uid_rows = Vec::with_capacity(1_400);
+        for i in 0..1_350usize {
+            if i == 5 || i == 700 {
+                no_uid_rows.push(String::new());
+                no_uid_rows.push(" , 20, 100, , \"Empty, Name\", 0, 10, 15, 10, 15".to_string());
+            }
+            let club = if i % 3 == 0 {
+                format!("\"Real \"\"Club\"\", {i}\"")
+            } else {
+                format!("Club {i}")
+            };
+            let fin = if i % 5 == 0 {
+                " 14.6 "
+            } else if i % 5 == 1 {
+                "1.5e1"
+            } else if i % 5 == 2 {
+                "-3"
+            } else if i % 5 == 3 {
+                "300"
+            } else {
+                "17"
+            };
+            let val = if i % 2 == 0 { "1250000" } else { "-500.4" };
+            no_uid_rows.push(format!(
+                "\"Player, {i}\",21,135,-85,{club},{val},{fin},19,12,18"
+            ));
+        }
+        let mut no_uid_csv = String::from(hdr);
+        for r in &no_uid_rows {
+            no_uid_csv.push('\n');
+            no_uid_csv.push_str(r);
+        }
+
+        let par_no_uid = parse_scout_db(&no_uid_csv, Lang::En, |_, _| {}).unwrap();
+        assert_eq!(par_no_uid.players.len(), 1_350);
+
+        let mut seq_no_uid = Vec::new();
+        for chunk in no_uid_rows.chunks(500) {
+            let mut slice_csv = String::from(hdr);
+            for r in chunk {
+                slice_csv.push('\n');
+                slice_csv.push_str(r);
+            }
+            let sub = parse_scout_db(&slice_csv, Lang::En, |_, _| {}).unwrap();
+            seq_no_uid.extend(sub.players);
+        }
+        for (idx, p) in seq_no_uid.iter_mut().enumerate() {
+            p.id = format!("db{idx}");
+        }
+        assert_eq!(par_no_uid.players, seq_no_uid);
+        assert_eq!(par_no_uid.players[0].id, "db0");
+        assert_eq!(par_no_uid.players[0].attrs[Attr::Fin.index()], 15); // 14.6 rounded
+        assert_eq!(par_no_uid.players[1].attrs[Attr::Fin.index()], 15); // 1.5e1
+        assert_eq!(par_no_uid.players[2].attrs[Attr::Fin.index()], 0); // -3 clamped to 0
+        assert_eq!(par_no_uid.players[3].attrs[Attr::Fin.index()], 255); // 300 clamped to 255
+        assert_eq!(par_no_uid.players[1].value, Some(-500));
+        assert_eq!(par_no_uid.players[0].club, "Real \"Club\", 0");
+    }
+
+    #[test]
+    fn scout_db_cache_roundtrip_and_rejection() {
+        use crate::types::{ScoutDb, SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION};
+        use std::collections::HashMap;
+
+        let csv = gen_scout_db_csv(32, 99);
+        let mut db = parse_scout_db(&csv, Lang::En, |_, _| {}).unwrap();
+        db.nations = HashMap::from([(1, "Portugal".into()), (2, "England".into())]);
+        db.date = Some("2027-02-01".into());
+        db.date_guess = true;
+        db.save = "my_save.fm".into();
+        db.cached = false;
+
+        let bytes = db.to_cache_bytes().expect("serialize cache bytes");
+        assert_eq!(&bytes[..4], &SCOUT_DB_CACHE_MAGIC);
+        assert_eq!(
+            u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            SCOUT_DB_CACHE_VERSION
+        );
+
+        let decoded = ScoutDb::from_cache_bytes(&bytes).expect("deserialize cache bytes");
+        assert!(decoded.cached);
+        assert_eq!(decoded.players, db.players);
+        assert_eq!(decoded.nations, db.nations);
+        assert_eq!(decoded.date, db.date);
+        assert_eq!(decoded.date_guess, db.date_guess);
+        assert_eq!(decoded.save, db.save);
+        assert_eq!(decoded.parse_ms, db.parse_ms);
+        assert_eq!(decoded.columns, db.columns);
+        assert_eq!(decoded.attr_cols, db.attr_cols);
+
+        // Truncated header rejection
+        assert!(ScoutDb::from_cache_bytes(&bytes[..7]).is_err());
+
+        // Bad magic rejection
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = b'X';
+        assert!(ScoutDb::from_cache_bytes(&bad_magic).is_err());
+
+        // Bad version rejection
+        let mut bad_ver = bytes.clone();
+        bad_ver[4..8].copy_from_slice(&(SCOUT_DB_CACHE_VERSION + 1).to_le_bytes());
+        assert!(ScoutDb::from_cache_bytes(&bad_ver).is_err());
+    }
+
+    #[test]
+    fn merge_live_players_preserves_fmsave_fields() {
+        use crate::types::{Foot, Player, PlayerMeta};
+        use std::collections::BTreeMap;
+
+        let csv = gen_scout_db_csv(4, 123);
+        let mut db = parse_scout_db(&csv, Lang::En, |_, _| {}).unwrap();
+
+        // Configure deterministic fmsave-only fields on player 0 (matched via uniq)
+        // and player 1 (uniq = None, matched via uid -> live meta.uid).
+        db.players[0].uniq = Some("900001".into());
+        db.players[0].uid = Some("10".into());
+        db.players[0].ca = Some(148);
+        db.players[0].pa = Some(176);
+        db.players[0].pa_range = Some([160, 190]);
+        db.players[0].pers = [15; ScoutPers::COUNT];
+        db.players[0].hid = [12; ScoutHid::COUNT];
+        db.players[0].value = Some(42_000_000);
+        db.players[0].wage = Some(120_000);
+        db.players[0].end = "2030-06-30".into();
+        db.players[0].status = "Star Player".into();
+        db.players[0].rep = Some(7500);
+        db.players[0].wrep = Some(6800);
+        db.players[0].club = "Old Club".into();
+        db.players[0].club_lower = "old club".into();
+        db.players[0].club_uid = "555".into();
+        db.players[0].club_nat = Some(38);
+        db.players[0].club_rep = Some(8200);
+        db.players[0].loan = true;
+        db.players[0].loan_from = "Parent FC".into();
+        db.players[0].nat = Some(38);
+
+        db.players[1].uniq = None;
+        db.players[1].uid = Some("888002".into());
+        db.players[1].ca = Some(132);
+        db.players[1].pa = Some(155);
+        db.players[1].club = "Kept Club".into();
+        db.players[1].club_lower = "kept club".into();
+
+        let p2_before = db.players[2].clone();
+
+        let mut live0_attrs = BTreeMap::new();
+        live0_attrs.insert(Attr::Fin, 19.0);
+        live0_attrs.insert(Attr::Pac, 18.0);
+        let mut live0_pos_r = BTreeMap::new();
+        live0_pos_r.insert("stc".into(), 20.0);
+        live0_pos_r.insert("aml".into(), 16.0);
+
+        let live0 = Player {
+            id: "u900001".into(),
+            name: "Updated Star".into(),
+            age: Some(23.0),
+            height: Some(184.0),
+            lf: Some(17.0),
+            rf: Some(16.0),
+            foot: Some(Foot::B),
+            a: live0_attrs,
+            pos_r: live0_pos_r,
+            uniq: Some("900001".into()),
+            club: Some("New Live FC".into()),
+            ..Player::default()
+        };
+
+        // Matches db.players[1] via meta.uid, with empty club (must preserve existing club).
+        let mut live1_attrs = BTreeMap::new();
+        live1_attrs.insert(Attr::Tck, 17.0);
+        let live1 = Player {
+            id: "u888002".into(),
+            name: "Midfielder Live".into(),
+            age: Some(25.0),
+            pos: vec!["MC".into(), "M_LR".into(), "M_LR:R".into()],
+            nat_pos: vec!["MC".into()],
+            a: live1_attrs,
+            meta: PlayerMeta {
+                uid: Some("888002".into()),
+                ..PlayerMeta::default()
+            },
+            club: Some(String::new()),
+            ..Player::default()
+        };
+
+        // Unmatched player should be ignored cleanly.
+        let live_unmatched = Player {
+            name: "Ghost".into(),
+            uniq: Some("99999999".into()),
+            ..Player::default()
+        };
+
+        let merged = merge_live_players_into_scout_db(&mut db, &[live0, live1, live_unmatched]);
+        assert_eq!(merged, 2);
+
+        let sp0 = &db.players[0];
+        // Live visible fields updated
+        assert_eq!(sp0.name, "Updated Star");
+        assert_eq!(sp0.name_lower, "updated star");
+        assert_eq!(sp0.age, Some(23));
+        assert_eq!(sp0.height, Some(184));
+        assert_eq!(sp0.lf, Some(17));
+        assert_eq!(sp0.rf, Some(16));
+        assert_eq!(sp0.foot, Some(Foot::B));
+        assert_eq!(sp0.attrs[Attr::Fin.index()], 19);
+        assert_eq!(sp0.attrs[Attr::Pac.index()], 18);
+        assert_eq!(sp0.pos_r[ScoutPosKey::Stc as usize], 20);
+        assert_eq!(sp0.pos_r[ScoutPosKey::Aml as usize], 16);
+        assert!(sp0.has_pos_group(PosGroup::St));
+        assert!(sp0.has_pos_group(PosGroup::AmLr));
+        assert!(sp0.has_nat_group(PosGroup::St));
+        assert!(!sp0.has_nat_group(PosGroup::AmLr));
+        assert_eq!(sp0.pos_raw, "STC, AML");
+        assert_eq!(sp0.club, "New Live FC");
+        assert_eq!(sp0.club_lower, "new live fc");
+
+        // fmsave-only fields strictly preserved
+        assert_eq!(sp0.ca, Some(148));
+        assert_eq!(sp0.pa, Some(176));
+        assert_eq!(sp0.pa_range, Some([160, 190]));
+        assert_eq!(sp0.pers, [15; ScoutPers::COUNT]);
+        assert_eq!(sp0.hid, [12; ScoutHid::COUNT]);
+        assert_eq!(sp0.value, Some(42_000_000));
+        assert_eq!(sp0.wage, Some(120_000));
+        assert_eq!(sp0.end, "2030-06-30");
+        assert_eq!(sp0.status, "Star Player");
+        assert_eq!(sp0.rep, Some(7500));
+        assert_eq!(sp0.wrep, Some(6800));
+        assert_eq!(sp0.club_uid, "555");
+        assert_eq!(sp0.club_nat, Some(38));
+        assert_eq!(sp0.club_rep, Some(8200));
+        assert!(sp0.loan);
+        assert_eq!(sp0.loan_from, "Parent FC");
+        assert_eq!(sp0.nat, Some(38));
+
+        let sp1 = &db.players[1];
+        assert_eq!(sp1.name, "Midfielder Live");
+        assert_eq!(sp1.age, Some(25));
+        assert_eq!(sp1.attrs[Attr::Tck.index()], 17);
+        assert!(sp1.has_pos_group(PosGroup::Mc));
+        assert!(sp1.has_pos_group(PosGroup::MLr));
+        assert!(sp1.has_nat_group(PosGroup::Mc));
+        assert_eq!(sp1.club, "Kept Club");
+        assert_eq!(sp1.club_lower, "kept club");
+        assert_eq!(sp1.ca, Some(132));
+        assert_eq!(sp1.pa, Some(155));
+
+        assert_eq!(db.players[2], p2_before);
     }
 }

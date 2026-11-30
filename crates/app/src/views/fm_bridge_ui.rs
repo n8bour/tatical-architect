@@ -4,9 +4,9 @@
 
 use crate::state::{BackendBridgeTransport, NavSection, ToastKind};
 use crate::ArchitectApp;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::Sizable;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ta_core::data::{l, pi_violations};
 use ta_core::live::{ApplyTacticOptions, FmbClient};
@@ -54,8 +54,7 @@ pub fn fm_button(
     Button::new(id)
         .small()
         .label(format!("● {label}"))
-        .when(ready, |b| b.primary())
-        .when(!ready, |b| b.outline())
+        .toggle_style(ready)
         .loading(running)
         .tooltip(tip)
         .on_click(cx.listener(move |this, _, _, cx| {

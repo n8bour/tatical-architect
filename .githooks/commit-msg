@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# Validate Conventional Commits format: <type>(<scope>): <summary>
+# Enable once per clone with: git config core.hooksPath .githooks
+
+msg_file="$1"
+first_line=$(head -n 1 "$msg_file" | tr -d '\r')
+
+# Allow merge, revert, fixup, and squash commits
+case "$first_line" in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *)
+    exit 0
+    ;;
+esac
+
+pattern='^(feat|fix|chore|docs|refactor|perf|test|ci|build|style|revert|release)(\([a-z0-9._/-]+\))?!?: .+'
+
+if ! printf '%s\n' "$first_line" | grep -Eq "$pattern"; then
+  cat >&2 <<EOF
+ERROR: Commit message does not follow Conventional Commits.
+
+  Expected: <type>(<scope>): <summary>
+  Types:    feat, fix, chore, docs, refactor, perf, test, ci, build, style, revert, release
+  Scopes:   core, backend, app, bridge, ci, docs, workflow, release (optional)
+  Example:  feat(app): add corner routine preview
+
+  Got:      $first_line
+EOF
+  exit 1
+fi

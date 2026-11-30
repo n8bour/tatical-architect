@@ -4,6 +4,7 @@ use crate::state::{NavSection, TacticTab, ToastKind};
 use crate::widgets::common::{badge_pill, page_title, pal, panel, panel_title, BadgeTone};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -202,8 +203,7 @@ pub fn render_gameplans(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             Button::new(("gp-sc", sc as usize))
                 .small()
                 .label(format!("{} {}", sc.icon(), title))
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
+                .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gameplans_ui.selected = sc;
                     cx.notify();

@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+# Prevent accidental direct pushes to protected branches (main, rc).
+# Enable once per clone with: git config core.hooksPath .githooks
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "ERROR: Direct pushes to 'main' are blocked." >&2
+    echo "Open a Pull Request from 'rc' (or 'hotfix/*') into 'main' instead." >&2
+    exit 1
+  fi
+  if [ "$remote_ref" = "refs/heads/rc" ] && [ "${ALLOW_RC_PUSH:-0}" != "1" ]; then
+    echo "ERROR: Direct pushes to 'rc' are blocked." >&2
+    echo "Create a topic branch (e.g. feat/<name>, fix/<name>) and open a PR into 'rc'." >&2
+    exit 1
+  fi
+done
+
+exit 0
