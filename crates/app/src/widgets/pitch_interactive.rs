@@ -3,7 +3,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_arrow, paint_circle_fill, paint_rect_stroke, rgba_f32, score_color,
-    RADIUS,
+    short_surname, RADIUS,
 };
 use gpui_kit::component::button::Button;
 use crate::widgets::common::ToggleStyle;
@@ -33,20 +33,6 @@ impl PitchPhaseMode {
             Self::Both => lang.pick("IP + OOP", "IP + OOP"),
         }
     }
-}
-
-fn short_surname(full_name: &str) -> String {
-    let trimmed = full_name.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let s = if parts.len() >= 2 {
-        parts[parts.len() - 1]
-    } else {
-        parts[0]
-    };
-    s.chars().take(11).collect()
 }
 
 /// Renders the interactive vertical pitch with phase toggle buttons and 11 clickable slots.
