@@ -587,6 +587,15 @@ pub struct AttrMeta {
     pub aliases: &'static [&'static str],
 }
 
+/// Provenance of a role's key/preferred attribute lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrSrc {
+    /// Confirmed by public sources (SI / Sortitoutsi).
+    Conf,
+    /// Estimated.
+    Est,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Role {
     pub id: &'static str,
@@ -599,7 +608,7 @@ pub struct Role {
     pub pref: &'static [Attr],
     pub desc_pt: &'static str,
     pub tip_pt: &'static str,
-    pub verified: bool,
+    pub src: AttrSrc,
     pub wide_cb: bool,
     pub slot: Option<SlotConstraint>,
 }
@@ -1395,6 +1404,42 @@ impl Expectation {
     }
 }
 
+/// Out-of-possession game plan the generator builds around. `Auto` lets the squad decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanStyle {
+    #[default]
+    Auto,
+    /// Camping / high block: high line, high press, counter-press; pins the opponent back.
+    HighBlock,
+    /// Hold the line / shifting block: higher line, deeper compact block, regroup.
+    ShiftingBlock,
+}
+
+impl PlanStyle {
+    pub const ALL: [PlanStyle; 3] = [Self::Auto, Self::HighBlock, Self::ShiftingBlock];
+
+    /// Out-of-possession shapes allowed for this plan (`None` = any).
+    pub const fn oop_shapes(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Auto => None,
+            Self::HighBlock => Some(&["4-2-3-1 Wide", "4-2-3-1 DM Wide", "4-2-4 DM Wide"]),
+            Self::ShiftingBlock => Some(&["4-4-2", "4-4-2 DM Wide", "4-1-4-1 DM Wide", "5-4-1"]),
+        }
+    }
+
+    pub const fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::Auto, Lang::Pt) => "Automático",
+            (Self::Auto, Lang::En) => "Automatic",
+            (Self::HighBlock, Lang::Pt) => "Bloco alto (acampar)",
+            (Self::HighBlock, Lang::En) => "High block (camping)",
+            (Self::ShiftingBlock, Lang::Pt) => "Segurar a linha (bloco compacto)",
+            (Self::ShiftingBlock, Lang::En) => "Hold the line (shifting block)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneratorConfig {
@@ -1404,6 +1449,7 @@ pub struct GeneratorConfig {
     pub star: Option<String>,
     pub depth: usize,
     pub use_synergy: bool,
+    pub style: PlanStyle,
 }
 
 impl Default for GeneratorConfig {
@@ -1415,6 +1461,7 @@ impl Default for GeneratorConfig {
             star: None,
             depth: 10,
             use_synergy: true,
+            style: PlanStyle::Auto,
         }
     }
 }

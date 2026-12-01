@@ -623,7 +623,7 @@ fn parity_12_14_17_19_23_engine_insights_synergy_and_partial_csv() {
     for s in &tac.slots {
         let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
         let grp = slot_info(&tac.ip_form, &s.ip_code).unwrap().group;
-        for rec in recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, Lang::En) {
+        for rec in recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, &s.pis, Lang::En) {
             assert!(has_player_instruction(rec.pi));
             assert!(rec.why.len() > 5);
         }
@@ -635,7 +635,7 @@ fn parity_12_14_17_19_23_engine_insights_synergy_and_partial_csv() {
     ] {
         fast.a.insert(a, v);
     }
-    assert!(recommend_pis(&fast, role_by_id("poa"), role_by_id("cf_oop"), PosGroup::St, Lang::En)
+    assert!(recommend_pis(&fast, role_by_id("poa"), role_by_id("cf_oop"), PosGroup::St, &[], Lang::En)
         .iter()
         .any(|r| r.pi == "Attack the Defensive Line"));
 
@@ -1453,7 +1453,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
 
         // Set pieces
         let sp = set_piece_plan(&tac, &me, &them, Lang::En).unwrap();
-        check("sp:system", &t(Lang::En, &sp.system));
+        check("sp:system", &sp.system);
         for r in sp.attack.iter().chain(sp.defend.iter()) {
             check("sp:label", &r.label);
             check("sp:why", &r.why);
@@ -1469,7 +1469,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     for s in &tac0.slots {
         let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
         let grp = slot_info(&tac0.ip_form, &s.ip_code).unwrap().group;
-        for rec in recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, Lang::En) {
+        for rec in recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, &s.pis, Lang::En) {
             check("pi:rec", &rec.why);
         }
     }

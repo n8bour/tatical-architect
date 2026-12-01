@@ -10,11 +10,13 @@ use crate::widgets::common::{
     attr_color, badge_pill, page_title, pal, panel, panel_title, score_color,
     score_ring, suitability_bar, with_alpha, BadgeTone, RADIUS,
 };
+use crate::widgets::coverage_map::{coverage_legend, coverage_map};
 use crate::widgets::pitch_interactive::{interactive_pitch, PitchPhaseMode};
 use crate::widgets::synergy_map::dual_synergy_maps;
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::Disableable;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, Theme};
@@ -25,17 +27,19 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use ta_backend::{pick_open_file, pick_save_file};
 use ta_core::data::{
-    attr_name, group_name, group_of, is_attr_verified, l, mentality_info, mentality_name, pi_name,
-    role_by_id, role_name, roles_for, slot_info, t as tr, t_name, ti_by_key, ti_name, ti_opt_name,
-    ti_val, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS, TEMPLATES,
+    attr_name, group_name, group_of, l, mentality_info, mentality_name, pair_synergy,
+    pi_block_reason, pi_name, role_by_id, role_name, roles_for, slot_info, t as tr, t_name,
+    ti_by_key, ti_name, ti_opt_name, ti_val, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS,
+    TEMPLATES,
 };
 use ta_core::engine::{
     audit_tactic, auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
     role_score, slot_score, synergy_part_name, synergy_phase_name, synergy_report,
     tactic_from_template,
 };
+use ta_core::engine::coverage::{compute_zone_coverage, CoveragePhase, ZoneCoverageReport};
 use ta_core::types::{
-    AppBackup, Attr, Lang, Mentality, Phase, Player, Role, Severity, SlotMeta,
+    AppBackup, Attr, AttrSrc, Lang, Mentality, Phase, Player, Role, Severity, SlotMeta,
     SynergyPhase, Tactic,
 };
 
@@ -260,10 +264,21 @@ fn role_card(role: &Role, player: Option<&Player>, lang: Lang, theme: &Theme, cx
     } else {
         BadgeTone::Info
     };
-    let src = if is_attr_verified(role.id) {
-        badge_pill("CONF", BadgeTone::Good, cx)
-    } else {
-        badge_pill("EST", BadgeTone::Muted, cx)
+    let src = match role.src {
+        AttrSrc::Conf => badge_pill(
+            l(
+                lang,
+                "Atributos confirmados (SI / Sortitoutsi)",
+                "Attributes confirmed (SI / Sortitoutsi)",
+            ),
+            BadgeTone::Good,
+            cx,
+        ),
+        AttrSrc::Est => badge_pill(
+            l(lang, "Atributos estimados", "Attributes estimated"),
+            BadgeTone::Muted,
+            cx,
+        ),
     };
     let mut key_row = div().h_flex().flex_wrap().items_center().gap_1().child(
         div()
@@ -885,6 +900,7 @@ pub fn render_tactic_analyse(
 
     // ---------------------------------------------------------------- synergy
     let synergy_panel = render_synergy(app, t, &syn, squad.is_empty(), &theme, cx);
+    let coverage_panel = render_coverage(t, &theme, lang, cx);
 
     let right_col = div()
         .v_flex()
@@ -893,7 +909,8 @@ pub fn render_tactic_analyse(
         .gap_3()
         .child(audit_panel)
         .child(findings_panel)
-        .child(synergy_panel);
+        .child(synergy_panel)
+        .child(coverage_panel);
 
     // ----------------------------------------------------- team instructions
     let ti_panel = render_ti_editor(app, t, &entity, &theme, cx);
@@ -1069,6 +1086,51 @@ fn render_slot_editor(
             )),
     );
 
+    // IP/OOP role-pair synergy.
+    let ps = pair_synergy(&s.ip, &s.oop);
+    let ps_col: Hsla = rgb(if ps.bonus >= 1.0 {
+        GOOD
+    } else if ps.bonus >= 0.0 {
+        WARN
+    } else {
+        CRIT
+    })
+    .into();
+    ed = ed.child(
+        div()
+            .h_flex()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(l(lang, "Sinergia IP/OOP:", "IP/OOP synergy:")),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(with_alpha(ps_col, 0.45))
+                    .bg(with_alpha(ps_col, 0.16))
+                    .text_xs()
+                    .font_bold()
+                    .text_color(ps_col)
+                    .child(format!("{:+.1}", ps.bonus)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(lang.pick(ps.note_pt, ps.note_en)),
+            ),
+    );
+
     // Suitability and best IP roles for this player here.
     if let Some(p) = player {
         let sc = slot_score(p, t, s);
@@ -1114,7 +1176,7 @@ fn render_slot_editor(
 
     // Recommended player instructions.
     if let Some(p) = player {
-        let recs = recommend_pis(p, ri, ro, a.group, lang);
+        let recs = recommend_pis(p, ri, ro, a.group, &s.pis, lang);
         if !recs.is_empty() {
             let mut box_ = div()
                 .v_flex()
@@ -1204,32 +1266,45 @@ fn render_slot_editor(
     );
     if open {
         let mut list = div().v_flex().gap_1();
+        let group = a.group;
         for (j, def) in PLAYER_INSTRUCTIONS.iter().enumerate() {
             let on = s.pis.iter().any(|x| x == def.name);
             let name: &'static str = def.name;
+            // A PI already on the slot stays removable; only unset ones can be blocked.
+            let block = if on { None } else { pi_block_reason(name, group, &s.pis, lang) };
+            let blocked = block.is_some();
+            let mut check = Checkbox::new(("an-pi", j)).checked(on).disabled(blocked);
+            if let Some(reason) = &block {
+                check = check.tooltip(reason.clone());
+            }
             list = list.child(
                 div()
                     .h_flex()
                     .items_start()
                     .gap_2()
-                    .child(Checkbox::new(("an-pi", j)).checked(on).on_click(cx.listener(
-                        move |this, _: &bool, _, cx| {
-                            let Some(slot) = this.state.tactic.slots.get_mut(i) else { return };
-                            if let Some(k) = slot.pis.iter().position(|x| x == name) {
-                                slot.pis.remove(k);
-                            } else {
-                                slot.pis.push(name.to_string());
-                            }
-                            commit_tactic(this, cx);
-                        },
-                    )))
+                    .when(blocked, |d| d.opacity(0.6))
+                    .child(check.on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        let Some(slot) = this.state.tactic.slots.get_mut(i) else { return };
+                        if let Some(k) = slot.pis.iter().position(|x| x == name) {
+                            slot.pis.remove(k);
+                        } else if pi_block_reason(name, group, &slot.pis, lang).is_none() {
+                            slot.pis.push(name.to_string());
+                        } else {
+                            return;
+                        }
+                        commit_tactic(this, cx);
+                    })))
                     .child(
                         div()
+                            .v_flex()
                             .flex_1()
                             .min_w_0()
                             .text_xs()
-                            .text_color(theme.foreground)
-                            .child(format!("{} — {}", pi_name(def.name, lang), tr(lang, def.tip_pt))),
+                            .text_color(if blocked { theme.muted_foreground } else { theme.foreground })
+                            .child(format!("{} — {}", pi_name(def.name, lang), tr(lang, def.tip_pt)))
+                            .when_some(block, |d, reason| {
+                                d.child(div().text_color(rgb(WARN)).child(reason))
+                            }),
                     ),
             );
         }
@@ -1443,6 +1518,116 @@ fn render_synergy(
                 );
             }
         }
+    }
+    p
+}
+
+/// Zone coverage: IP and OOP heat grids (35 zones each), legend, band grades and the role
+/// swaps the model suggests for gaps and congested zones.
+fn render_coverage(
+    t: &Tactic,
+    theme: &Theme,
+    lang: Lang,
+    cx: &mut Context<ArchitectApp>,
+) -> Div {
+    let ip = compute_zone_coverage(t, CoveragePhase::Ip);
+    let oop = compute_zone_coverage(t, CoveragePhase::Oop);
+
+    let map_col = |title: &str, rep: &ZoneCoverageReport, cx: &App| -> Div {
+        let g = rep.band_grades;
+        div()
+            .v_flex()
+            .flex_1()
+            .min_w(px(250.0))
+            .gap_1()
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child(title.to_string()),
+                    )
+                    .child(muted(
+                        format!(
+                            "Def {} · {} {} · {} {}",
+                            g.defense,
+                            l(lang, "Méd", "Mid"),
+                            g.midfield,
+                            l(lang, "Ata", "Att"),
+                            g.attack
+                        ),
+                        theme,
+                    )),
+            )
+            .child(coverage_map(rep, lang, cx))
+    };
+
+    let mut p = panel(cx)
+        .child(panel_title(l(lang, "Cobertura de zonas", "Zone coverage"), cx))
+        .child(muted(
+            l(
+                lang,
+                "Influência de cada jogador (posição + papel) sobre 35 zonas do campo. Zonas vazias ou fracas são espaço sem cobertura; congestionadas têm jogadores a mais.",
+                "Each player’s influence (position + role) over 35 pitch zones. Gap or light zones are uncovered space; crowded zones hold too many players.",
+            ),
+            theme,
+        ))
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .w_full()
+                .items_start()
+                .gap_4()
+                .child(map_col(l(lang, "Com bola (IP)", "In possession (IP)"), &ip, cx))
+                .child(map_col(l(lang, "Sem bola (OOP)", "Out of possession (OOP)"), &oop, cx)),
+        )
+        .child(coverage_legend(lang, cx));
+
+    let swaps: Vec<_> = ip.swaps.iter().take(3).chain(oop.swaps.iter().take(3)).collect();
+    if !swaps.is_empty() {
+        p = p.child(muted(
+            l(lang, "Sugestões de papéis", "Suggested role changes"),
+            theme,
+        ));
+    }
+    for s in swaps {
+        let name = |id: &str| role_by_id(id).map_or_else(|| id.to_string(), |r| role_name(r, lang));
+        let phase = if s.phase == Phase::Ip { "IP" } else { "OOP" };
+        p = p.child(
+            div()
+                .h_flex()
+                .items_start()
+                .gap_3()
+                .child(sev_icon(s.severity))
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(format!(
+                                    "{phase} · {}: {} → {}",
+                                    s.slot,
+                                    name(&s.current_role),
+                                    name(s.suggested_role)
+                                )),
+                        )
+                        .child(div().text_xs().text_color(theme.foreground).child(s.reason(lang))),
+                ),
+        );
     }
     p
 }

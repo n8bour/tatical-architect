@@ -1,5 +1,6 @@
 //! Player suitability scoring, tactic complexity, template suggestions, and training plans.
 
+use crate::data::me_weights::me_weights_for;
 use crate::data::roles::{role_by_id, roles_for};
 use crate::data::tactics_data::{
     slot_info, style_profile, ti_val, TEAM_INSTRUCTIONS, TEMPLATES,
@@ -11,11 +12,71 @@ use crate::types::{
     Role, RoleCandidate, RoleFit, RoleTag, Severity, Side, SlotAssignment, SlotMeta, Tactic,
     TacticSuggestion, TacticSuggestionSlot, TrainingAreaPriority, TrainingIndiv, TrainingPlan,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Weighted role suitability score (0..=100) and attribute coverage (0.0..=1.0).
-/// Key attributes carry weight 2; preferred attributes carry weight 1.
+/// How `role_score` rates a player for a role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FitMode {
+    /// Plain weighted attribute average (key x2, preferred x1).
+    #[default]
+    Pure,
+    /// Pure average plus the FM27 match-engine bonus (Pace/Acceleration etc. weigh more).
+    Me,
+}
+
+static FIT_MODE: AtomicU8 = AtomicU8::new(0);
+
+/// Sets the process-wide mode used by `role_score` (called by the app on load and on settings change).
+pub fn set_fit_mode(mode: FitMode) {
+    FIT_MODE.store(mode as u8, Ordering::Relaxed);
+}
+
+/// Current process-wide mode used by `role_score`.
+pub fn fit_mode() -> FitMode {
+    match FIT_MODE.load(Ordering::Relaxed) {
+        1 => FitMode::Me,
+        _ => FitMode::Pure,
+    }
+}
+
+/// Weighted role suitability score (0..=100) and attribute coverage (0.0..=1.0), honouring the global
+/// [`fit_mode`]. Key attributes carry weight 2; preferred attributes carry weight 1.
 pub fn role_score(p: &impl AttrLookup, role: &Role) -> Option<RoleFit> {
+    role_score_with(p, role, fit_mode())
+}
+
+/// FM27 match-engine bonus in score points (web `scoreRoleFit`): a weighted average of the match-engine
+/// attributes (ME weight x role relevance 1.35 key / 1.1 preferred / 0.75 other), mapped from
+/// `[12 - 8, 12 + 8]` to `[-12, +12]`. Missing attributes are skipped; 0 when none are known.
+fn me_bonus(p: &impl AttrLookup, role: &Role) -> f32 {
+    let is_gk = role.groups.contains(&PosGroup::Gk);
+    let mut num = 0.0_f32;
+    let mut den = 0.0_f32;
+    for spec in me_weights_for(is_gk) {
+        let Some(v) = p.attr(spec.attr) else { continue };
+        let relevance = if role.key.contains(&spec.attr) {
+            1.35
+        } else if role.pref.contains(&spec.attr) {
+            1.1
+        } else {
+            0.75
+        };
+        let w = spec.weight * relevance;
+        num += v.clamp(1.0, 20.0) * w;
+        den += w;
+    }
+    if den == 0.0 {
+        return 0.0;
+    }
+    ((num / den - 12.0) / 8.0) * 12.0
+}
+
+/// Deterministic role fit for an explicit [`FitMode`]. `Pure` is the plain weighted average; `Me` adds the
+/// FM27 match-engine bonus before rounding. The score is clamped to 0..=100.
+pub fn role_score_with(p: &impl AttrLookup, role: &Role, mode: FitMode) -> Option<RoleFit> {
     let mut sum = 0.0_f32;
     let mut weight = 0.0_f32;
     let mut have = 0_usize;
@@ -41,7 +102,11 @@ pub fn role_score(p: &impl AttrLookup, role: &Role) -> Option<RoleFit> {
         return None;
     }
     let avg = sum / weight;
-    let score = (((avg - 1.0) / 19.0) * 100.0).clamp(0.0, 100.0).round() as u8;
+    let mut raw = ((avg - 1.0) / 19.0) * 100.0;
+    if mode == FitMode::Me {
+        raw += me_bonus(p, role);
+    }
+    let score = raw.clamp(0.0, 100.0).round() as u8;
     let coverage = if tot > 0 {
         have as f32 / tot as f32
     } else {
@@ -549,5 +614,77 @@ pub fn training_plan(
         mentors,
         youth,
         cohesion,
+    }
+}
+
+#[cfg(test)]
+mod fit_mode_tests {
+    use super::*;
+    use crate::data::roles::ROLES;
+
+    fn pace_role() -> &'static Role {
+        ROLES
+            .iter()
+            .find(|r| !r.groups.contains(&PosGroup::Gk) && r.key.contains(&Attr::Pac))
+            .expect("a pace-keyed outfield role exists")
+    }
+
+    fn player_with(role: &Role, base: f32, pace: f32) -> Player {
+        let mut p = Player::default();
+        for &k in role.key.iter().chain(role.pref) {
+            p.a.insert(k, base);
+        }
+        p.a.insert(Attr::Pac, pace);
+        p.a.insert(Attr::Acc, pace);
+        p
+    }
+
+    #[test]
+    fn role_score_pure_matches_legacy_formula() {
+        let role = pace_role();
+        let p = player_with(role, 13.0, 15.0);
+        let (mut sum, mut w) = (0.0_f32, 0.0_f32);
+        for &k in role.key {
+            sum += p.a[&k] * 2.0;
+            w += 2.0;
+        }
+        for &k in role.pref {
+            sum += p.a[&k];
+            w += 1.0;
+        }
+        let legacy = (((sum / w - 1.0) / 19.0) * 100.0).clamp(0.0, 100.0).round() as u8;
+        assert_eq!(role_score_with(&p, role, FitMode::Pure).unwrap().score, legacy);
+    }
+
+    #[test]
+    fn role_score_me_rewards_pace_more_than_pure() {
+        let role = pace_role();
+        let fast = player_with(role, 12.0, 18.0);
+        let slow = player_with(role, 12.0, 8.0);
+        let gap = |m| {
+            let f = role_score_with(&fast, role, m).unwrap().score;
+            let s = role_score_with(&slow, role, m).unwrap().score;
+            f as i32 - s as i32
+        };
+        assert!(gap(FitMode::Pure) > 0);
+        assert!(gap(FitMode::Me) > gap(FitMode::Pure));
+    }
+
+    #[test]
+    fn role_score_me_stays_within_bounds() {
+        for role in ROLES.iter() {
+            for v in [1.0, 20.0] {
+                let mut p = Player::default();
+                for &k in role.key.iter().chain(role.pref) {
+                    p.a.insert(k, v);
+                }
+                for a in [Attr::Pac, Attr::Acc, Attr::Sta, Attr::Jum, Attr::Str, Attr::Ant, Attr::Mar, Attr::Agi, Attr::Ref] {
+                    p.a.insert(a, v);
+                }
+                let s = role_score_with(&p, role, FitMode::Me).unwrap().score;
+                assert!(s <= 100, "{} {}", role.id, s);
+                assert_eq!(s == 100, v == 20.0, "{} {}", role.id, s);
+            }
+        }
     }
 }

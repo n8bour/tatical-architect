@@ -4,8 +4,9 @@
 //! generates reasoned Team Instructions, depth chart, and weak-spot report.
 //! Ported 1:1 from `src/core/generator.js`.
 
-use crate::data::{l, role_by_id, roles_for, slot_info, ti_by_key, FORMATIONS};
-use crate::engine::audit::audit_tactic;
+use crate::data::roles::{role_index, ROLES};
+use crate::data::{l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, FORMATIONS};
+use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::insights::sp_aerial;
 use crate::engine::scoring::{foot_factor, pos_factor, role_score, slot_score};
@@ -13,7 +14,7 @@ use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, BenchCandidate, DepthSlot, Expectation, GenProgress,
     GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Mentality, Phase, Player, PosGroup,
-    Role, Side, SlotMeta, Tactic, WeakSpot,
+    PlanStyle, Role, Side, SlotMeta, SynergyLink, SynergyLinkType, SynergyReport, Tactic, WeakSpot,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -83,25 +84,32 @@ pub fn formation_pairs(per_ip: usize) -> Vec<FormationPair> {
 /// Memoized player × role scorer for fast inner-loop coordinate descent.
 struct Scorer<'a> {
     players: &'a [Player],
-    cache: HashMap<(usize, &'static str), f64>,
+    cache: Vec<f64>,
 }
 
 impl<'a> Scorer<'a> {
     fn new(players: &'a [Player]) -> Self {
         Self {
             players,
-            cache: HashMap::with_capacity(players.len() * 32),
+            cache: vec![f64::NAN; players.len() * ROLES.len()],
         }
     }
 
     fn rs(&mut self, pi: usize, role: &'static Role) -> f64 {
-        if let Some(&v) = self.cache.get(&(pi, role.id)) {
-            return v;
+        let Some(ri) = role_index(role) else {
+            return role_score(&self.players[pi], role)
+                .map(|rf| rf.score as f64)
+                .unwrap_or(0.0);
+        };
+        let idx = pi * ROLES.len() + ri;
+        let cached = self.cache[idx];
+        if !cached.is_nan() {
+            return cached;
         }
         let v = role_score(&self.players[pi], role)
             .map(|rf| rf.score as f64)
             .unwrap_or(0.0);
-        self.cache.insert((pi, role.id), v);
+        self.cache[idx] = v;
         v
     }
 
@@ -118,6 +126,70 @@ impl<'a> Scorer<'a> {
         let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
         let ff = foot_factor(p, a, ri) as f64;
         base * pf * ff
+    }
+}
+
+/// Team-plan penalty in fit points (0 = no issue), judged on the XI as a unit rather than slot by slot:
+/// box presence (two real box attackers), creation (2..=3 creators, no single receiver taking most of
+/// the chances) and poor-fit slots (below 50).
+fn team_penalty(sr: &SynergyReport, slot_fits: &[f64]) -> f64 {
+    let mut pen = 2usize.saturating_sub(sr.box_n) as f64 * 15.0;
+    pen += match sr.creators {
+        0 => 15.0,
+        1 => 8.0,
+        2..=3 => 0.0,
+        c => (c - 3) as f64 * 5.0,
+    };
+    let chains: Vec<&SynergyLink> = sr
+        .links
+        .iter()
+        .filter(|l| l.link_type == SynergyLinkType::Chain)
+        .collect();
+    if chains.len() >= 2 {
+        let mut per_receiver: HashMap<&str, usize> = HashMap::new();
+        for l in &chains {
+            *per_receiver.entry(l.to_code.as_str()).or_insert(0) += 1;
+        }
+        let top = per_receiver.values().copied().max().unwrap_or(0);
+        let share = top as f64 / chains.len() as f64;
+        pen += (share - 0.5).max(0.0) * 40.0;
+    }
+    pen += slot_fits.iter().map(|f| (50.0 - f).max(0.0) * 2.0).sum::<f64>();
+    pen
+}
+
+/// Apply the chosen out-of-possession plan on top of the squad-driven instructions.
+/// Line and trigger press move in opposite directions; counter-press only when shapes stay close.
+fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f64, lang: Lang) {
+    let trigger = g.ti.get("trigger").copied().unwrap_or(2);
+    let mut set = |k: &str, v: usize, why: &str| {
+        g.ti.insert(k.to_string(), v);
+        g.reasons.insert(k.to_string(), why.to_string());
+    };
+    match style {
+        PlanStyle::Auto => {}
+        PlanStyle::HighBlock => {
+            set("loe", 2, l(lang, "Plano bloco alto: pressão alta para prender o adversário.", "High block plan: a high press pins the opponent back."));
+            set("dline", 3, l(lang, "Plano bloco alto: linha subida comprime o espaço.", "High block plan: a higher line compresses the space."));
+            if trigger > 2 {
+                set("trigger", 2, l(lang, "Linha subida: pressão por gatilho equilibrada para não abrir as costas.", "Higher line: balanced trigger press so the space in behind stays shut."));
+            }
+            if gap <= SHAPE_GAP_COUNTER_PRESS_MAX {
+                set("def_trans", 2, l(lang, "Plano bloco alto com formas próximas: counter-press.", "High block plan with close shapes: counter-press."));
+            } else {
+                set("def_trans", 1, l(lang, "Formas com e sem bola muito diferentes: counter-press chegaria tarde.", "In- and out-of-possession shapes differ a lot: a counter-press would arrive late."));
+            }
+        }
+        PlanStyle::ShiftingBlock => {
+            set("dline", 3, l(lang, "Plano segurar a linha: linha subida mantém o bloco compacto.", "Hold-the-line plan: a higher line keeps the block compact."));
+            let (v, why) = if exp == Expectation::Low {
+                (0, l(lang, "Plano segurar a linha: bloco baixo.", "Hold-the-line plan: low block."))
+            } else {
+                (1, l(lang, "Plano segurar a linha: bloco médio.", "Hold-the-line plan: mid block."))
+            };
+            set("loe", v, why);
+            set("def_trans", 0, l(lang, "Plano segurar a linha: reagrupa primeiro.", "Hold-the-line plan: regroup first."));
+        }
     }
 }
 
@@ -175,7 +247,13 @@ pub fn generate_tactic(
         .collect();
 
     // ---------- 1. Fast pre-selection across all formation pairs
-    let pairs_all = formation_pairs(3);
+    let pairs_all: Vec<FormationPair> = match cfg.style.oop_shapes() {
+        None => formation_pairs(3),
+        Some(shapes) => formation_pairs(usize::MAX)
+            .into_iter()
+            .filter(|p| shapes.contains(&p.oop))
+            .collect(),
+    };
     let considered = pairs_all.len();
     let mut quick: Vec<(FormationPair, f64)> = Vec::with_capacity(considered);
     for pr in pairs_all {
@@ -270,7 +348,9 @@ pub fn generate_tactic(
 
     let objective = |t: &Tactic, scorer: &mut Scorer<'_>| -> (f64, f64, f64, f64) {
         let mut sum = 0.0f64;
+        let mut pair_sum = 0.0f64;
         let mut wsum = 0.0f64;
+        let mut slot_fits: Vec<f64> = Vec::with_capacity(t.slots.len());
         for s in &t.slots {
             let Some(pid) = s.pid.as_deref() else {
                 continue;
@@ -288,7 +368,12 @@ pub fn generate_tactic(
             };
             let p = &players[pi];
             let w = weight(p);
-            sum += (scorer.fit(pi, &a, &b, ri, ro) + bonus(p)) * w;
+            let fit = scorer.fit(pi, &a, &b, ri, ro);
+            slot_fits.push(fit);
+            sum += (fit + bonus(p)) * w;
+            // Curated IP/OOP pair synergy, in fit points: breaks ties and near-ties between
+            // role pairs without outweighing a clearly better player fit.
+            pair_sum += pair_synergy(ri.id, ro.id).bonus as f64 * w;
             wsum += w;
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
@@ -296,13 +381,66 @@ pub fn generate_tactic(
         let ip_s = *au.scores.get(&AuditCat::Ip).unwrap_or(&0) as f64;
         let oop_s = *au.scores.get(&AuditCat::Oop).unwrap_or(&0) as f64;
         let bal = (ip_s + oop_s) / 2.0;
-        let syn = if w_syn > 0.0 {
-            synergy_report(t, players, lang).score as f64
-        } else {
-            0.0
-        };
-        let v = fit_avg * w_fit + syn * w_syn + bal * w_bal;
+        let sr = synergy_report(t, players, lang);
+        let pen = team_penalty(&sr, &slot_fits);
+        let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
+        let pair_avg = if wsum > 0.0 { pair_sum / wsum } else { 0.0 };
+        let v = (fit_avg + pair_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
         (v, fit_avg, bal, syn)
+    };
+
+    // Team-level local search: the per-slot role search cannot change who plays, so try the best
+    // bench candidates in each slot (not the must-keep players), then swap XI pairs. Accepts only
+    // strict objective gains.
+    let improve = |t: &mut Tactic, scorer: &mut Scorer<'_>| {
+        let (mut best, _, _, _) = objective(&*t, &mut *scorer);
+        for si in 0..t.slots.len() {
+            let Some(cur) = t.slots[si].pid.clone() else {
+                continue;
+            };
+            if must.contains(cur.as_str()) {
+                continue;
+            }
+            let (Some(a), Some(b), Some(ri), Some(ro)) = (
+                slot_info(&t.ip_form, &t.slots[si].ip_code),
+                slot_info(&t.oop_form, &t.slots[si].oop_code),
+                role_by_id(&t.slots[si].ip),
+                role_by_id(&t.slots[si].oop),
+            ) else {
+                continue;
+            };
+            let cands: Vec<usize> = {
+                let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
+                let mut c: Vec<(f64, usize)> = (0..players.len())
+                    .filter(|&pi| !in_xi.contains(players[pi].id.as_str()))
+                    .map(|pi| (scorer.fit(pi, &a, &b, ri, ro), pi))
+                    .collect();
+                c.sort_by(|x, y| y.0.total_cmp(&x.0));
+                c.into_iter().take(4).map(|(_, pi)| pi).collect()
+            };
+            for pi in cands {
+                t.slots[si].pid = Some(players[pi].id.clone());
+                let (v, _, _, _) = objective(&*t, &mut *scorer);
+                if v > best + 1e-9 {
+                    best = v;
+                } else {
+                    t.slots[si].pid = Some(cur.clone());
+                }
+            }
+        }
+        for si in 0..t.slots.len() {
+            for sj in si + 1..t.slots.len() {
+                let (lo, hi) = t.slots.split_at_mut(sj);
+                std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
+                let (v, _, _, _) = objective(&*t, &mut *scorer);
+                if v > best + 1e-9 {
+                    best = v;
+                } else {
+                    let (lo, hi) = t.slots.split_at_mut(sj);
+                    std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
+                }
+            }
+        }
     };
 
     let optimised = shortlist.len();
@@ -363,6 +501,7 @@ pub fn generate_tactic(
             }
             assign(&mut t, &mut scorer);
         }
+        improve(&mut t, &mut scorer);
         let (score_v, fit_avg, bal, syn) = objective(&t, &mut scorer);
         results.push(GeneratedCandidate {
             ip_form: pr.ip.to_string(),
@@ -394,7 +533,8 @@ pub fn generate_tactic(
 
     // ---------- 3. Reasoned Team Instructions + final scoring
     for r in &mut results {
-        let g = generate_tis(&r.tactic, players, exp, lang);
+        let mut g = generate_tis(&r.tactic, players, exp, lang);
+        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
         r.tactic.ti = g.ti;
         r.tactic.ment = g.ment;
         r.reasons = g.reasons;
@@ -1347,7 +1487,19 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
         );
     }
 
-    if press.is_some_and(|v| v >= 13.0) && exp.press_bias() >= 0.0 {
+    let shapes_close = shape_gap(t) <= SHAPE_GAP_COUNTER_PRESS_MAX;
+    if press.is_some_and(|v| v >= 13.0) && exp.press_bias() >= 0.0 && !shapes_close {
+        set(
+            "def_trans",
+            1,
+            l(
+                lang,
+                "Energia para pressionar, mas as formas com e sem bola ficam longe: counter-press chegaria tarde.",
+                "Energy to press, but the in- and out-of-possession shapes are far apart: a counter-press would arrive late.",
+            )
+            .to_string(),
+        );
+    } else if press.is_some_and(|v| v >= 13.0) && exp.press_bias() >= 0.0 {
         set(
             "def_trans",
             2,

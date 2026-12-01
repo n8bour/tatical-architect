@@ -6,20 +6,25 @@ use crate::engine::scoring::slot_score;
 use crate::types::{Lang, Mentality, Phase, Player, SlotAssignment, Tactic, Template};
 use std::collections::BTreeMap;
 
-/// O(n^2 * m) Hungarian algorithm for minimum-cost rectangular assignment (`n <= m`).
+/// O(n^2 * m) Hungarian algorithm for minimum-cost rectangular assignment.
 ///
-/// Returns a vector of length `n` where `res[i]` is the column assigned to row `i`.
+/// Pads virtual columns with `1e12` when `n > cols` or when rows have differing
+/// lengths so it never panics or loops; unmatched rows receive column indices
+/// `>= original_cols`. Returns an empty `Vec` when `cost` is empty or has no
+/// columns (`cols == 0`), otherwise returns a vector of length `n` where `res[i]`
+/// is the column assigned to row `i`.
 pub fn hungarian(cost: &[Vec<f64>]) -> Vec<usize> {
     let n = cost.len();
     if n == 0 {
         return Vec::new();
     }
-    let m = cost[0].len();
-    if m == 0 {
+    let cols = cost.iter().map(|r| r.len()).max().unwrap_or(0);
+    if cols == 0 {
         return Vec::new();
     }
-    debug_assert!(n <= m, "hungarian requires rows ({n}) <= cols ({m})");
+    let m = cols.max(n);
 
+    const VIRTUAL_COST: f64 = 1e12;
     const INF: f64 = 1e18;
     let mut u = vec![0.0_f64; n + 1];
     let mut v = vec![0.0_f64; m + 1];
@@ -40,7 +45,8 @@ pub fn hungarian(cost: &[Vec<f64>]) -> Vec<usize> {
 
             for j in 1..=m {
                 if !used[j] {
-                    let cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+                    let cell = cost[i0 - 1].get(j - 1).copied().unwrap_or(VIRTUAL_COST);
+                    let cur = cell - u[i0] - v[j];
                     if cur < minv[j] {
                         minv[j] = cur;
                         way[j] = j0;
@@ -111,7 +117,10 @@ pub fn match_formations(ip_form: &str, oop_form: &str) -> Vec<(String, String)> 
     a_slots
         .iter()
         .enumerate()
-        .map(|(i, a)| (a.code.to_string(), b_slots[asg[i]].code.to_string()))
+        .filter_map(|(i, a)| {
+            let b = asg.get(i).and_then(|&j| b_slots.get(j))?;
+            Some((a.code.to_string(), b.code.to_string()))
+        })
         .collect()
 }
 
@@ -259,6 +268,90 @@ pub fn auto_pick_xi(t: &mut Tactic, players: &[Player]) {
 
     let asg = hungarian(&cost);
     for (i, s) in t.slots.iter_mut().enumerate() {
-        s.pid = players.get(asg[i]).map(|p| p.id.clone());
+        s.pid = asg
+            .get(i)
+            .and_then(|&j| players.get(j))
+            .map(|p| p.id.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Attr;
+    use std::collections::HashSet;
+
+    #[test]
+    fn hungarian_handles_empty_and_zero_cols() {
+        assert!(hungarian(&[]).is_empty());
+        assert!(hungarian(&[Vec::new(), Vec::new()]).is_empty());
+    }
+
+    #[test]
+    fn hungarian_handles_n_gt_m_and_ragged_rows() {
+        // 3 rows, 2 columns: row 0 prefers col 0, row 2 prefers col 1, row 1 is unmatched (>= 2).
+        let cost = vec![
+            vec![1.0, 100.0],
+            vec![50.0, 50.0],
+            vec![100.0, 2.0],
+        ];
+        let asg = hungarian(&cost);
+        assert_eq!(asg.len(), 3);
+        assert_eq!(asg[0], 0);
+        assert_eq!(asg[2], 1);
+        assert!(asg[1] >= 2);
+
+        // Ragged rows with varying lengths (cols = 2, n = 3).
+        let ragged = vec![
+            vec![1.0],
+            vec![100.0, 2.0],
+            vec![50.0],
+        ];
+        let rasg = hungarian(&ragged);
+        assert_eq!(rasg.len(), 3);
+        assert_eq!(rasg[0], 0);
+        assert_eq!(rasg[1], 1);
+        assert!(rasg[2] >= 2);
+    }
+
+    #[test]
+    fn hungarian_handles_rectangular_n_lt_m() {
+        let cost = vec![
+            vec![10.0, 1.0, 5.0],
+            vec![2.0, 9.0, 6.0],
+        ];
+        let asg = hungarian(&cost);
+        assert_eq!(asg, vec![1, 0]);
+    }
+
+    #[test]
+    fn auto_pick_xi_with_fewer_players_than_slots() {
+        let mut t = new_tactic("4-3-3 DM Wide", "4-4-2", Lang::En);
+        assert_eq!(t.slots.len(), 11);
+
+        let players: Vec<Player> = ["p1", "p2", "p3"]
+            .into_iter()
+            .map(|id| {
+                let mut p = Player {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    ..Player::default()
+                };
+                p.a.insert(Attr::Pas, 15.0);
+                p.a.insert(Attr::Ref, 12.0);
+                p
+            })
+            .collect();
+
+        auto_pick_xi(&mut t, &players);
+
+        let assigned: Vec<&str> = t
+            .slots
+            .iter()
+            .filter_map(|s| s.pid.as_deref())
+            .collect();
+        assert_eq!(assigned.len(), 3);
+        let unique: HashSet<&str> = assigned.into_iter().collect();
+        assert_eq!(unique.len(), 3);
     }
 }
