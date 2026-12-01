@@ -242,21 +242,21 @@ pub fn auto_pick_xi(t: &mut Tactic, players: &[Player]) {
     }
     let n_slots = t.slots.len();
     let n_cols = players.len().max(n_slots);
-    let mut cost: Vec<Vec<f64>> = t
+    let cost: Vec<Vec<f64>> = t
         .slots
         .iter()
         .map(|s| {
-            let mut row: Vec<f64> = players
-                .iter()
-                .map(|p| (100 - slot_score(p, t, s) as i32) as f64)
-                .collect();
+            let mut row = Vec::with_capacity(n_cols);
+            row.extend(
+                players
+                    .iter()
+                    .map(|p| (100 - slot_score(p, t, s) as i32) as f64),
+            );
             row.resize(n_cols, 1000.0);
             row
         })
         .collect();
 
-    // Ensure rectangular dimensions (n_slots <= n_cols)
-    let _ = &mut cost;
     let asg = hungarian(&cost);
     for (i, s) in t.slots.iter_mut().enumerate() {
         s.pid = players.get(asg[i]).map(|p| p.id.clone());

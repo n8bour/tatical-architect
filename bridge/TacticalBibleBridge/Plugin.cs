@@ -76,17 +76,18 @@ namespace TacticalBibleBridge
         internal static readonly Dictionary<string, (DateTime at, string json)> Tap = new();
         internal static string[] TapTypes = { "SetPiece" };
         internal static volatile bool SeqOn;
+        static readonly object SeqLock = new();
         static StreamWriter s_seq;
 
         internal static void Seq(string s)
         {
             if (!SeqOn) return;
-            try { lock (UiChannels) { s_seq ??= new StreamWriter(SeqPath, true, new UTF8Encoding(false)) { AutoFlush = true }; s_seq.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff ") + s); } } catch { }
+            try { lock (SeqLock) { if (!SeqOn) return; s_seq ??= new StreamWriter(SeqPath, true, new UTF8Encoding(false)) { AutoFlush = true }; s_seq.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff ") + s); } } catch { }
         }
 
         static void SetSeq(bool on)
         {
-            lock (UiChannels) { SeqOn = on; if (!on) { try { s_seq?.Dispose(); } catch { } s_seq = null; } }
+            lock (SeqLock) { SeqOn = on; if (!on) { try { s_seq?.Dispose(); } catch { } s_seq = null; } }
         }
 
         internal static readonly Dictionary<ulong, ulong> NodeParent = new();   // UI node tree (key -> parent)
