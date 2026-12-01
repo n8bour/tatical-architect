@@ -1,9 +1,20 @@
 //! Static knowledge base & bilingual EN/PT translation engine (Module A).
 
 pub mod i18n;
+pub mod me_weights;
+pub mod pi_rules;
+pub mod role_pairs;
+pub mod role_profiles;
 pub mod roles;
+pub mod setpiece_routines;
+pub mod sources;
 pub mod tactics_data;
 
+pub use me_weights::{me_weight, MeWeight, FM27_ME_WEIGHTS};
+pub use pi_rules::{
+    pi_allowed, pi_block_reason, pi_conflict_in, pi_conflicts, pi_need, pi_violations, PiViolation,
+    PiViolationKind,
+};
 pub use i18n::{
     l, mentality_name, pi_name, pt_terms, role_name, t, t_name, ti_name, ti_opt_name,
     EN_DICT_ENTRIES, PT_EXACT_ONLY, PT_TERMS,
@@ -12,10 +23,13 @@ pub use roles::{
     attr_from_norm_header, attr_meta, attr_name, default_role, group_name, group_name_pt,
     norm_header, role_by_id, role_fits, roles_for, slot_pos, valid_role, ATTR_META, ROLES,
 };
+pub use role_pairs::{pair_synergy, PairSynergy};
+pub use role_profiles::{role_profile, RoleProfile};
+pub use sources::{source_by_id, Source, ROLE_ATTR_SOURCES, SOURCES};
 pub use tactics_data::{
     formation_by_name, formation_slots, group_of, has_player_instruction, has_tactical_tweak,
-    is_attr_verified, is_wide_cb, mentality_info, mentality_info_pt, side_of, slot_info,
-    style_profile, template_by_id, ti_by_key, ti_label, ti_val, training_area, ATTR_VERIFIED,
+    is_wide_cb, mentality_info, mentality_info_pt, side_of, slot_info,
+    style_profile, template_by_id, ti_by_key, ti_label, ti_val, training_area,
     FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS, STYLE_PROFILES, TACTICAL_TWEAKS,
     TEAM_INSTRUCTIONS, TEMPLATES, TRAINING_AREAS,
 };

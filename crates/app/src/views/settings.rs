@@ -17,6 +17,7 @@ use gpui_kit::*;
 use ta_backend::{
     open_url, pick_folder, pick_open_file, pick_save_file, update_fmsave, PLUGIN_VERSION,
 };
+use ta_core::engine::FitMode;
 use ta_core::types::Lang;
 use ta_core::APP_VERSION;
 
@@ -771,6 +772,60 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                             this.set_dark_mode(false, window, cx);
                                         })),
                                 ),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .v_flex()
+                .gap_1()
+                .pt_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(lang.pick(
+                            "Pontuação de papel: Pura / Motor FM27",
+                            "Role fit scoring: Pure / FM27 match engine",
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(lang.pick(
+                            "No motor FM27, Velocidade e Aceleração pesam mais; o modo Motor FM27 aplica esses pesos às pontuações de papel.",
+                            "Pace and Acceleration weigh more in FM27's engine; the FM27 match engine mode applies those weights to role scores.",
+                        )),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("set-fit-pure")
+                                .small()
+                                .label(lang.pick("Pura", "Pure"))
+                                .when(app.state.fit_mode == FitMode::Pure, |b| b.primary())
+                                .when(app.state.fit_mode != FitMode::Pure, |b| b.outline())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.set_fit_mode(FitMode::Pure);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("set-fit-me")
+                                .small()
+                                .label(lang.pick("Motor FM27", "FM27 match engine"))
+                                .when(app.state.fit_mode == FitMode::Me, |b| b.primary())
+                                .when(app.state.fit_mode != FitMode::Me, |b| b.outline())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.set_fit_mode(FitMode::Me);
+                                    cx.notify();
+                                })),
                         ),
                 ),
         );

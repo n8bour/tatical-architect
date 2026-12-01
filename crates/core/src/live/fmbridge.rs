@@ -832,6 +832,10 @@ impl<T: BridgeTransport> FmbClient<T> {
     pub const PING_TIMEOUT_MS: u64 = 2_500;
     pub const READ_TIMEOUT_MS: u64 = 20_000;
     pub const READ_CHUNK_SIZE: usize = 60;
+    /// Sends per formation move or role change before giving up; FM drops events it gets while still busy.
+    pub const MOVE_ATTEMPTS: usize = 3;
+    /// Read-backs (150 ms apart) after each send before re-sending the event.
+    pub const MOVE_POLLS: usize = 6;
 
     pub fn new(transport: T, lang: Lang) -> Self {
         Self {
@@ -1488,6 +1492,73 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(out)
     }
 
+    /// Send one formation move and wait until FM reports it. FM drops moves that arrive while it is
+    /// still busy with the previous one (most of them when its Tactics screen is closed), so each move
+    /// is read back and re-sent while the slot still sits at `from`. Returns whether it landed.
+    fn move_confirmed(
+        &mut self,
+        c: BridgeContext,
+        p: &str,
+        slot: i32,
+        from: u64,
+        to: u64,
+        in_possession: bool,
+    ) -> Result<bool, BridgeError> {
+        for _attempt in 0..Self::MOVE_ATTEMPTS {
+            let rec = move_record(slot, from, to, in_possession);
+            self.send(FmbIds::TACTIC_MOVE, "TeamTacticReference", p, &rec)?;
+            for _poll in 0..Self::MOVE_POLLS {
+                self.transport.sleep_ms(150);
+                let now = self.read_tactic_slots(c)?;
+                let Some(s) = now.iter().find(|s| s.slot == slot) else {
+                    return Ok(false);
+                };
+                let at = if in_possession { s.ip } else { s.oop };
+                if at == to {
+                    return Ok(true);
+                }
+                if at != from {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Set one slot's role and wait until FM reports it, re-sending while the role read back has not
+    /// changed (see `move_confirmed`). Returns whether FM now holds `bits`.
+    fn role_confirmed(
+        &mut self,
+        c: BridgeContext,
+        p: &str,
+        slot: i32,
+        bits: u64,
+        name: &str,
+        in_possession: bool,
+    ) -> Result<bool, BridgeError> {
+        let role_at = |now: &[BridgeTacticSlotInfo]| {
+            now.iter()
+                .find(|s| s.slot == slot)
+                .and_then(|s| if in_possession { s.ip_role } else { s.oop_role })
+        };
+        let before = role_at(&self.read_tactic_slots(c)?);
+        for _attempt in 0..Self::MOVE_ATTEMPTS {
+            let rec = set_role_record(slot, bits, name, in_possession);
+            self.send(FmbIds::TACTIC_SET_ROLE, "TeamTacticReference", p, &rec)?;
+            for _poll in 0..Self::MOVE_POLLS {
+                self.transport.sleep_ms(150);
+                let at = role_at(&self.read_tactic_slots(c)?);
+                if at == Some(bits) {
+                    return Ok(true);
+                }
+                if at != before {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Read FM's live tactic names from the tactic menu's "Copy Tactic" submenu.
     pub fn tactic_list(&mut self, c: BridgeContext) -> Result<Vec<String>, BridgeError> {
         let p = FmbIds::tactic_pairs(c);
@@ -1624,24 +1695,25 @@ impl<T: BridgeTransport> FmbClient<T> {
                 movers.push(s);
             }
         }
+        let mut ip_ok = 0usize;
         for (i, s) in movers.iter().enumerate() {
             let Some(&to) = free.get(i) else {
                 break;
             };
-            let rec = move_record(s.slot, s.ip, to, true);
-            self.send(FmbIds::TACTIC_MOVE, "TeamTacticReference", &p, &rec)?;
-            self.transport.sleep_ms(150);
+            if self.move_confirmed(c, &p, s.slot, s.ip, to, true)? {
+                ip_ok += 1;
+            }
         }
         done.push(
             self.lang
                 .pick(
                     &format!(
-                        "Formação com bola: {} ({} posições mudadas)",
+                        "Formação com bola: {} ({} posições mudadas, {ip_ok} confirmadas)",
                         t.ip_form,
                         movers.len()
                     ),
                     &format!(
-                        "In-possession formation: {} ({} positions moved)",
+                        "In-possession formation: {} ({} positions moved, {ip_ok} confirmed)",
                         t.ip_form,
                         movers.len()
                     ),
@@ -1694,10 +1766,12 @@ impl<T: BridgeTransport> FmbClient<T> {
             }) {
                 let from = pos[&s];
                 let to = want_oop[&s];
-                let rec = move_record(s, from, to, false);
-                self.send(FmbIds::TACTIC_MOVE, "TeamTacticReference", &p, &rec)?;
-                pos.insert(s, to);
-                moved_oop += 1;
+                if self.move_confirmed(c, &p, s, from, to, false)? {
+                    pos.insert(s, to);
+                    moved_oop += 1;
+                } else {
+                    pos = self.read_tactic_slots(c)?.iter().map(|x| (x.slot, x.oop)).collect();
+                }
             } else {
                 let x = todo[0];
                 let Some(&tmp) = spare
@@ -1707,11 +1781,12 @@ impl<T: BridgeTransport> FmbClient<T> {
                     break;
                 };
                 let from = pos[&x];
-                let rec = move_record(x, from, tmp, false);
-                self.send(FmbIds::TACTIC_MOVE, "TeamTacticReference", &p, &rec)?;
-                pos.insert(x, tmp);
+                if self.move_confirmed(c, &p, x, from, tmp, false)? {
+                    pos.insert(x, tmp);
+                } else {
+                    pos = self.read_tactic_slots(c)?.iter().map(|x| (x.slot, x.oop)).collect();
+                }
             }
-            self.transport.sleep_ms(150);
         }
         let after_oop = self.read_tactic_slots(c)?;
         let ok_oop_pos = after_oop
@@ -1775,9 +1850,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                     }
                     continue;
                 };
-                let rec = set_role_record(fm.slot, spec.bits, spec.en_name, ip);
-                self.send(FmbIds::TACTIC_SET_ROLE, "TeamTacticReference", &p, &rec)?;
-                self.transport.sleep_ms(80);
+                self.role_confirmed(c, &p, fm.slot, spec.bits, spec.en_name, ip)?;
             }
         }
         let after = self.read_tactic_slots(c)?;
@@ -4084,6 +4157,63 @@ mod tests {
         assert_eq!(ti_next_counts.get(&20), Some(&2));
         assert_eq!(ti_prev_counts.get(&6), None);
         assert!(lines.iter().any(|l| l.contains("26 applied") && l.contains("Play for Set Pieces")));
+    }
+
+    // FM drops formation moves it receives while still busy (seen with its Tactics screen closed):
+    // a dropped move must be re-sent until FM reports it, and a slot that never moves is reported.
+    #[test]
+    fn move_confirmed_resends_dropped_moves_and_reports_stuck_slots() {
+        type Shared = (Vec<(i32, u64)>, HashMap<i32, usize>);
+        let state: std::rc::Rc<std::cell::RefCell<Shared>> = std::rc::Rc::new(std::cell::RefCell::new((
+            vec![(1, 256), (9, 2_113_536)],
+            HashMap::new(),
+        )));
+        let st = state.clone();
+        let mock = MockTransport::new(move |cmd, _| {
+            if cmd.contains(&FmbIds::TACTIC_IP_ROLES.to_string()) {
+                let slots: Value = Value::Array(
+                    st.borrow().0.iter().map(|&(s, ip)| slot_rec(s, ip, ip, 0)).collect(),
+                );
+                return Ok(format!("OK {slots}\x1e[]\x1e[]"));
+            }
+            if cmd.starts_with(&format!("SENDJ {} ", FmbIds::TACTIC_MOVE)) {
+                let v: Value = serde_json::from_str(cmd.splitn(5, ' ').nth(4).unwrap()).unwrap();
+                let from_r = FmbClient::<MockTransport>::field(Some(&v), FmbIds::TACTIC_MOVE_FROM);
+                let to_r = FmbClient::<MockTransport>::field(Some(&v), FmbIds::TACTIC_MOVE_TO);
+                let slot = FmbClient::<MockTransport>::num_i32(
+                    FmbClient::<MockTransport>::field(from_r, FmbIds::TACTIC_MOVE_SLOT),
+                    -1,
+                );
+                let to = FmbClient::<MockTransport>::num_u64(
+                    FmbClient::<MockTransport>::field(to_r, FmbIds::TACTIC_MOVE_TO),
+                )
+                .unwrap();
+                let mut s = st.borrow_mut();
+                let n = s.1.entry(slot).or_insert(0);
+                *n += 1;
+                // Slot 1: the first move is dropped, the second lands. Slot 9: never lands.
+                if *n >= 2 && slot == 1 {
+                    if let Some(x) = s.0.iter_mut().find(|x| x.0 == slot) {
+                        x.1 = to;
+                    }
+                }
+                return Ok("OK".into());
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        let c = BridgeContext { manager: 10, team: 20 };
+        let p = FmbIds::tactic_pairs(c);
+        assert!(client.move_confirmed(c, &p, 1, 256, 32, true).unwrap());
+        assert!(!client.move_confirmed(c, &p, 9, 2_113_536, 16_384, true).unwrap());
+        let sends = &state.borrow().1;
+        assert_eq!(sends.get(&1), Some(&2), "dropped move re-sent once");
+        assert_eq!(
+            sends.get(&9),
+            Some(&FmbClient::<MockTransport>::MOVE_ATTEMPTS),
+            "stuck slot gives up after MOVE_ATTEMPTS"
+        );
+        assert_eq!(state.borrow().0[0].1, 32);
     }
 
     #[test]

@@ -2,15 +2,26 @@
 //! 12-category audit, insights, set pieces, and 4-phase synergy.
 
 pub mod audit;
+pub mod coverage;
 pub mod hungarian;
 pub mod insights;
 pub mod parsers;
+pub mod routines;
 pub mod scoring;
 pub mod synergy;
 
 pub use audit::audit_tactic;
+pub use coverage::{
+    classify_zone, compute_zone_coverage, resolve_positions, zone_label, BandGrades,
+    CoveragePhase, ResolvedPlayer, ZoneBand, ZoneCell, ZoneCoverageReport, ZoneRoleSwap,
+    ZoneStatus,
+};
 pub use hungarian::{
     auto_pick_xi, hungarian, match_formations, new_tactic, retarget_tactic, tactic_from_template,
+};
+pub use routines::{
+    evaluate_routine, rank_routines, rank_routines_in, routine_pool, RoleAssignment, RoutineEval,
+    UnmetThreshold,
 };
 pub use insights::{
     bench_and_successors, opponent_report, recommend_pis, set_piece_plan, sp_aerial, sp_captain,
@@ -22,7 +33,8 @@ pub use parsers::{
     parse_squad, surname,
 };
 pub use scoring::{
-    avg_attr, best_roles_for_player, complexity_of, foot_factor, pos_factor, role_score,
+    avg_attr, best_roles_for_player, complexity_of, fit_mode, foot_factor, pos_factor, role_score,
+    role_score_with, set_fit_mode, FitMode,
     slot_score, style_fit, suggest_tactics, training_plan,
 };
 pub use synergy::{
@@ -36,7 +48,8 @@ mod tests {
     use crate::data::tactics_data::{
         has_player_instruction, slot_info, ti_by_key, FORMATIONS, TEMPLATES,
     };
-    use crate::types::{Attr, Lang, Phase, Player, PosGroup, SynergyPhase, Tactic};
+    use crate::data::{pi_allowed, pi_conflict_in, pi_conflicts};
+    use crate::types::{Attr, Lang, Phase, Player, PosGroup, Severity, SynergyPhase, Tactic};
     use std::collections::HashSet;
     use std::path::PathBuf;
 
@@ -238,7 +251,7 @@ mod tests {
         for s in &t.slots {
             let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
             let grp = slot_info(&t.ip_form, &s.ip_code).unwrap().group;
-            let recs = recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, Lang::En);
+            let recs = recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, &s.pis, Lang::En);
             assert!(recs.len() <= 3);
             for rec in recs {
                 assert!(has_player_instruction(rec.pi), "invalid PI {}", rec.pi);
@@ -269,6 +282,7 @@ mod tests {
             role_by_id("poa"),
             role_by_id("cf_oop"),
             PosGroup::St,
+            &[],
             Lang::En,
         );
         assert!(fast_recs.iter().any(|r| r.pi == "Attack the Defensive Line"));
@@ -296,6 +310,50 @@ mod tests {
         assert_eq!(surname("Kevin De Bruyne"), "De Bruyne");
         assert_eq!(surname("Virgil van Dijk"), "van Dijk");
         assert_eq!(surname("Neymar da Silva Júnior"), "da Silva Júnior");
+    }
+
+    // Recommended PIs never break the PI rules, even with PIs already on the slot.
+    #[test]
+    fn insights_recommend_pis_respect_rules() {
+        let me = parse_squad(&read_fixture_text("squad_en.csv"), Lang::En).players;
+        let mut t = tactic_from_template(&TEMPLATES[0]);
+        auto_pick_xi(&mut t, &me);
+        for pre in [None, Some("Hold position"), Some("Get further forward")] {
+            for s in &mut t.slots {
+                s.pis = pre.map(|p| vec![p.to_string()]).unwrap_or_default();
+            }
+            for s in &t.slots {
+                let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
+                let grp = slot_info(&t.ip_form, &s.ip_code).unwrap().group;
+                let recs = recommend_pis(p, role_by_id(&s.ip), role_by_id(&s.oop), grp, &s.pis, Lang::En);
+                for (i, r) in recs.iter().enumerate() {
+                    assert!(pi_allowed(r.pi, grp), "{} not allowed for {}", r.pi, s.ip_code);
+                    assert!(
+                        pi_conflict_in(r.pi, &s.pis).is_none(),
+                        "{} conflicts with existing {:?} at {}",
+                        r.pi,
+                        s.pis,
+                        s.ip_code
+                    );
+                    for o in &recs[i + 1..] {
+                        assert!(!pi_conflicts(r.pi).contains(&o.pi), "{} vs {}", r.pi, o.pi);
+                    }
+                }
+            }
+        }
+    }
+
+    // The audit flags a striker-only PI on a goalkeeper as critical.
+    #[test]
+    fn audit_flags_disallowed_pi_as_critical() {
+        let mut t = tactic_from_template(&TEMPLATES[0]);
+        let gk = t.slots.iter().position(|s| s.ip_code == "GK").unwrap();
+        t.slots[gk].pis = vec!["Target Centre".to_string()];
+        let r = audit_tactic(&t, &[], Lang::En);
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.sev == Severity::Crit && f.title.contains("GK") && f.text.contains("Target Centre")));
     }
 
     // #13: fmsave CSV format

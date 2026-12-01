@@ -8,13 +8,6 @@ use crate::types::{
     Template, TiNeed, TrainingAreaDef,
 };
 
-/// Role IDs whose attribute weights were verified against public FM26 sources.
-pub const ATTR_VERIFIED: &[&str] = &["dlf", "poa", "f9", "iw_ip", "scm", "pfb", "lhk"];
-
-pub fn is_attr_verified(role_id: &str) -> bool {
-    ATTR_VERIFIED.contains(&role_id)
-}
-
 /// All 17 formations with normalized coordinates: x 0(left)..100(right), y 0(own goal)..100(opp goal).
 pub const FORMATIONS: [Formation; 17] = [
     Formation {

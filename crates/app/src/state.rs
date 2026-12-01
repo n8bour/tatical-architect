@@ -11,7 +11,7 @@ use ta_backend::{
     bridge_call, import_legacy_file, latest_save, plugin_status, LegacyBackup, PluginStatus,
     SaveInfo, StateStore,
 };
-use ta_core::engine::new_tactic;
+use ta_core::engine::{new_tactic, set_fit_mode, FitMode};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeStatus, BridgeTransport, Lang, PersistedState,
     Player, ScoutDb, ShortlistEntry, SquadPack, Tactic,
@@ -222,6 +222,10 @@ pub struct StoredAppData {
     pub nav_compact: bool,
     pub collapsed_panels: Vec<String>,
     pub shortlist_uids: Vec<i64>,
+    /// Role-fit scoring mode (`pure` by default, also for state files written before this setting).
+    pub fit_mode: FitMode,
+    /// The Set Pieces "set it up in FM27" popup was closed once (it no longer opens by itself).
+    pub setpiece_guide_seen: bool,
 }
 
 /// The browser build's starting tactic (`newTactic()`): 4-3-3 DM Wide → 4-1-4-1 DM Wide,
@@ -239,6 +243,9 @@ pub struct AppState {
     pub dark_mode: bool,
     pub nav_compact: bool,
     pub collapsed_panels: HashSet<String>,
+    /// Role-fit scoring: pure attribute average or FM27 match-engine weighting.
+    pub fit_mode: FitMode,
+    pub setpiece_guide_seen: bool,
 
     // Domain data
     pub tactic: Tactic,
@@ -302,6 +309,8 @@ impl AppState {
             dark_mode: true,
             nav_compact: false,
             collapsed_panels: HashSet::new(),
+            fit_mode: FitMode::default(),
+            setpiece_guide_seen: false,
             tactic: default_tactic(Lang::En),
             saved_tactics: Vec::new(),
             squad: Vec::new(),
@@ -347,6 +356,9 @@ impl AppState {
         };
         self.nav_compact = stored.nav_compact;
         self.collapsed_panels = stored.collapsed_panels.into_iter().collect();
+        self.fit_mode = stored.fit_mode;
+        set_fit_mode(self.fit_mode);
+        self.setpiece_guide_seen = stored.setpiece_guide_seen;
 
         if !p.tactic.slots.is_empty() {
             self.tactic = p.tactic;
@@ -425,7 +437,16 @@ impl AppState {
             nav_compact: self.nav_compact,
             collapsed_panels,
             shortlist_uids,
+            fit_mode: self.fit_mode,
+            setpiece_guide_seen: self.setpiece_guide_seen,
         }
+    }
+
+    /// Switches the role-fit scoring mode globally and persists it.
+    pub fn set_fit_mode(&mut self, mode: FitMode) {
+        self.fit_mode = mode;
+        set_fit_mode(mode);
+        self.persist();
     }
 
     /// Persists the current state to disk. Logs failures into toast rather than panicking.
@@ -584,6 +605,8 @@ impl AppState {
                     nav_compact,
                     collapsed_panels: collapsed,
                     shortlist_uids: uids,
+                    fit_mode: self.fit_mode,
+                    setpiece_guide_seen: self.setpiece_guide_seen,
                 });
                 self.persist();
                 Ok(self
@@ -598,11 +621,13 @@ impl AppState {
     pub fn wipe_local_data(&mut self) {
         let lang = self.lang;
         let dark = self.dark_mode;
+        let fit_mode = self.fit_mode;
         let store = self.store.clone();
         let _ = std::fs::remove_file(store.path());
         *self = Self::fresh(store);
         self.lang = lang;
         self.dark_mode = dark;
+        self.fit_mode = fit_mode;
         self.persist();
         self.set_toast(
             lang.pick("Dados locais apagados.", "Local data wiped."),

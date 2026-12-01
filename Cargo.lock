@@ -7020,6 +7020,7 @@ dependencies = [
  "serde_json",
  "ta-backend",
  "ta-core",
+ "unicode-segmentation",
 ]
 
 [[package]]
