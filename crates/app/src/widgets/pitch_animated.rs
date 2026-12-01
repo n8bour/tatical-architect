@@ -8,7 +8,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_arrow, paint_canvas_pill, paint_centered_text, paint_circle_fill,
-    paint_ellipse_fill, paint_rect_stroke, parse_css_color, rgba_f32, with_alpha,
+    paint_ellipse_fill, paint_rect_stroke, parse_css_color, rgba_f32, short_surname, with_alpha,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::widgets::common::ToggleStyle;
@@ -64,7 +64,7 @@ pub fn sample_ball(path: &[BallPoint], bu: f32) -> BallSample {
     }
     let seg = path.len() - 1;
     let f = bu.clamp(0.0, 1.0) * seg as f32;
-    let j = (f.floor() as usize).min(seg - 1);
+    let j = (f.floor() as usize).min(seg.saturating_sub(1));
     let r = ease(f - j as f32);
     let a = path[j];
     let b = path[j + 1];
@@ -94,16 +94,6 @@ pub fn sample_ball(path: &[BallPoint], bu: f32) -> BallSample {
         z,
         kind,
     }
-}
-
-fn surname(full: &str) -> String {
-    let parts: Vec<&str> = full.split_whitespace().collect();
-    let s = if parts.len() >= 2 {
-        parts[parts.len() - 1]
-    } else {
-        full.trim()
-    };
-    s.chars().take(11).collect()
 }
 
 /// Interactive 60fps GPUI view managing playback state and canvas hit-testing for `SimModel`.
@@ -150,7 +140,7 @@ impl AnimatedPitchView {
     pub fn sync_squad(&mut self, squad: &[Player]) {
         self.player_names = squad
             .iter()
-            .map(|p| (p.id.clone(), surname(&p.name)))
+            .map(|p| (p.id.clone(), short_surname(&p.name)))
             .collect();
     }
 
@@ -954,5 +944,47 @@ mod tests {
         ];
         let mid_pass = sample_ball(&pass, 0.5);
         assert_eq!(mid_pass.z, 0.0);
+    }
+
+    #[test]
+    fn sample_ball_handles_empty_single_point_and_out_of_range_bu() {
+        let empty = sample_ball(&[], 0.5);
+        assert_eq!(empty.x, 50.0);
+        assert_eq!(empty.y, 50.0);
+        assert_eq!(empty.z, 0.0);
+        assert_eq!(empty.kind, BallKind::Pass);
+
+        let single = [BallPoint {
+            x: 33.0,
+            y: 71.0,
+            kind: BallKind::Curve,
+        }];
+        let single_sample = sample_ball(&single, 0.5);
+        assert_eq!(single_sample.x, 33.0);
+        assert_eq!(single_sample.y, 71.0);
+        assert_eq!(single_sample.z, 0.0);
+        assert_eq!(single_sample.kind, BallKind::Curve);
+
+        let path = [
+            BallPoint {
+                x: 10.0,
+                y: 20.0,
+                kind: BallKind::Pass,
+            },
+            BallPoint {
+                x: 90.0,
+                y: 80.0,
+                kind: BallKind::Pass,
+            },
+        ];
+        let under = sample_ball(&path, -0.5);
+        assert_eq!(under.x, 10.0);
+        assert_eq!(under.y, 20.0);
+        assert_eq!(under.z, 0.0);
+
+        let over = sample_ball(&path, 1.5);
+        assert_eq!(over.x, 90.0);
+        assert_eq!(over.y, 80.0);
+        assert_eq!(over.z, 0.0);
     }
 }

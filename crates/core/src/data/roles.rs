@@ -685,6 +685,21 @@ pub fn role_by_id(id: &str) -> Option<&'static Role> {
     ROLES.iter().find(|r| r.id == id)
 }
 
+/// Return the index of `role` in [`ROLES`] in O(1) when it points into `ROLES`,
+/// falling back to an ID scan otherwise.
+#[inline]
+pub fn role_index(role: &Role) -> Option<usize> {
+    let ptr = (role as *const Role) as usize;
+    let range = ROLES.as_ptr_range();
+    let start = range.start as usize;
+    let end = range.end as usize;
+    let stride = std::mem::size_of::<Role>();
+    if stride > 0 && ptr >= start && ptr < end && (ptr - start) % stride == 0 {
+        return Some((ptr - start) / stride);
+    }
+    ROLES.iter().position(|r| r.id == role.id)
+}
+
 /// Central (`C`) vs off-centre (`S`) slot within a horizontal line (DM/MC/AMC/ST/DC).
 pub fn slot_pos(code: &str) -> Option<SlotConstraint> {
     match code {

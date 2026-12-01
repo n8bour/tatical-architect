@@ -5,6 +5,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_centered_text, paint_circle_fill, paint_rect_stroke, rgba_f32,
+    short_surname,
 };
 use gpui_kit::component::{ActiveTheme, StyledExt};
 use gpui_kit::*;
@@ -48,16 +49,6 @@ fn slot_coords(kind: SetPieceDiagramKind, key: &str) -> Option<(f32, f32)> {
     }
 }
 
-fn short_name(full: &str) -> String {
-    let parts: Vec<&str> = full.split_whitespace().collect();
-    let s = if parts.len() >= 2 {
-        parts[parts.len() - 1]
-    } else {
-        full.trim()
-    };
-    s.chars().take(11).collect()
-}
-
 /// Renders one attacking or defending corner half-pitch diagram via GPUI `canvas()`.
 pub fn setpiece_half_pitch(
     rows: &[SetPieceRole],
@@ -86,7 +77,7 @@ pub fn setpiece_half_pitch(
                 .chars()
                 .take(3)
                 .collect::<String>();
-            let name = short_name(&r.player_name);
+            let name = short_surname(&r.player_name);
             Some((x, y, col, code, name))
         })
         .collect();

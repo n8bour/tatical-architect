@@ -6,7 +6,7 @@
 use crate::state::{BackendBridgeTransport, ToastKind};
 use crate::views::scouting::build_scout_ctx;
 use crate::widgets::common::{
-    head_font, modal_overlay, pal, with_alpha, ToggleStyle, RADIUS,
+    head_font, modal_overlay, pal, truncate_graphemes, with_alpha, ToggleStyle, RADIUS,
 };
 use crate::widgets::profile::profile_heading;
 use crate::ArchitectApp;
@@ -134,7 +134,7 @@ fn nation_label(nations: &HashMap<i32, String>, nid: i32, lang: Lang) -> String 
 }
 
 fn clip_name(s: &str) -> String {
-    s.chars().take(NAME_MAX).collect()
+    truncate_graphemes(s, NAME_MAX)
 }
 
 /// One-click starting points for the form; every field stays editable afterwards.

@@ -8,7 +8,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "5.4.0"
+version = "5.4.1"
 edition = "2021"
 license = "MIT"
 
@@ -21,6 +21,7 @@ rayon = "1"
 postcard = { version = "1", features = ["use-std"] }
 clap = { version = "4", features = ["derive", "env"] }
 rfd = "0.18"
+unicode-segmentation = "1"
 # gpui-kit 0.11 bundles gpui-pre 0.3.14 (with runtime_shaders enabled on gpui_platform,
 # so macOS builds work without full Xcode / xcrun metal) + gpui-component 0.11 + assets.
 # Heavy optional features (tree-sitter-*, syntect, speech, inspector) remain disabled.

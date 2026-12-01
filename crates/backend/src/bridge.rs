@@ -6,13 +6,16 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Default loopback TCP port used by `TacticalBibleBridge.dll`.
 pub const BRIDGE_PORT: u16 = 27029;
 
 /// Maximum single-command byte length allowed on the line protocol.
 pub const MAX_CMD_LEN: usize = 2_000_000;
+
+/// Maximum single-reply byte length allowed on the line protocol.
+pub const MAX_REPLY_LEN: usize = 16 * 1024 * 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,7 +53,7 @@ impl BridgeClient {
     }
 
     fn roundtrip(stream: &mut TcpStream, cmd: &str, timeout_ms: u64) -> Result<String, String> {
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         stream.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
         stream.write_all(b"\n").map_err(|e| e.to_string())?;
@@ -58,9 +61,29 @@ impl BridgeClient {
         let mut buf: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
-            let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("timeout".into());
+            }
+            let _ = stream.set_read_timeout(Some(remaining));
+            let n = match stream.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    return Err("timeout".into());
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             if n == 0 {
                 return Err("closed".into());
+            }
+            if buf.len() + n > MAX_REPLY_LEN {
+                return Err("reply too large".into());
             }
             buf.extend_from_slice(&chunk[..n]);
             if buf.ends_with(b"\n") {
@@ -167,6 +190,45 @@ mod tests {
         thread::sleep(Duration::from_millis(20));
         let r2 = client.call("VERSION", 2000).unwrap();
         assert_eq!(r2, r#"{"version":"0.4.2"}"#);
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn roundtrip_enforces_total_deadline_on_trickling_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            assert_eq!(line, "PING\n");
+
+            // Trickle 1 byte every 35 ms without '\n' for ~1.4s total,
+            // shorter than the 150 ms per-call timeout individually,
+            // so only a strict total deadline stops it.
+            for _ in 0..40 {
+                if s.write_all(b"x").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(35));
+            }
+        });
+
+        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).unwrap();
+        let start = Instant::now();
+        let res = BridgeClient::roundtrip(&mut stream, "PING", 150);
+        let elapsed = start.elapsed();
+        drop(stream);
+
+        assert_eq!(res, Err("timeout".to_string()));
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "roundtrip took {:?}, expected timeout near 150ms",
+            elapsed
+        );
 
         server.join().unwrap();
     }

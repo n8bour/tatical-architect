@@ -53,16 +53,31 @@ namespace TacticalBibleBridge
         public const int Port = 27029;
         const uint KeySession = 1198877028;
 
-        internal static GameInteropSubsystem Interop;
+        const int MaxSeenRefs = 10000;
+        const int MaxNumCache = 4096;
+        internal const int MaxUiChannels = 20000;
+        internal const int MaxNodeParent = 50000;
+        const int MaxTapEntries = 1024;
+        internal const int MaxDataVals = 10000;
+        internal const int MaxDataTargets = 20000;
+
+        internal static readonly object UiLock = new();
+        internal static readonly object DataLock = new();
+        static readonly object TapLock = new();
+        static readonly object PendingLock = new();
+        internal static readonly object EventsLock = new();
+        static readonly object RefsFileLock = new();
+
+        internal static volatile GameInteropSubsystem Interop;
         internal static readonly ConcurrentQueue<Action> MainThread = new();
         internal static readonly List<string> Events = new();
-        internal static bool Recording = true;
-        internal static bool Replaying;
-        internal static readonly Dictionary<string, InteropReference> RefByType = new();   // last object seen per reference type
-        internal static readonly Dictionary<string, string> PairsByType = new();          // its ids (k=v;k=v)
-        internal static readonly Dictionary<string, InteropReference> SeenRefs = new();   // "type|pairs" -> real game object
-        internal static readonly Dictionary<long, TypedValue> NumCache = new();           // game numbers already seen (copies)
-        internal static int SessionId;
+        internal static volatile bool Recording = true;
+        internal static volatile bool Replaying;
+        internal static readonly ConcurrentDictionary<string, InteropReference> RefByType = new();   // last object seen per reference type
+        internal static readonly ConcurrentDictionary<string, string> PairsByType = new();          // its ids (k=v;k=v)
+        internal static readonly ConcurrentDictionary<string, InteropReference> SeenRefs = new();   // "type|pairs" -> real game object
+        internal static readonly ConcurrentDictionary<long, TypedValue> NumCache = new();           // game numbers already seen (copies)
+        internal static volatile int SessionId;
 
         static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FM27TacticalBible");
         static string RefsPath => Path.Combine(Dir, "bridge_refs.txt");
@@ -74,19 +89,20 @@ namespace TacticalBibleBridge
         // (e.g. the set-piece routine), while a channel we open ourselves may get a default. So we remember what the UI got.
         internal static readonly Dictionary<ulong, string> UiChannels = new();   // key -> "type|pairs|prop"
         internal static readonly Dictionary<string, (DateTime at, string json)> Tap = new();
-        internal static string[] TapTypes = { "SetPiece" };
+        internal static volatile string[] TapTypes = { "SetPiece" };
         internal static volatile bool SeqOn;
+        static readonly object SeqLock = new();
         static StreamWriter s_seq;
 
         internal static void Seq(string s)
         {
             if (!SeqOn) return;
-            try { lock (UiChannels) { s_seq ??= new StreamWriter(SeqPath, true, new UTF8Encoding(false)) { AutoFlush = true }; s_seq.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff ") + s); } } catch { }
+            try { lock (SeqLock) { if (!SeqOn) return; s_seq ??= new StreamWriter(SeqPath, true, new UTF8Encoding(false)) { AutoFlush = true }; s_seq.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff ") + s); } } catch { }
         }
 
         static void SetSeq(bool on)
         {
-            lock (UiChannels) { SeqOn = on; if (!on) { try { s_seq?.Dispose(); } catch { } s_seq = null; } }
+            lock (SeqLock) { SeqOn = on; if (!on) { try { s_seq?.Dispose(); } catch { } s_seq = null; } }
         }
 
         internal static readonly Dictionary<ulong, ulong> NodeParent = new();   // UI node tree (key -> parent)
@@ -98,13 +114,13 @@ namespace TacticalBibleBridge
         internal static ulong UiKey(string type, string prop)
         {
             string want = Chan(type, prop.ToString());
-            lock (UiChannels) foreach (var kv in UiChannels) if (ChanOf(kv.Value) == want) return kv.Key;
+            lock (UiLock) foreach (var kv in UiChannels) if (ChanOf(kv.Value) == want) return kv.Key;
             return 0;
         }
 
         static string UiKeys(string filter)
         {
-            lock (UiChannels) return string.Join("\u001e", UiChannels.Where(kv => string.IsNullOrEmpty(filter) || kv.Value.Contains(filter))
+            lock (UiLock) return string.Join("\u001e", UiChannels.Where(kv => string.IsNullOrEmpty(filter) || kv.Value.Contains(filter))
                 .Select(kv => $"{kv.Key:X} {(NodeParent.TryGetValue(kv.Key, out var p) ? p.ToString("X") : "?")} {kv.Value}"));
         }
 
@@ -129,7 +145,7 @@ namespace TacticalBibleBridge
 
         static string DataDump(string filter)
         {
-            lock (DataVals) return string.Join("\u001e", DataVals.Where(kv => string.IsNullOrEmpty(filter) || kv.Value.Contains(filter) || kv.Key == filter)
+            lock (DataLock) return string.Join("\u001e", DataVals.Where(kv => string.IsNullOrEmpty(filter) || kv.Value.Contains(filter) || kv.Key == filter)
                 .Select(kv => kv.Key + " " + kv.Value + " targets=" + string.Join(",", DataTargets.Where(t => t.Value == kv.Key).Select(t => t.Key.ToString("X")))));
         }
 
@@ -149,23 +165,35 @@ namespace TacticalBibleBridge
 
         internal static ulong U(SI.Bindable.Bindings.Key k) => SI.Bindable.Bindings.Key.op_Implicit(ref k);
 
-        internal static bool Tapped(string chan) { foreach (var t in TapTypes) if (chan.Contains(t)) return true; return false; }
+        internal static bool Tapped(string chan)
+        {
+            var types = TapTypes;
+            foreach (var t in types) if (chan.Contains(t)) return true;
+            return false;
+        }
 
         internal static void OnUiData(ulong key, TypedValue v)
         {
             string chan;
-            lock (UiChannels) if (!UiChannels.TryGetValue(key, out chan)) return;
+            lock (UiLock) if (!UiChannels.TryGetValue(key, out chan)) return;
             bool tap = Tapped(chan);
             if (!tap && !SeqOn) return;
             string d;
             try { d = DescribeValue(v, 0); } catch (Exception e) { d = "\"ERR " + Esc(e.Message) + "\""; }
-            if (tap) lock (Tap) Tap[chan] = (DateTime.Now, d);
+            if (tap)
+            {
+                lock (TapLock)
+                {
+                    if (Tap.Count >= MaxTapEntries && !Tap.ContainsKey(chan)) Tap.Clear();
+                    Tap[chan] = (DateTime.Now, d);
+                }
+            }
             if (SeqOn) Seq($"Data {key:X} {chan} {(tap ? d : d.Length > 300 ? d[..300] + "…" : d)}");
         }
 
         static string TapDump(string filter)
         {
-            lock (Tap) return string.Join("\u001e", Tap.Where(kv => string.IsNullOrEmpty(filter) || kv.Key.Contains(filter))
+            lock (TapLock) return string.Join("\u001e", Tap.Where(kv => string.IsNullOrEmpty(filter) || kv.Key.Contains(filter))
                 .OrderBy(kv => kv.Key).Select(kv => kv.Key + "\t" + kv.Value.at.ToString("HH:mm:ss") + "\t" + kv.Value.json));
         }
 
@@ -195,20 +223,52 @@ namespace TacticalBibleBridge
         }
 
         // ------------------------------------------------------------ learning references
+        static void PurgeSessionCaches()
+        {
+            SeenRefs.Clear();
+            NumCache.Clear();
+            RefByType.Clear();
+            lock (TapLock) Tap.Clear();
+            lock (UiLock)
+            {
+                UiChannels.Clear();
+                NodeParent.Clear();
+            }
+        }
+
         internal static void Learn(InteropReference r)
         {
             if (r == null) return;
             try
             {
                 string type = r.GetIl2CppType().FullName;
-                RefByType[type] = r;
                 string pairs = PairsOf(r);
-                lock (SeenRefs) { if (SeenRefs.Count > 30000) SeenRefs.Clear(); SeenRefs[type + "|" + pairs] = r; }
                 var ids = r.m_id;
-                if (ids != null) for (int i = 0; i < ids.Count; i++) if (ids[i].ID == KeySession) SessionId = ids[i].Value;
-                bool isNew = !PairsByType.ContainsKey(type);
-                PairsByType[type] = pairs;
-                if (isNew) File.WriteAllLines(RefsPath, PairsByType.Select(kv => kv.Key + "\t" + kv.Value));
+                if (ids != null)
+                {
+                    for (int i = 0; i < ids.Count; i++)
+                    {
+                        if (ids[i].ID == KeySession)
+                        {
+                            int next = ids[i].Value;
+                            if (SessionId != 0 && next != 0 && next != SessionId)
+                                PurgeSessionCaches();
+                            SessionId = next;
+                        }
+                    }
+                }
+                RefByType[type] = r;
+                if (SeenRefs.Count >= MaxSeenRefs) SeenRefs.Clear();
+                SeenRefs[type + "|" + pairs] = r;
+                bool isNew = PairsByType.TryAdd(type, pairs);
+                if (!isNew) PairsByType[type] = pairs;
+                if (isNew)
+                {
+                    lock (RefsFileLock)
+                    {
+                        File.WriteAllLines(RefsPath, PairsByType.Select(kv => kv.Key + "\t" + kv.Value));
+                    }
+                }
             }
             catch { }
         }
@@ -225,7 +285,11 @@ namespace TacticalBibleBridge
                 {
                     var tv = e.Current.Value;
                     if (tv == null || tv.IsNull || tv.DataType?.FullName != "SI.Core.DynamicNumber") continue;
-                    if (long.TryParse(tv.AsString(), out long n) && !NumCache.ContainsKey(n)) NumCache[n] = TypedValue.CreateCopyFrom(tv);
+                    if (long.TryParse(tv.AsString(), out long n) && !NumCache.ContainsKey(n))
+                    {
+                        if (NumCache.Count >= MaxNumCache) NumCache.Clear();
+                        NumCache[n] = TypedValue.CreateCopyFrom(tv);
+                    }
                 }
             }
             catch { }
@@ -246,7 +310,7 @@ namespace TacticalBibleBridge
                 key.Append(k).Append('=').Append(val);
                 list.Add(new InteropReference.Pair(k, val));
             }
-            lock (SeenRefs) if (SeenRefs.TryGetValue(key.ToString(), out var real)) return real;
+            if (SeenRefs.TryGetValue(key.ToString(), out var real)) return real;
             InteropReference r;
             if (RefByType.TryGetValue(type, out var model)) r = model.MemberwiseClone().Cast<InteropReference>();
             else
@@ -271,9 +335,10 @@ namespace TacticalBibleBridge
         {
             try { var dn = new DynamicNumber(); SetNum(ref dn, n); return TypedValue.CreateValueType<DynamicNumber>(dn); }
             catch (Exception e) { Write("number (method 1): " + e.Message); }
+            if (NumCache.TryGetValue(n, out var c)) return TypedValue.CreateCopyFrom(c);
             try
             {
-                var any = NumCache.Values.FirstOrDefault();
+                var any = NumCache.FirstOrDefault().Value;
                 if (any != null)
                 {
                     var tv = TypedValue.CreateCopyFrom(any);
@@ -282,12 +347,11 @@ namespace TacticalBibleBridge
                 }
             }
             catch (Exception e) { Write("number (method 2): " + e.Message); }
-            if (NumCache.TryGetValue(n, out var c)) return TypedValue.CreateCopyFrom(c);
             throw new Exception("number " + n + " unavailable (change this setting once in FM)");
         }
 
-        static readonly Dictionary<string, System.Type> s_managed = new();
-        static System.Reflection.MethodInfo s_create;
+        static readonly ConcurrentDictionary<string, System.Type> s_managed = new();
+        static volatile System.Reflection.MethodInfo s_create;
 
         /// <summary>Typed value built exactly like the game does (Create&lt;T&gt; with the real type): needed for lists and references.</summary>
         internal static TypedValue TypedRef(Il2CppSystem.Object o)
@@ -475,10 +539,10 @@ namespace TacticalBibleBridge
 
         internal static void OnData(ulong key, TypedValue v)
         {
-            lock (Pending) if (!Pending.ContainsKey(key)) return;
+            lock (PendingLock) if (!Pending.ContainsKey(key)) return;
             string d;
             try { d = DescribeValue(v, 0); } catch (Exception e) { d = "\"ERR " + Esc(e.Message) + "\""; }
-            lock (Pending) Pending[key] = d;
+            lock (PendingLock) if (Pending.ContainsKey(key)) Pending[key] = d;
         }
 
         internal static string Read(string[] reqs, int timeoutMs = 4000, string at = null)
@@ -495,7 +559,7 @@ namespace TacticalBibleBridge
                         var q = reqs[i].Split('|');
                         var r = BuildRef(q[0], q[1] == "-" ? null : q[1]);
                         ulong key = NextKey++;
-                        lock (Pending) Pending[key] = null;
+                        lock (PendingLock) Pending[key] = null;
                         keys[i] = key;
                         var pid = new SI.Bindable.Reference.Core.PropertyID(Prop(q[2]));
                         var k = new SI.Bindable.Bindings.Key(key);
@@ -503,7 +567,7 @@ namespace TacticalBibleBridge
                         if (at == "auto")
                         {
                             ulong ui = UiKey(q[0], Prop(q[2]).ToString()), p = 0;
-                            if (ui != 0) lock (UiChannels) NodeParent.TryGetValue(ui, out p);
+                            if (ui != 0) lock (UiLock) NodeParent.TryGetValue(ui, out p);
                             if (p != 0) parent = new SI.Bindable.Bindings.Key(p);
                         }
                         else if (at != null) parent = new SI.Bindable.Bindings.Key(Convert.ToUInt64(at, 16));
@@ -518,16 +582,16 @@ namespace TacticalBibleBridge
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
                 bool all = true;
-                lock (Pending) for (int i = 0; i < keys.Length; i++) if (keys[i] != 0 && Pending[keys[i]] == null) { all = false; break; }
+                lock (PendingLock) for (int i = 0; i < keys.Length; i++) if (keys[i] != 0 && Pending.TryGetValue(keys[i], out var val) && val == null) { all = false; break; }
                 if (all) break;
                 Thread.Sleep(30);
             }
             var res = new string[reqs.Length];
-            lock (Pending)
+            lock (PendingLock)
                 for (int i = 0; i < keys.Length; i++)
                 {
                     if (keys[i] == 0) { res[i] = err[i]; continue; }
-                    res[i] = Pending[keys[i]] ?? "ERR no reply";
+                    res[i] = (Pending.TryGetValue(keys[i], out var val) ? val : null) ?? "ERR no reply";
                     Pending.Remove(keys[i]);
                 }
             RunOnMain(() => { foreach (var k in keys) if (k != 0) try { var kk = new SI.Bindable.Bindings.Key(k); Interop.CloseChannel(kk); Interop.RemoveNode(kk); } catch { } return "OK"; });
@@ -576,7 +640,7 @@ namespace TacticalBibleBridge
                 case "PING": return Interop != null ? "PONG ready" : "PONG waiting";
                 case "VERSION": return "OK " + Version + " " + FmVersion();
                 case "REFS": return "OK session=" + SessionId + " " + string.Join(" | ", PairsByType.Select(kv => kv.Key + "=" + kv.Value));
-                case "EVENTS": lock (Events) { var s = string.Join("\u001e", Events); Events.Clear(); return "OK " + s; }
+                case "EVENTS": lock (EventsLock) { var s = string.Join("\u001e", Events); Events.Clear(); return "OK " + s; }
                 case "RECORD": Recording = parts.Length > 1 && parts[1] == "1"; return "OK";
                 case "SEQ": SetSeq(parts.Length > 1 && parts[1] == "1"); return "OK " + SeqPath;
                 case "UIKEYS": return "OK " + UiKeys(parts.Length > 1 ? parts[1].Trim() : null);
@@ -595,7 +659,7 @@ namespace TacticalBibleBridge
                     var sd = parts[1].Split(' ', 2);
                     return RunOnMain(() => SetDataCmd(sd[0], sd[1]));
                 case "TAP": return "OK " + TapDump(parts.Length > 1 ? parts[1].Trim() : null);
-                case "TAPON": TapTypes = (parts.Length > 1 ? parts[1] : "SetPiece").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); lock (Tap) Tap.Clear(); return "OK";
+                case "TAPON": TapTypes = (parts.Length > 1 ? parts[1] : "SetPiece").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); lock (TapLock) Tap.Clear(); return "OK";
                 case "READ": return "OK " + Read(parts[1].Split(";;", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                 case "SENDJ":
                     var sj = parts[1].Split(' ', 4);
@@ -693,7 +757,15 @@ namespace TacticalBibleBridge
             {
                 ulong k = Plugin.U(__2);
                 string chan = __0.GetIl2CppType().FullName + "|" + Plugin.PairsOf(__0) + "|" + __1.ID;
-                if (k >> 48 != 0xFB29) lock (Plugin.UiChannels) Plugin.UiChannels[k] = chan;   // 0xFB29… = bridge keys, not the UI
+                if (k >> 48 != 0xFB29)
+                {
+                    lock (Plugin.UiLock)
+                    {
+                        if (Plugin.UiChannels.Count >= Plugin.MaxUiChannels && !Plugin.UiChannels.ContainsKey(k))
+                            Plugin.UiChannels.Clear();
+                        Plugin.UiChannels[k] = chan;   // 0xFB29… = bridge keys, not the UI
+                    }
+                }
                 Plugin.Seq($"OpenChannel {k:X} {chan}");
             }
             catch { }
@@ -703,7 +775,7 @@ namespace TacticalBibleBridge
         [HarmonyPatch(typeof(GameInteropSubsystem), nameof(GameInteropSubsystem.CloseChannel))]
         static void CloseChannel(SI.Bindable.Bindings.Key __0)
         {
-            try { ulong k = Plugin.U(__0); lock (Plugin.UiChannels) Plugin.UiChannels.Remove(k); Plugin.Seq($"CloseChannel {k:X}"); } catch { }
+            try { ulong k = Plugin.U(__0); lock (Plugin.UiLock) Plugin.UiChannels.Remove(k); Plugin.Seq($"CloseChannel {k:X}"); } catch { }
         }
 
         [HarmonyPrefix]
@@ -713,7 +785,12 @@ namespace TacticalBibleBridge
             try
             {
                 ulong k = Plugin.U(__0), p = Plugin.U(__1);
-                lock (Plugin.UiChannels) { if (Plugin.NodeParent.Count > 200000) Plugin.NodeParent.Clear(); Plugin.NodeParent[k] = p; }
+                lock (Plugin.UiLock)
+                {
+                    if (Plugin.NodeParent.Count >= Plugin.MaxNodeParent && !Plugin.NodeParent.ContainsKey(k))
+                        Plugin.NodeParent.Clear();
+                    Plugin.NodeParent[k] = p;
+                }
                 Plugin.Seq($"AddNode {k:X} parent={p:X} prop={__2.ID}");
             }
             catch { }
@@ -727,13 +804,13 @@ namespace TacticalBibleBridge
             try
             {
                 ulong k = Plugin.U(__0);
-                string chan; lock (Plugin.UiChannels) Plugin.UiChannels.TryGetValue(k, out chan);
+                string chan; lock (Plugin.UiLock) Plugin.UiChannels.TryGetValue(k, out chan);
                 string d = Plugin.DescribeValue(__1, 0);
                 Plugin.Seq($"Update {k:X} {chan ?? "?"} {d}");
                 if (!Plugin.Recording || chan == null) return;
                 var parts = chan.Split('|');
                 var rec = "{\"upd\":" + parts[2] + ",\"ref\":\"" + Plugin.Esc(parts[0]) + "\",\"pairs\":\"" + Plugin.Esc(parts[1]) + "\",\"rec\":" + d + "}";
-                lock (Plugin.Events) { Plugin.Events.Add(rec); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
+                lock (Plugin.EventsLock) { Plugin.Events.Add(rec); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
             }
             catch (Exception e) { Plugin.Write("update record error: " + e.Message); }
         }
@@ -742,7 +819,7 @@ namespace TacticalBibleBridge
         [HarmonyPatch(typeof(GameInteropSubsystem), nameof(GameInteropSubsystem.RemoveNode))]
         static void RemoveNode(SI.Bindable.Bindings.Key __0)
         {
-            try { ulong k = Plugin.U(__0); lock (Plugin.UiChannels) Plugin.NodeParent.Remove(k); Plugin.Seq($"RemoveNode {k:X}"); } catch { }
+            try { ulong k = Plugin.U(__0); lock (Plugin.UiLock) Plugin.NodeParent.Remove(k); Plugin.Seq($"RemoveNode {k:X}"); } catch { }
         }
 
         [HarmonyPrefix]
@@ -759,7 +836,7 @@ namespace TacticalBibleBridge
                 var d = Plugin.Describe(__0, __1, __2);
                 Plugin.Seq("SendEvent " + d);
                 if (!Plugin.Recording) return;
-                lock (Plugin.Events) { Plugin.Events.Add(d); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
+                lock (Plugin.EventsLock) { Plugin.Events.Add(d); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
             }
             catch (Exception e) { Plugin.Write("record error: " + e.Message); }
         }
@@ -776,10 +853,15 @@ namespace TacticalBibleBridge
             try
             {
                 string k = Plugin.DK(__0), d = Plugin.DescribeValue(__1, 0);
-                lock (Plugin.DataVals) Plugin.DataVals[k] = d;
+                lock (Plugin.DataLock)
+                {
+                    if (Plugin.DataVals.Count >= Plugin.MaxDataVals && !Plugin.DataVals.ContainsKey(k))
+                        Plugin.DataVals.Clear();
+                    Plugin.DataVals[k] = d;
+                }
                 Plugin.Seq($"SetData {k} {(d.Length > 600 ? d[..600] + "…" : d)}");
                 if (Plugin.Replaying || !Plugin.Recording) return;
-                lock (Plugin.Events) { Plugin.Events.Add("{\"setdata\":\"" + k + "\",\"rec\":" + (d.Length > 4000 ? "\"…\"" : d) + "}"); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
+                lock (Plugin.EventsLock) { Plugin.Events.Add("{\"setdata\":\"" + k + "\",\"rec\":" + (d.Length > 4000 ? "\"…\"" : d) + "}"); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
             }
             catch { }
         }
@@ -788,7 +870,18 @@ namespace TacticalBibleBridge
         [HarmonyPatch(typeof(GameInteropSubsystem), nameof(GameInteropSubsystem.AddData))]
         static void AddData(SI.Bindable.Bindings.DataKey __0)
         {
-            try { string k = Plugin.DK(__0); lock (Plugin.DataVals) Plugin.DataVals[k] = "null"; Plugin.Seq($"AddData {k}"); } catch { }
+            try
+            {
+                string k = Plugin.DK(__0);
+                lock (Plugin.DataLock)
+                {
+                    if (Plugin.DataVals.Count >= Plugin.MaxDataVals && !Plugin.DataVals.ContainsKey(k))
+                        Plugin.DataVals.Clear();
+                    Plugin.DataVals[k] = "null";
+                }
+                Plugin.Seq($"AddData {k}");
+            }
+            catch { }
         }
 
         [HarmonyPrefix]
@@ -798,7 +891,7 @@ namespace TacticalBibleBridge
             try
             {
                 string k = Plugin.DK(__0);
-                lock (Plugin.DataVals) { Plugin.DataVals.Remove(k); foreach (var t in Plugin.DataTargets.Where(t => t.Value == k).Select(t => t.Key).ToList()) Plugin.DataTargets.Remove(t); }
+                lock (Plugin.DataLock) { Plugin.DataVals.Remove(k); foreach (var t in Plugin.DataTargets.Where(t => t.Value == k).Select(t => t.Key).ToList()) Plugin.DataTargets.Remove(t); }
                 Plugin.Seq($"ReleaseData {k}");
             }
             catch { }
@@ -808,7 +901,18 @@ namespace TacticalBibleBridge
         [HarmonyPatch(typeof(GameInteropSubsystem), nameof(GameInteropSubsystem.SetTarget))]
         static void SetTarget(SI.Bindable.Bindings.Key __0, SI.Bindable.Bindings.DataKey __1)
         {
-            try { ulong k = Plugin.U(__0); string d = Plugin.DK(__1); lock (Plugin.DataVals) Plugin.DataTargets[k] = d; Plugin.Seq($"SetTarget {k:X} -> {d}"); } catch { }
+            try
+            {
+                ulong k = Plugin.U(__0); string d = Plugin.DK(__1);
+                lock (Plugin.DataLock)
+                {
+                    if (Plugin.DataTargets.Count >= Plugin.MaxDataTargets && !Plugin.DataTargets.ContainsKey(k))
+                        Plugin.DataTargets.Clear();
+                    Plugin.DataTargets[k] = d;
+                }
+                Plugin.Seq($"SetTarget {k:X} -> {d}");
+            }
+            catch { }
         }
 
         [HarmonyPrefix]
@@ -819,7 +923,7 @@ namespace TacticalBibleBridge
             {
                 Plugin.Seq($"SendSicoreEvent {__0}");
                 if (Plugin.Replaying || !Plugin.Recording) return;
-                lock (Plugin.Events) { Plugin.Events.Add("{\"sicore\":" + __0 + "}"); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
+                lock (Plugin.EventsLock) { Plugin.Events.Add("{\"sicore\":" + __0 + "}"); if (Plugin.Events.Count > 500) Plugin.Events.RemoveAt(0); }
             }
             catch { }
         }

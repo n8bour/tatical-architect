@@ -270,6 +270,22 @@ pub fn rgba_f32(r: f32, g: f32, b: f32, a: f32) -> Hsla {
     rgba((r8 << 24) | (g8 << 16) | (b8 << 8) | a8).into()
 }
 
+/// Truncates `s` to at most `max_graphemes` extended grapheme clusters so combining
+/// diacritics are never detached from their base character.
+pub fn truncate_graphemes(s: &str, max_graphemes: usize) -> String {
+    unicode_segmentation::UnicodeSegmentation::graphemes(s, true)
+        .take(max_graphemes)
+        .collect()
+}
+
+/// Extracts a player's short surname (last whitespace-separated token, or trimmed input)
+/// truncated to 11 grapheme clusters for pitch token labels.
+pub fn short_surname(full: &str) -> String {
+    let trimmed = full.trim();
+    let last = trimmed.split_whitespace().last().unwrap_or("");
+    truncate_graphemes(last, 11)
+}
+
 /// Returns a copy of `color` with alpha scaled by `factor`.
 pub fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {
     color.a = alpha.clamp(0.0, 1.0);
@@ -941,7 +957,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::parse_css_color;
+    use super::{parse_css_color, short_surname, truncate_graphemes};
 
     #[test]
     fn css_color_parser_handles_hex_and_rgba() {
@@ -951,5 +967,50 @@ mod tests {
         assert!((c2.l - 1.0).abs() < 0.01);
         let c3 = parse_css_color("rgba(255,107,90,0.5)");
         assert!((c3.a - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn truncate_graphemes_handles_ascii_precomposed_and_combining_marks() {
+        assert_eq!(truncate_graphemes("Fernandes", 11), "Fernandes");
+        assert_eq!(truncate_graphemes("Alexandropoulos", 11), "Alexandropo");
+
+        // Precomposed accents stay intact
+        assert_eq!(truncate_graphemes("Gonçalves", 11), "Gonçalves");
+        assert_eq!(truncate_graphemes("Müller", 11), "Müller");
+        assert_eq!(truncate_graphemes("Gonçalves", 4), "Gonç");
+
+        // Combining diacritics are never detached from their base character
+        let combined_goncalves = "Gonc\u{0327}alves";
+        assert_eq!(truncate_graphemes(combined_goncalves, 11), combined_goncalves);
+        assert_eq!(truncate_graphemes(combined_goncalves, 4), "Gonc\u{0327}");
+        assert_eq!(truncate_graphemes(combined_goncalves, 3), "Gon");
+
+        let combined_muller = "Mu\u{0308}ller";
+        assert_eq!(truncate_graphemes(combined_muller, 11), combined_muller);
+        assert_eq!(truncate_graphemes(combined_muller, 2), "Mu\u{0308}");
+
+        // Boundary check: 11th grapheme has a combining mark (12 scalar values, 11 graphemes)
+        let boundary = "abcdefghijk\u{0301}lmn";
+        assert_eq!(truncate_graphemes(boundary, 11), "abcdefghijk\u{0301}");
+    }
+
+    #[test]
+    fn short_surname_extracts_last_word_and_truncates_by_grapheme() {
+        assert_eq!(short_surname(""), "");
+        assert_eq!(short_surname("   "), "");
+        assert_eq!(short_surname("  Neymar  "), "Neymar");
+        assert_eq!(short_surname("Bruno Fernandes"), "Fernandes");
+        assert_eq!(short_surname("Pedro Gonçalves"), "Gonçalves");
+        assert_eq!(short_surname("Thomas Müller"), "Müller");
+        assert_eq!(short_surname("Pedro Gonc\u{0327}alves"), "Gonc\u{0327}alves");
+        assert_eq!(short_surname("  Thomas   Mu\u{0308}ller  "), "Mu\u{0308}ller");
+        assert_eq!(
+            short_surname("Kostas Papadopoulo\u{0301}s"),
+            "Papadopoulo\u{0301}"
+        );
+        assert_eq!(
+            short_surname("Test Abcdefghijk\u{0301}lmn"),
+            "Abcdefghijk\u{0301}"
+        );
     }
 }

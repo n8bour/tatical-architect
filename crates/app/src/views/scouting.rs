@@ -6,7 +6,7 @@
 use crate::state::{non_empty, BackendBridgeTransport, ToastKind};
 use crate::widgets::common::{
     collapsible_card, empty_state_card, fmt_money, head_font, page_title, pal,
-    panel, score_color, sort_header,
+    panel, score_color, sort_header, truncate_graphemes,
 };
 use crate::widgets::profile::{
     attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
@@ -85,7 +85,7 @@ impl ScoutingInputs {
         subs.push(cx.subscribe(&focus_name, |this, entity, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change | InputEvent::Blur) {
                 if let Some(m) = &mut this.scout_ui.focus_modal {
-                    m.name = entity.read(cx).value().chars().take(25).collect();
+                    m.name = truncate_graphemes(&entity.read(cx).value(), 25);
                 }
             }
         }));

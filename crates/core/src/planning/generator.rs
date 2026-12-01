@@ -4,6 +4,7 @@
 //! generates reasoned Team Instructions, depth chart, and weak-spot report.
 //! Ported 1:1 from `src/core/generator.js`.
 
+use crate::data::roles::{role_index, ROLES};
 use crate::data::{l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, FORMATIONS};
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
@@ -83,25 +84,32 @@ pub fn formation_pairs(per_ip: usize) -> Vec<FormationPair> {
 /// Memoized player × role scorer for fast inner-loop coordinate descent.
 struct Scorer<'a> {
     players: &'a [Player],
-    cache: HashMap<(usize, &'static str), f64>,
+    cache: Vec<f64>,
 }
 
 impl<'a> Scorer<'a> {
     fn new(players: &'a [Player]) -> Self {
         Self {
             players,
-            cache: HashMap::with_capacity(players.len() * 32),
+            cache: vec![f64::NAN; players.len() * ROLES.len()],
         }
     }
 
     fn rs(&mut self, pi: usize, role: &'static Role) -> f64 {
-        if let Some(&v) = self.cache.get(&(pi, role.id)) {
-            return v;
+        let Some(ri) = role_index(role) else {
+            return role_score(&self.players[pi], role)
+                .map(|rf| rf.score as f64)
+                .unwrap_or(0.0);
+        };
+        let idx = pi * ROLES.len() + ri;
+        let cached = self.cache[idx];
+        if !cached.is_nan() {
+            return cached;
         }
         let v = role_score(&self.players[pi], role)
             .map(|rf| rf.score as f64)
             .unwrap_or(0.0);
-        self.cache.insert((pi, role.id), v);
+        self.cache[idx] = v;
         v
     }
 
