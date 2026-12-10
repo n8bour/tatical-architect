@@ -7011,7 +7011,7 @@ dependencies = [
 
 [[package]]
 name = "ta-app"
-version = "5.4.0"
+version = "5.4.2"
 dependencies = [
  "gpui-kit",
  "gpui-pre-apple",
@@ -7025,7 +7025,7 @@ dependencies = [
 
 [[package]]
 name = "ta-backend"
-version = "5.4.0"
+version = "5.4.2"
 dependencies = [
  "rfd",
  "serde",
@@ -7034,7 +7034,7 @@ dependencies = [
 
 [[package]]
 name = "ta-bridge"
-version = "5.4.0"
+version = "5.4.2"
 dependencies = [
  "clap",
  "serde_json",
@@ -7044,7 +7044,7 @@ dependencies = [
 
 [[package]]
 name = "ta-core"
-version = "5.4.0"
+version = "5.4.2"
 dependencies = [
  "flate2",
  "postcard",
