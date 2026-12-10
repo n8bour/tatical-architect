@@ -109,8 +109,8 @@ Diagnostics (0.3+): `READAT <parentHex|auto> …` (read under FM's own screen no
 1. Launch FM; check `BepInEx\LogOutput.log` and `bridge.log` — the plugin must load.
 2. Settings › Integrations › *Check connection* → "connected", FM version shown.
 3. On a **test save**: *Place my XI in FM* and compare with the game's tactic screen.
-4. If it fails: send `EVENTS`, do the action by hand in FM, compare the ids FM sent with `FMB_IDS` in `src/ui/fmbridge.js`
-   (every event/property/key id lives in that one block) and update them.
+4. If it fails: send `EVENTS`, do the action by hand in FM, compare the ids FM sent with `FmbIds` in
+   `crates/core/src/live/fmbridge.rs` (every event/property/key id lives there) and update them.
 
 ## Capturing a new action
 Settings › Integrations › Tactical Bible Bridge › **Record an action in FM** → change *one* option by hand in FM →
@@ -241,7 +241,8 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 ### Tactic › Apply in FM (verified on FM's screen, plugin 0.4.2)
 - Left/right of a central pair: **left = 2^20, right = 2^21** (DCL = 16 + 1048576).
 - Role event `1467503190` works in and out of possession (`1265792339` True/False); role bits are 64-bit (plugin ≥ 0.4.2).
-  Read back: IP role = `930166885`[slot].`1698852728`; OOP role = `1798391651`[slot].`1349481322` minus the flags 2^20..2^23.
+  Read back: IP role = `930166885`[slot].`1698852728`; OOP role = `1798391651`.`1417167458`[slot].`1349481322` minus the flags 2^21..2^23
+  (since FM27 27.2.0 `1798391651` is a record and the slot list sits in its entry `1417167458`; before that it was the list itself).
   The app's role → FM bits table is `FMB_IDS.tactic.roles` (68 of 77 roles; the others weren't on the positions clicked).
 - Team instructions: event `862931569` = › next option, `1249276755` = ‹ previous; value = instruction id (1–30). The arrows
   stop at the ends, and FM drops presses that arrive too fast (150 ms between presses). Table: `FMB_IDS.tactic.ti`
