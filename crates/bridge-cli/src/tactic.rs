@@ -583,7 +583,7 @@ fn set_role(ctx: &mut Ctx, slot: i32, role: &str, oop: bool, name: Option<&str>)
     let res = ctx.fmb.read(&[(ty, &pairs, FmbIds::TACTIC_IP_ROLES), (ty, &pairs, FmbIds::TACTIC_OOP_ROLES)])?;
     let get = |i: usize| res.get(i).and_then(Option::as_ref);
     let ip = role_of(get(0), slot, FmbIds::TACTIC_IP_ROLE);
-    let oop_raw = role_of(get(1), slot, FmbIds::TACTIC_OOP_ROLE);
+    let oop_raw = role_of(Fmb::field(get(1), FmbIds::TACTIC_OOP_ROLE_LIST), slot, FmbIds::TACTIC_OOP_ROLE);
     if ip.is_none() && oop_raw.is_none() {
         return Err(CliError(format!("slot {slot} is in neither of FM's role lists")));
     }
