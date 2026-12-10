@@ -201,7 +201,9 @@ impl FmbIds {
     pub const TACTIC_OOP_POS: i64 = 927_294_289;
     pub const TACTIC_IP_ROLES: i64 = 930_166_885;
     pub const TACTIC_IP_ROLE: i64 = 1_698_852_728;
+    /// OOP roles: since FM27 27.2.0 a record whose `TACTIC_OOP_ROLE_LIST` entry holds the per-slot list.
     pub const TACTIC_OOP_ROLES: i64 = 1_798_391_651;
+    pub const TACTIC_OOP_ROLE_LIST: i64 = 1_417_167_458;
     pub const TACTIC_OOP_ROLE: i64 = 1_349_481_322;
     /// OOP role field carries side flags in bits 21..=23 (bit 20 is Central Midfielder).
     pub const TACTIC_OOP_ROLE_SIDE_MASK: u64 = 2_097_152 | 4_194_304 | 8_388_608;
@@ -1470,7 +1472,8 @@ impl<T: BridgeTransport> FmbClient<T> {
                 ip_r.insert(slot, bits);
             }
         }
-        for r in Self::items(res.get(2).and_then(|v| v.as_ref())) {
+        let oop_list = Self::field(res.get(2).and_then(|v| v.as_ref()), FmbIds::TACTIC_OOP_ROLE_LIST);
+        for r in Self::items(oop_list) {
             let slot = Self::num_i32(Self::field(Some(r), FmbIds::TACTIC_SLOT_IDX), -1);
             if let Some(raw) = Self::num_u64(Self::field(Some(r), FmbIds::TACTIC_OOP_ROLE)) {
                 oop_r.insert(slot, raw & !FmbIds::TACTIC_OOP_ROLE_SIDE_MASK);
@@ -3990,9 +3993,14 @@ mod tests {
                 let ip_j: Value = Value::Array(
                     borrow.0.iter().map(|s| role_rec(s.slot, FmbIds::TACTIC_IP_ROLE, s.ip_role)).collect(),
                 );
-                let oop_j: Value = Value::Array(
-                    borrow.0.iter().map(|s| role_rec(s.slot, FmbIds::TACTIC_OOP_ROLE, s.oop_role_raw)).collect(),
-                );
+                let oop_j = json!({
+                    "type": "SI.Bindable.DynamicReference",
+                    "entries": [[
+                        FmbIds::TACTIC_OOP_ROLE_LIST,
+                        "System.Collections.Generic.List`1",
+                        borrow.0.iter().map(|s| role_rec(s.slot, FmbIds::TACTIC_OOP_ROLE, s.oop_role_raw)).collect::<Vec<_>>(),
+                    ]],
+                });
                 return Ok(format!("OK {slots_j}\x1e{ip_j}\x1e{oop_j}"));
             }
             if cmd.contains(&FmbIds::PROP_SELECTION.to_string()) {

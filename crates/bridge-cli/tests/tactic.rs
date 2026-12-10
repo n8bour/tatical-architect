@@ -79,17 +79,21 @@ fn read_prop(slots: &[FakeSlot], request: &str) -> String {
                 })
                 .collect(),
         ),
-        FmbIds::TACTIC_OOP_ROLES => list(
-            slots
-                .iter()
-                .map(|s| {
-                    record(vec![
-                        json!([FmbIds::TACTIC_SLOT_IDX, NUM, s.slot.to_string()]),
-                        json!([FmbIds::TACTIC_OOP_ROLE, NUM, s.oop_role_raw.to_string()]),
-                    ])
-                })
-                .collect(),
-        ),
+        FmbIds::TACTIC_OOP_ROLES => record(vec![json!([
+            FmbIds::TACTIC_OOP_ROLE_LIST,
+            "System.Collections.Generic.List`1",
+            list(
+                slots
+                    .iter()
+                    .map(|s| {
+                        record(vec![
+                            json!([FmbIds::TACTIC_SLOT_IDX, NUM, s.slot.to_string()]),
+                            json!([FmbIds::TACTIC_OOP_ROLE, NUM, s.oop_role_raw.to_string()]),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ])]),
         FmbIds::TACTIC_MENTALITY => mentality_record(),
         FmbIds::TACTIC_NAME => json!("Test tactic"),
         FmbIds::PROP_SELECTION | FmbIds::PROP_TRAINING_PLAYERS => json!([]),
