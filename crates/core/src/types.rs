@@ -1118,6 +1118,134 @@ pub struct TrainingPlan {
     pub cohesion: bool,
 }
 
+/// Weekly fixture density / season phase used by the training optimizer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ScheduleMode {
+    PreSeason,
+    #[default]
+    OneMatch,
+    TwoMatches,
+    NoMatch,
+}
+
+/// FM27 individual training intensity setting.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrainingIntensity {
+    Automatic,
+    Half,
+    Normal,
+    Double,
+    NoPitchOrGym,
+}
+
+impl TrainingIntensity {
+    pub const fn fm_id(self) -> i32 {
+        match self {
+            Self::Automatic => -1,
+            Self::Half => 0,
+            Self::Normal => 1,
+            Self::Double => 2,
+            Self::NoPitchOrGym => 9,
+        }
+    }
+
+    pub const fn fm_label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Half => "Half Intensity",
+            Self::Normal => "Normal Intensity",
+            Self::Double => "Double Intensity",
+            Self::NoPitchOrGym => "No pitch or gym work",
+        }
+    }
+}
+
+/// Static specification of an FM27 Additional Focus training pack.
+#[derive(Copy, Clone, Debug)]
+pub struct AdditionalFocusSpec {
+    pub id: i32,
+    pub en: &'static str,
+    pub pt: &'static str,
+    pub attrs: &'static [Attr],
+}
+
+/// Static specification of an FM27 calendar training session.
+#[derive(Copy, Clone, Debug)]
+pub struct TrainingSessionSpec {
+    pub id: i32,
+    pub category: i32,
+    pub en: &'static str,
+    pub pt: &'static str,
+}
+
+/// Individual training recommendation for one squad player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndividualTrainingRec {
+    pub player_id: String,
+    pub player_name: String,
+    pub is_starter: bool,
+    pub slot_code: String,
+    pub ip_role_id: &'static str,
+    pub oop_role_id: &'static str,
+    pub oop_training_id: i32,
+    pub oop_training_label: &'static str,
+    pub focus_id: i32,
+    pub focus_en: &'static str,
+    pub focus_pt: &'static str,
+    pub weak_attrs: Vec<(Attr, u8)>,
+    pub intensity: TrainingIntensity,
+    pub reason: String,
+}
+
+/// FM27 Rest/Condition intensity tier rule (`tier` 0..=4 from Very Low to Peak).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestConditionRule {
+    pub tier: i32,
+    pub intensity_id: i32,
+    pub intensity_label: &'static str,
+    pub reason: String,
+}
+
+/// One player assigned to a recommended mentoring group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentoringMember {
+    pub player_id: String,
+    pub player_name: String,
+    pub is_mentor: bool,
+    pub age: u8,
+    pub prof: Option<u8>,
+    pub det: Option<u8>,
+}
+
+/// Recommended mentoring group of 3-5 players by tactical unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentoringGroupRec {
+    pub name: String,
+    pub unit: &'static str,
+    pub members: Vec<MentoringMember>,
+    pub reason: String,
+}
+
+/// One day (`0..7`, Mon..Sun) in the optimized weekly training schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeeklyDayPlan {
+    pub day_idx: usize,
+    pub sessions: [i32; 3],
+}
+
+/// Complete FM27 training optimization plan for squad, schedule, rest, and mentoring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptimizedTrainingPlan {
+    pub mode: ScheduleMode,
+    pub areas: Vec<TrainingAreaPriority>,
+    pub week: Vec<WeeklyDayPlan>,
+    pub rest_rules: Vec<RestConditionRule>,
+    pub individual: Vec<IndividualTrainingRec>,
+    pub mentoring_groups: Vec<MentoringGroupRec>,
+    pub unsafe_mentors: Vec<String>,
+    pub cohesion_needed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiRecommendation {
     pub pi: &'static str,
@@ -2575,6 +2703,88 @@ pub struct BridgeFocusRequest {
 pub struct BridgeRecording {
     pub on: bool,
     pub out: String,
+}
+
+/// Per-category assignment capability and star rating for one live FM27 coach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeCoachCategory {
+    pub cat_id: i32,
+    pub can_assign: bool,
+    pub is_assigned: bool,
+    pub stars: i32,
+}
+
+/// One coach entry read from FM27's live Coaching Assignments screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeCoachEntry {
+    pub person_id: i64,
+    pub internal_id: i64,
+    pub name: String,
+    pub categories: Vec<BridgeCoachCategory>,
+}
+
+/// Live FM27 coach assignments snapshot across coaching categories.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct BridgeCoachAssignments {
+    pub coaches: Vec<BridgeCoachEntry>,
+    pub workloads: Vec<(i32, i32)>,
+    pub best_stars: Vec<(i32, i32)>,
+}
+
+/// Single coach-to-category assignment toggle emitted by `optimize_coach_assignments`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoachCategoryChange {
+    pub coach_internal_id: i64,
+    pub coach_name: String,
+    pub cat_id: i32,
+    pub assign: bool,
+}
+
+/// Optimized coaching assignment plan and minimal diff against live assignments.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CoachAssignmentPlan {
+    pub changes: Vec<CoachCategoryChange>,
+    pub covered_categories: usize,
+    pub total_categories: usize,
+    pub notes: Vec<String>,
+}
+
+/// One live FM27 training calendar slot (Morning, Afternoon, or Extra).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeCalendarSlot {
+    pub slot_idx: i32,
+    pub can_edit: bool,
+    pub session_id: i32,
+    pub session_name: String,
+    pub category_id: i32,
+}
+
+/// One live FM27 training calendar day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeCalendarDay {
+    pub date: String,
+    pub day_name: String,
+    pub is_match_day: bool,
+    pub slots: Vec<BridgeCalendarSlot>,
+}
+
+/// Single calendar slot replacement emitted by `build_calendar_week_edits`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarSlotEdit {
+    pub date: String,
+    pub slot_idx: i32,
+    pub current_session_id: i32,
+    pub new_session_id: i32,
+}
+
+/// Summary of applying one training section through the FM27 bridge.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct BridgeTrainingApplySummary {
+    pub section: String,
+    pub applied: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub notes: Vec<String>,
 }
 
 // ============================================================================

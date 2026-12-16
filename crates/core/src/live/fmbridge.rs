@@ -6,13 +6,16 @@
 //! `EVENTS` / `RECORD` commands (do the action by hand in FM, then read what FM sent).
 
 use crate::types::{
-    Attr, AttrLookup, BridgeContext, BridgeError, BridgeFocusArea, BridgeFocusItem,
-    BridgeFocusPosition, BridgeFocusRequest,
-    BridgeLivePerson, BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption,
-    BridgeRoutineSlot, BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult,
-    BridgeShortlistResult, BridgeSlot, BridgeSquadResult, BridgeStatus, BridgeTacticSlotInfo,
-    BridgeTacticState, BridgeTransport, BridgeXiResult, Foot, Lang, Player, PlayerMeta, PosGroup,
-    SetPiecePlan, ShortlistEntry, SlotAssignment, Tactic,
+    Attr, AttrLookup, BridgeCalendarDay, BridgeCalendarSlot, BridgeCoachAssignments,
+    BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFocusArea,
+    BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest, BridgeLivePerson,
+    BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption, BridgeRoutineSlot,
+    BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeShortlistResult,
+    BridgeSlot, BridgeSquadResult, BridgeStatus, BridgeTacticSlotInfo, BridgeTacticState,
+    BridgeTrainingApplySummary, BridgeTransport, BridgeXiResult, CalendarSlotEdit,
+    CoachAssignmentPlan, Foot, IndividualTrainingRec, Lang, MentoringGroupRec, Player, PlayerMeta,
+    PosGroup, RestConditionRule, SetPiecePlan, ShortlistEntry, SlotAssignment, Tactic,
+    TrainingIntensity,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -82,6 +85,15 @@ impl FmbIds {
     pub const PAIR_TYPE_SEARCH: i64 = 98;
     pub const PAIR_TYPE_TACTIC: i64 = 126;
     pub const PAIR_TYPE_TRAINING: i64 = 128;
+    pub const PAIR_TYPE_PLAYER_TRAINING: i64 = 77;
+    pub const PAIR_TYPE_MENTORING_GROUP: i64 = 65;
+    pub const PAIR_TYPE_CALENDAR: i64 = 9;
+    pub const PAIR_PT_PLAYER_KEY: i64 = 1_348_825_715;
+    pub const PAIR_PT_FLAG_KEY: i64 = 1_416_196_963;
+    pub const PAIR_PT_FLAG_VAL: i64 = 1;
+    pub const PAIR_MG_GROUP_KEY: i64 = 1_835_493_732;
+    pub const PAIR_CAL_MODE_KEY: i64 = 825_241_632;
+    pub const PAIR_CAL_MODE_TRAINING: i64 = 1;
 
     // ---- Top-level properties & events ----
     pub const PROP_NAME: i64 = 1_851_878_757;
@@ -103,9 +115,12 @@ impl FmbIds {
 
     // ---- Reference types & context keys ----
     pub const REF_TEAM_TRAINING: &'static str = "FM.UI.TeamTrainingReference";
+    pub const REF_PLAYER_TRAINING: &'static str = "FM.UI.PlayerTrainingReference";
+    pub const REF_MENTORING_GROUP: &'static str = "FM.UI.MentoringGroupReference";
     pub const REF_TACTIC: &'static str = "FM.UI.TeamTacticReference";
     pub const REF_CALENDAR: &'static str = "FM.UI.CalendarReference";
     pub const REF_PERSON: &'static str = "FM.UI.PersonReference";
+    pub const REF_TEAM: &'static str = "FM.UI.TeamReference";
 
     pub const REF_TEAM_TRAINING_MANAGER: i64 = 1_348_620_377;
     pub const REF_TEAM_TRAINING_TEAM: i64 = 1_416_914_273;
@@ -579,6 +594,115 @@ impl FmbIds {
         (16_384, "ST"),
     ];
 
+    // ---- Training: Individual (`FM.UI.PlayerTrainingReference`) ----
+    pub const PT_PROP_FOCUS: i64 = 1_347_709_286;
+    pub const PT_PROP_POS: i64 = 1_347_707_238;
+    pub const PT_PROP_OOP: i64 = 1_180_201_071;
+    pub const PT_PROP_INTENSITY: i64 = 1_347_709_266;
+    pub const PT_PROP_POS_OPTIONS: i64 = 1_783_903_061;
+    pub const PT_PROP_FOCUS_OPTIONS: i64 = 1_517_642_830;
+    pub const PT_PROP_INTENSITY_OPTIONS: i64 = 1_751_213_675;
+    pub const PT_PROP_WORKLOAD: i64 = 1_413_966_689;
+    pub const PT_PROP_RATING: i64 = 1_920_103_540;
+
+    pub const PT_KEY_FOCUS_CUR: i64 = 1_916_366_157;
+    pub const PT_KEY_POS_CUR: i64 = 1_484_020_313;
+    pub const PT_KEY_POS_PLAYING: i64 = 1_869_506_638;
+    pub const PT_KEY_OOP_CUR: i64 = 1_177_831_020;
+    pub const PT_KEY_INT_CUR: i64 = 1_648_910_647;
+    pub const PT_KEY_CTX: i64 = 1_702_257_780;
+    pub const PT_KEY_STAFF: i64 = 1_313_885_274;
+    pub const PT_KEY_INT_FLAG1: i64 = 1_215_644_527;
+    pub const PT_KEY_INT_FLAG2: i64 = 840_966_176;
+    pub const PT_KEY_POS_BIT: i64 = 1_349_481_321;
+
+    pub const TR_EV_PLAYER_POS: i64 = 2_052_018_511;
+    pub const TR_EV_PLAYER_FOCUS: i64 = 1_280_659_764;
+    pub const TR_EV_PLAYER_INTENSITY: i64 = 1_735_948_081;
+    pub const TR_EV_PLAYER_OOP: i64 = 1_176_516_205;
+
+    // ---- Training: Rest / Condition Intensity (`FM.UI.TeamTrainingReference`) ----
+    pub const TR_PROP_REST_CONDITIONS: i64 = 1_164_198_760;
+    pub const TR_PROP_REST_OPTIONS: i64 = 1_901_017_206;
+
+    pub const TR_KEY_REST_TIER: i64 = 1_668_179_054;
+    pub const TR_KEY_REST_VAL: i64 = 1_936_545_090;
+    pub const TR_KEY_REST_REC: i64 = 1_247_966_831;
+
+    pub const TR_EV_SET_REST_INTENSITY: i64 = 1_681_470_056;
+
+    // ---- Training: Coach Assignments (`FM.UI.TeamTrainingReference`) ----
+    pub const TR_PROP_COACH_ASSIGNMENTS: i64 = 1_700_935_276;
+
+    pub const TR_KEY_COACH_LIST: i64 = 1_383_421_003;
+    pub const TR_KEY_COACH_WORKLOADS: i64 = 1_718_444_630;
+    pub const TR_KEY_COACH_BEST_STARS: i64 = 1_264_022_354;
+    pub const TR_KEY_COACH_PERSON: i64 = 1_348_548_403;
+    pub const TR_KEY_COACH_CAN: i64 = 1_299_866_233;
+    pub const TR_KEY_COACH_ASSIGNED: i64 = 2_004_116_555;
+    pub const TR_KEY_COACH_TARGET: i64 = 1_702_257_780;
+    pub const TR_KEY_COACH_INTERNAL_ID: i64 = 1_768_842_360;
+    pub const TR_KEY_COACH_CAT_ID: i64 = 1_667_331_175;
+    pub const TR_KEY_COACH_RATING: i64 = 1_464_367_445;
+    pub const TR_KEY_COACH_RATING_CUR: i64 = 1_298_233_430;
+
+    pub const TR_COACH_CAT_KEYS: [(i32, i64); 9] = [
+        (0, 1_635_406_945),
+        (1, 1_986_414_667),
+        (2, 1_735_347_302),
+        (3, 1_634_359_617),
+        (4, 1_499_550_774),
+        (5, 1_431_654_497),
+        (6, 2_001_225_337),
+        (7, 1_363_685_972),
+        (8, 1_903_259_225),
+    ];
+
+    pub const TR_EV_ASSIGN_COACH: i64 = 1_131_895_105;
+    pub const TR_EV_UNASSIGN_COACH: i64 = 1_817_538_425;
+    pub const TR_EV_CLEAR_COACHES: i64 = 1_885_876_307;
+
+    // ---- Training: Mentoring Groups (`TeamTrainingReference` + `MentoringGroupReference`) ----
+    pub const TR_PROP_MENTORING_GROUPS: i64 = 2_035_896_393;
+    pub const TR_KEY_MG_LIST: i64 = 1_178_874_724;
+    pub const TR_PROP_MENTORING_PLAYERS: i64 = 1_734_763_623;
+    pub const TR_KEY_MG_ELIGIBLE: i64 = 1_800_099_193;
+    pub const MG_PROP_MEMBERS: i64 = 1_919_492_167;
+    pub const MG_PROP_COUNT: i64 = 1_668_771_444;
+
+    pub const TR_EV_MENTORING_ADD: i64 = 63;
+    pub const TR_EV_MENTORING_DELETE: i64 = 62;
+    pub const MG_EV_EDIT: i64 = 64;
+    pub const MG_EV_RENAME: i64 = 74;
+    pub const MG_EV_CLEAR_CACHE: i64 = 1_886_810_230;
+
+    // ---- Training: Weekly Calendar (`CalendarReference` + `TeamTrainingReference`) ----
+    pub const CAL_PROP_DAYS: i64 = 1_129_607_749;
+    pub const TR_PROP_CURRENT_WEEK_STRINGS: i64 = 1_715_882_822;
+    pub const TR_PROP_PHASE: i64 = 911_159_367;
+    pub const TR_PROP_RATING: i64 = 863_266_631;
+
+    pub const CAL_KEY_DATE: i64 = 1_131_498_817;
+    pub const CAL_KEY_DAY_NAME: i64 = 2_019_977_333;
+    pub const CAL_KEY_SLOTS: i64 = 1_764_833_643;
+    pub const CAL_KEY_IS_MATCH: i64 = 1_232_295_529;
+
+    pub const CAL_KEY_SLOT_CAN_EDIT: i64 = 1_299_866_233;
+    pub const CAL_KEY_SLOT_IDX: i64 = 1_382_758_229;
+    pub const CAL_KEY_SESSION_ID: i64 = 1_330_735_726;
+    pub const CAL_KEY_SESSION_NAME: i64 = 1_781_943_364;
+    pub const CAL_KEY_CAT_ID: i64 = 1_111_705_668;
+    pub const CAL_KEY_MATCH_TEAM: i64 = 1_415_930_221;
+    pub const CAL_KEY_SLOT_KIND: i64 = 1_332_900_694;
+    pub const CAL_SLOT_KIND_MATCH: i32 = 1001;
+    pub const CAL_KEY_SLOT_OPPONENT: i64 = 1_668_566_864;
+
+    pub const CAL_EV_BEGIN_WEEK_EDIT: i64 = 1_222_759_635;
+    pub const CAL_EV_SELECT_SESSION: i64 = 1_483_633_258;
+    pub const CAL_EV_CONFIRM_SESSION: i64 = 3_824_478_846;
+    pub const CAL_EV_COMMIT_WEEK: i64 = 4_108_082_463;
+    pub const CAL_EV_CANCEL_WEEK: i64 = 4_108_082_471;
+
     // ---- Pair-string builders (no raw IDs outside `FmbIds`) ----
 
     pub fn tactic_pairs(c: BridgeContext) -> String {
@@ -605,6 +729,52 @@ impl FmbIds {
             Self::REF_TEAM_TRAINING_MANAGER,
             c.manager,
             Self::REF_TEAM_TRAINING_TEAM,
+            c.team
+        )
+    }
+
+    pub fn player_training_pairs(c: BridgeContext, person_id: i64) -> String {
+        format!(
+            "{}={};{}={};{}={};{}={};{}={}",
+            Self::PAIR_TYPE_KEY,
+            Self::PAIR_TYPE_PLAYER_TRAINING,
+            Self::PAIR_SESSION_KEY,
+            Self::PAIR_SESSION_DEFAULT,
+            Self::REF_TEAM_TRAINING_MANAGER,
+            c.manager,
+            Self::PAIR_PT_PLAYER_KEY,
+            person_id,
+            Self::PAIR_PT_FLAG_KEY,
+            Self::PAIR_PT_FLAG_VAL
+        )
+    }
+
+    pub fn mentoring_group_pairs(c: BridgeContext, group_id: i64) -> String {
+        format!(
+            "{}={};{}={};{}={};{}={}",
+            Self::PAIR_TYPE_KEY,
+            Self::PAIR_TYPE_MENTORING_GROUP,
+            Self::PAIR_SESSION_KEY,
+            Self::PAIR_SESSION_DEFAULT,
+            Self::PAIR_FOCUS_TEAM_KEY,
+            c.team,
+            Self::PAIR_MG_GROUP_KEY,
+            group_id
+        )
+    }
+
+    pub fn calendar_training_pairs(c: BridgeContext) -> String {
+        format!(
+            "{}={};{}={};{}={};{}={};{}={}",
+            Self::PAIR_CAL_MODE_KEY,
+            Self::PAIR_CAL_MODE_TRAINING,
+            Self::PAIR_TYPE_KEY,
+            Self::PAIR_TYPE_CALENDAR,
+            Self::PAIR_SESSION_KEY,
+            Self::PAIR_SESSION_DEFAULT,
+            Self::REF_CALENDAR_MANAGER,
+            c.manager,
+            Self::REF_CALENDAR_TEAM,
             c.team
         )
     }
@@ -723,6 +893,10 @@ impl FmbIds {
 
     pub fn role_spec(role_id: &str) -> Option<&'static TacticRoleSpec> {
         Self::TACTIC_ROLES.iter().find(|r| r.id == role_id)
+    }
+
+    pub fn tactic_role(role_id: &str) -> Option<&'static TacticRoleSpec> {
+        Self::role_spec(role_id)
     }
 
     pub fn role_bits(role_id: &str) -> Option<u64> {
@@ -1217,6 +1391,26 @@ impl<T: BridgeTransport> FmbClient<T> {
                     .to_string()
             })
             .unwrap_or_default()
+    }
+
+    pub fn bool_val(val: Option<&Value>) -> Option<bool> {
+        let v = val?;
+        if let Some(b) = v.as_bool() {
+            return Some(b);
+        }
+        if let Some(s) = v.as_str() {
+            let t = s.trim();
+            if t.eq_ignore_ascii_case("true") || t == "1" {
+                return Some(true);
+            }
+            if t.eq_ignore_ascii_case("false") || t == "0" {
+                return Some(false);
+            }
+        }
+        if let Some(n) = v.as_i64() {
+            return Some(n != 0);
+        }
+        None
     }
 
     // ---- Context & Active Tactic ----
@@ -3287,6 +3481,1061 @@ impl<T: BridgeTransport> FmbClient<T> {
         }
         Ok(())
     }
+
+    // ---- Training ----
+
+    fn validate_team_ctx(&self, c: BridgeContext) -> Result<(), BridgeError> {
+        if c.team <= 0 {
+            return Err(BridgeError::State(
+                self.l(
+                    "Contexto FM inválido: team_id tem de ser > 0.",
+                    "Invalid FM context: team_id must be > 0.",
+                )
+                .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_player_training_ctx(
+        &self,
+        c: BridgeContext,
+        person_id: i64,
+    ) -> Result<(), BridgeError> {
+        if person_id <= 0 || c.team <= 0 || c.manager <= 0 {
+            return Err(BridgeError::State(
+                self.l(
+                    "Contexto de treino individual inválido: person_id, team e manager têm de ser > 0.",
+                    "Invalid player training context: person_id, team, and manager must all be > 0.",
+                )
+                .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Read FM27's live Coaching Assignments screen (`TeamTrainingReference|1700935276`),
+    /// batch-reading coach names via `PersonReference|1851878757`.
+    pub fn read_coach_assignments(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<BridgeCoachAssignments, BridgeError> {
+        let tp = FmbIds::training_pairs(c);
+        let res = self.read(&[(
+            "TeamTrainingReference",
+            &tp,
+            FmbIds::TR_PROP_COACH_ASSIGNMENTS,
+        )])?;
+        let Some(root) = res.first().and_then(|v| v.as_ref()) else {
+            return Ok(BridgeCoachAssignments::default());
+        };
+        if root.is_null() {
+            return Ok(BridgeCoachAssignments::default());
+        }
+
+        let workloads = Self::parse_coach_cat_metrics(Self::field(
+            Some(root),
+            FmbIds::TR_KEY_COACH_WORKLOADS,
+        ));
+        let best_stars = Self::parse_coach_cat_metrics(Self::field(
+            Some(root),
+            FmbIds::TR_KEY_COACH_BEST_STARS,
+        ));
+
+        let mut coaches = Vec::new();
+        for item in Self::items(Self::field(Some(root), FmbIds::TR_KEY_COACH_LIST)) {
+            let person_field = Self::field(Some(item), FmbIds::TR_KEY_COACH_PERSON);
+            let person_id = Self::pair_opt(person_field, FmbIds::KEY_PERSON_ID)
+                .or_else(|| Self::num_i64(person_field))
+                .unwrap_or(0);
+
+            let mut internal_id = Self::num_i64(Self::field(
+                Some(item),
+                FmbIds::TR_KEY_COACH_INTERNAL_ID,
+            ))
+            .unwrap_or(0);
+
+            let mut categories = Vec::with_capacity(FmbIds::TR_COACH_CAT_KEYS.len());
+            for &(cat_id, cat_key) in &FmbIds::TR_COACH_CAT_KEYS {
+                let cat_rec = Self::field(Some(item), cat_key);
+                let can_assign = Self::bool_val(Self::field(cat_rec, FmbIds::TR_KEY_COACH_CAN))
+                    .unwrap_or(false);
+                let is_assigned =
+                    Self::bool_val(Self::field(cat_rec, FmbIds::TR_KEY_COACH_ASSIGNED))
+                        .unwrap_or(false);
+                let target_rec = Self::field(cat_rec, FmbIds::TR_KEY_COACH_TARGET);
+                let target_internal = Self::num_i64(Self::field(
+                    target_rec,
+                    FmbIds::TR_KEY_COACH_INTERNAL_ID,
+                ))
+                .or_else(|| Self::num_i64(Self::field(cat_rec, FmbIds::TR_KEY_COACH_INTERNAL_ID)))
+                .unwrap_or(0);
+                if internal_id == 0 && target_internal != 0 {
+                    internal_id = target_internal;
+                }
+                let rating_box = Self::field(cat_rec, FmbIds::TR_KEY_COACH_RATING);
+                let stars = Self::num_i32(
+                    Self::field(rating_box, FmbIds::TR_KEY_COACH_RATING_CUR)
+                        .or_else(|| Self::field(cat_rec, FmbIds::TR_KEY_COACH_RATING_CUR)),
+                    0,
+                );
+                let resolved_cat_id = Self::num_i32(
+                    Self::field(target_rec, FmbIds::TR_KEY_COACH_CAT_ID),
+                    cat_id,
+                );
+                categories.push(BridgeCoachCategory {
+                    cat_id: resolved_cat_id,
+                    can_assign,
+                    is_assigned,
+                    stars,
+                });
+            }
+
+            if internal_id == 0 {
+                internal_id = person_id;
+            }
+            coaches.push(BridgeCoachEntry {
+                person_id,
+                internal_id,
+                name: String::new(),
+                categories,
+            });
+        }
+
+        let mut seen = HashSet::new();
+        let unique_pids: Vec<i64> = coaches
+            .iter()
+            .map(|x| x.person_id)
+            .filter(|&pid| pid > 0 && seen.insert(pid))
+            .collect();
+        if !unique_pids.is_empty() {
+            let pair_strs: Vec<String> = unique_pids
+                .iter()
+                .map(|&pid| FmbIds::person_pairs(pid))
+                .collect();
+            let reqs: Vec<(&str, &str, i64)> = pair_strs
+                .iter()
+                .map(|ps| ("PersonReference", ps.as_str(), FmbIds::PROP_NAME))
+                .collect();
+            let names = self.read(&reqs)?;
+            let name_map: HashMap<i64, String> = unique_pids
+                .into_iter()
+                .zip(names)
+                .filter_map(|(pid, val)| {
+                    let nm = Self::text(val.as_ref());
+                    (!nm.is_empty()).then_some((pid, nm))
+                })
+                .collect();
+            for coach in &mut coaches {
+                if let Some(nm) = name_map.get(&coach.person_id) {
+                    coach.name = nm.clone();
+                }
+            }
+        }
+        for coach in &mut coaches {
+            if coach.name.is_empty() {
+                coach.name = format!("Coach #{}", coach.person_id);
+            }
+        }
+
+        Ok(BridgeCoachAssignments {
+            coaches,
+            workloads,
+            best_stars,
+        })
+    }
+
+    fn parse_coach_cat_metrics(val: Option<&Value>) -> Vec<(i32, i32)> {
+        let Some(v) = val else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if v.get("entries").is_some() {
+            for &(cat_id, cat_key) in &FmbIds::TR_COACH_CAT_KEYS {
+                if let Some(entry_val) = Self::field(Some(v), cat_key) {
+                    let metric = Self::num_i64(Some(entry_val))
+                        .or_else(|| {
+                            Self::num_i64(Self::field(
+                                Some(entry_val),
+                                FmbIds::TR_KEY_COACH_RATING_CUR,
+                            ))
+                        })
+                        .or_else(|| Self::num_i64(Self::field(Some(entry_val), FmbIds::KEY_NUMBER)))
+                        .or_else(|| {
+                            let r = Self::field(Some(entry_val), FmbIds::TR_KEY_COACH_RATING);
+                            Self::num_i64(Self::field(r, FmbIds::TR_KEY_COACH_RATING_CUR))
+                        });
+                    if let Some(m) = metric.and_then(|n| i32::try_from(n).ok()) {
+                        out.push((cat_id, m));
+                    }
+                }
+            }
+            return out;
+        }
+
+        for (idx, item) in Self::items(Some(v)).into_iter().enumerate() {
+            let cat_id = Self::num_i32(
+                Self::field(Some(item), FmbIds::TR_KEY_COACH_CAT_ID),
+                idx as i32,
+            );
+            let metric = Self::num_i64(Some(item))
+                .or_else(|| {
+                    Self::num_i64(Self::field(Some(item), FmbIds::TR_KEY_COACH_RATING_CUR))
+                })
+                .or_else(|| Self::num_i64(Self::field(Some(item), FmbIds::KEY_NUMBER)))
+                .or_else(|| {
+                    let r = Self::field(Some(item), FmbIds::TR_KEY_COACH_RATING);
+                    Self::num_i64(Self::field(r, FmbIds::TR_KEY_COACH_RATING_CUR))
+                });
+            if let Some(m) = metric.and_then(|n| i32::try_from(n).ok()) {
+                out.push((cat_id, m));
+            }
+        }
+        out
+    }
+
+    /// Read FM27's live weekly training calendar (`READAT auto FM.UI.CalendarReference|<pairs>|1129607749`).
+    pub fn read_training_calendar(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<Vec<BridgeCalendarDay>, BridgeError> {
+        let pairs = FmbIds::calendar_training_pairs(c);
+        let calendar_err_msg = self
+            .l(
+                "Calendário de treino vazio ou indisponível: abra Treino › Calendário no FM27 uma vez e tente novamente.",
+                "Training calendar is empty or unavailable: open Training › Calendar in FM27 once and try again.",
+            )
+            .to_string();
+        let calendar_err = || BridgeError::State(calendar_err_msg.clone());
+        let res = match self.read_at(
+            &[("CalendarReference", &pairs, FmbIds::CAL_PROP_DAYS)],
+            Some("auto"),
+        ) {
+            Ok(v) => v,
+            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+            Err(_) => return Err(calendar_err()),
+        };
+        let Some(raw_days) = res.first().and_then(|v| v.as_ref()) else {
+            return Err(calendar_err());
+        };
+        let mut days = Vec::new();
+        for d in Self::items(Some(raw_days)) {
+            let date = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DATE));
+            let day_name = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DAY_NAME));
+            let flag_match =
+                Self::bool_val(Self::field(Some(d), FmbIds::CAL_KEY_IS_MATCH)).unwrap_or(false);
+
+            let mut any_match_slot = false;
+            let mut slots = Vec::new();
+            for (idx, s) in Self::items(Self::field(Some(d), FmbIds::CAL_KEY_SLOTS))
+                .into_iter()
+                .enumerate()
+            {
+                let slot_idx = Self::num_i32(
+                    Self::field(Some(s), FmbIds::CAL_KEY_SLOT_IDX),
+                    idx as i32,
+                );
+                let can_edit =
+                    Self::bool_val(Self::field(Some(s), FmbIds::CAL_KEY_SLOT_CAN_EDIT))
+                        .unwrap_or(false);
+                let session_id_opt = Self::num_i64(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_ID))
+                    .and_then(|n| i32::try_from(n).ok());
+                let session_name = Self::text(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_NAME));
+                let category_id =
+                    Self::num_i32(Self::field(Some(s), FmbIds::CAL_KEY_CAT_ID), -1);
+
+                let match_team = Self::field(Some(s), FmbIds::CAL_KEY_MATCH_TEAM);
+                let has_match_team = match match_team {
+                    Some(v) if !v.is_null() => {
+                        if v.get("pairs").is_some() {
+                            Self::pair_opt(Some(v), FmbIds::KEY_PERSON_ID).unwrap_or(1) != 0
+                        } else {
+                            true
+                        }
+                    }
+                    _ => false,
+                };
+                let slot_kind = Self::num_i32(Self::field(Some(s), FmbIds::CAL_KEY_SLOT_KIND), 0);
+                let has_opponent = Self::field(Some(s), FmbIds::CAL_KEY_SLOT_OPPONENT)
+                    .is_some_and(|v| !v.is_null());
+                let has_match_name = session_name.contains("Match")
+                    || session_name.contains("vs")
+                    || session_name.to_ascii_lowercase().contains("match");
+                let locked_match =
+                    !can_edit && session_id_opt.is_none() && (has_match_name || !session_name.is_empty());
+                if has_match_team
+                    || slot_kind == FmbIds::CAL_SLOT_KIND_MATCH
+                    || has_opponent
+                    || has_match_name
+                    || locked_match
+                {
+                    any_match_slot = true;
+                }
+
+                slots.push(BridgeCalendarSlot {
+                    slot_idx,
+                    can_edit,
+                    session_id: session_id_opt.unwrap_or(-1),
+                    session_name,
+                    category_id,
+                });
+            }
+
+            days.push(BridgeCalendarDay {
+                date,
+                day_name,
+                is_match_day: flag_match || any_match_slot,
+                slots,
+            });
+        }
+
+        if days.is_empty() || days.iter().all(|d| d.slots.is_empty()) {
+            return Err(calendar_err());
+        }
+        Ok(days)
+    }
+
+    /// Read active mentoring group IDs from `TeamTrainingReference|2035896393`.
+    pub fn read_mentoring_group_ids(&mut self, c: BridgeContext) -> Result<Vec<i64>, BridgeError> {
+        let tp = FmbIds::training_pairs(c);
+        let res = self.read(&[(
+            "TeamTrainingReference",
+            &tp,
+            FmbIds::TR_PROP_MENTORING_GROUPS,
+        )])?;
+        let root = res.first().and_then(|v| v.as_ref());
+        let list_val = Self::field(root, FmbIds::TR_KEY_MG_LIST).or(root);
+        let mut ids = Vec::new();
+        for item in Self::items(list_val) {
+            if let Some(gid) = Self::pair_opt(Some(item), FmbIds::PAIR_MG_GROUP_KEY)
+                .or_else(|| Self::num_i64(Some(item)))
+            {
+                if gid > 0 {
+                    ids.push(gid);
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Read live condition intensity rules (`(tier, intensity_id, label)`), trying `READAT auto`
+    /// first and falling back to plain `READ`.
+    pub fn read_rest_conditions(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<Vec<(i32, i32, String)>, BridgeError> {
+        let tp = FmbIds::training_pairs(c);
+        let parse_row = |item: &Value| -> Option<(i32, i32, String)> {
+            let tier = Self::num_i32(Self::field(Some(item), FmbIds::TR_KEY_REST_TIER), -1);
+            let rec_field = Self::field(Some(item), FmbIds::TR_KEY_REST_REC);
+            let val_field = Self::field(Some(item), FmbIds::TR_KEY_REST_VAL);
+            let intensity_id = Self::num_i32(
+                Self::field(rec_field, FmbIds::KEY_NUMBER)
+                    .or_else(|| Self::field(val_field, FmbIds::KEY_NUMBER))
+                    .or(val_field),
+                -1,
+            );
+            let label = Self::text(
+                Self::field(rec_field, FmbIds::KEY_PAYLOAD)
+                    .or_else(|| Self::field(val_field, FmbIds::KEY_PAYLOAD)),
+            );
+            if tier >= 0 && intensity_id >= 0 {
+                Some((tier, intensity_id, label))
+            } else {
+                None
+            }
+        };
+        let parse_rows = |val: Option<&Value>| -> Vec<(i32, i32, String)> {
+            let mut out = Vec::new();
+            let list = Self::items(val);
+            if !list.is_empty() {
+                for item in list {
+                    if let Some(row) = parse_row(item) {
+                        out.push(row);
+                    }
+                }
+            } else if let Some(single) = val.filter(|v| v.is_object()) {
+                if let Some(row) = parse_row(single) {
+                    out.push(row);
+                }
+            }
+            out
+        };
+
+        if let Ok(at_res) = self.read_at(
+            &[(
+                "TeamTrainingReference",
+                &tp,
+                FmbIds::TR_PROP_REST_CONDITIONS,
+            )],
+            Some("auto"),
+        ) {
+            let rows = parse_rows(at_res.first().and_then(|v| v.as_ref()));
+            if !rows.is_empty() {
+                return Ok(rows);
+            }
+        }
+
+        let res = self.read(&[(
+            "TeamTrainingReference",
+            &tp,
+            FmbIds::TR_PROP_REST_CONDITIONS,
+        )])?;
+        Ok(parse_rows(res.first().and_then(|v| v.as_ref())))
+    }
+
+    fn set_player_focus_inner(
+        &mut self,
+        c: BridgeContext,
+        person_id: i64,
+        focus_id: i32,
+        focus_label: &str,
+    ) -> Result<(bool, Option<i64>), BridgeError> {
+        self.validate_player_training_ctx(c, person_id)?;
+        let pairs = FmbIds::player_training_pairs(c, person_id);
+        let res = self.read(&[("PlayerTrainingReference", &pairs, FmbIds::PT_PROP_FOCUS)])?;
+        let mut rec = res
+            .into_iter()
+            .next()
+            .flatten()
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| {
+                BridgeError::State(
+                    self.l(
+                        "Dados de foco individual indisponíveis para o jogador.",
+                        "Individual focus data unavailable for player.",
+                    )
+                    .to_string(),
+                )
+            })?;
+
+        let ctx_rec = Self::field(Some(&rec), FmbIds::PT_KEY_CTX);
+        let staff_ref = Self::field(ctx_rec, FmbIds::PT_KEY_STAFF);
+        let staff_id = Self::num_i64(Self::field(staff_ref, FmbIds::KEY_PERSON_ID))
+            .or_else(|| Self::pair_opt(staff_ref, FmbIds::KEY_PERSON_ID))
+            .filter(|&id| id > 0);
+
+        let cur_entry = Self::field(Some(&rec), FmbIds::PT_KEY_FOCUS_CUR);
+        let cur_id = Self::num_i64(Self::field(cur_entry, FmbIds::KEY_NUMBER))
+            .and_then(|n| i32::try_from(n).ok());
+        if cur_id == Some(focus_id) {
+            return Ok((false, staff_id));
+        }
+
+        let new_val = dyn_ref(vec![
+            dyn_num(FmbIds::KEY_NUMBER, focus_id),
+            dyn_str(FmbIds::KEY_PAYLOAD, focus_label),
+        ]);
+        set_record_entry(
+            &mut rec,
+            FmbIds::PT_KEY_FOCUS_CUR,
+            "SI.Bindable.DynamicReference",
+            new_val,
+        );
+        self.send(
+            FmbIds::TR_EV_PLAYER_FOCUS,
+            "PlayerTrainingReference",
+            &pairs,
+            &rec,
+        )?;
+        Ok((true, staff_id))
+    }
+
+    /// Set a player's Additional Focus (`1347709286` -> mutate `1916366157` -> `SENDJ 1280659764`).
+    pub fn set_player_focus(
+        &mut self,
+        c: BridgeContext,
+        person_id: i64,
+        focus_id: i32,
+        focus_label: &str,
+    ) -> Result<bool, BridgeError> {
+        Ok(self
+            .set_player_focus_inner(c, person_id, focus_id, focus_label)?
+            .0)
+    }
+
+    /// Set a player's Out-of-Possession role training (`1180201071` -> mutate `1177831020` -> `SENDJ 1176516205`).
+    pub fn set_player_oop_training(
+        &mut self,
+        c: BridgeContext,
+        person_id: i64,
+        oop_id: i32,
+        oop_label: &str,
+    ) -> Result<bool, BridgeError> {
+        self.validate_player_training_ctx(c, person_id)?;
+        let pairs = FmbIds::player_training_pairs(c, person_id);
+        let res = self.read(&[("PlayerTrainingReference", &pairs, FmbIds::PT_PROP_OOP)])?;
+        let mut rec = res
+            .into_iter()
+            .next()
+            .flatten()
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| {
+                BridgeError::State(
+                    self.l(
+                        "Dados de treino sem bola indisponíveis para o jogador.",
+                        "Out-of-possession training data unavailable for player.",
+                    )
+                    .to_string(),
+                )
+            })?;
+
+        let cur_entry = Self::field(Some(&rec), FmbIds::PT_KEY_OOP_CUR);
+        let cur_id = Self::num_i64(Self::field(cur_entry, FmbIds::KEY_NUMBER))
+            .and_then(|n| i32::try_from(n).ok());
+        if cur_id == Some(oop_id) {
+            return Ok(false);
+        }
+
+        let new_val = dyn_ref(vec![
+            dyn_num(FmbIds::KEY_NUMBER, oop_id),
+            dyn_str(FmbIds::KEY_PAYLOAD, oop_label),
+        ]);
+        set_record_entry(
+            &mut rec,
+            FmbIds::PT_KEY_OOP_CUR,
+            "SI.Bindable.DynamicReference",
+            new_val,
+        );
+        self.send(
+            FmbIds::TR_EV_PLAYER_OOP,
+            "PlayerTrainingReference",
+            &pairs,
+            &rec,
+        )?;
+        Ok(true)
+    }
+
+    /// Set a player's individual training intensity (`SENDJ 1735948081`).
+    pub fn set_player_intensity(
+        &mut self,
+        c: BridgeContext,
+        person_id: i64,
+        intensity: TrainingIntensity,
+        staff_id: i64,
+    ) -> Result<(), BridgeError> {
+        self.validate_player_training_ctx(c, person_id)?;
+        let pairs = FmbIds::player_training_pairs(c, person_id);
+        let resolved_staff = if staff_id > 0 { staff_id } else { c.manager };
+        let rec = dyn_ref(vec![
+            dyn_str(FmbIds::KEY_PAYLOAD, intensity.fm_label()),
+            dyn_entry(
+                FmbIds::PT_KEY_CTX,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![
+                    dyn_entry(
+                        FmbIds::REF_TEAM_TRAINING_TEAM,
+                        "SI.Bindable.DynamicReference",
+                        dyn_ref(vec![dyn_num(FmbIds::KEY_PERSON_ID, c.team)]),
+                    ),
+                    dyn_entry(
+                        FmbIds::PT_KEY_STAFF,
+                        "SI.Bindable.DynamicReference",
+                        dyn_ref(vec![dyn_num(FmbIds::KEY_PERSON_ID, resolved_staff)]),
+                    ),
+                ]),
+            ),
+            dyn_bool(FmbIds::PT_KEY_INT_FLAG1, true),
+            dyn_bool(FmbIds::PT_KEY_INT_FLAG2, false),
+            dyn_num(FmbIds::KEY_NUMBER, intensity.fm_id()),
+        ]);
+        self.send(
+            FmbIds::TR_EV_PLAYER_INTENSITY,
+            "PlayerTrainingReference",
+            &pairs,
+            &rec,
+        )?;
+        Ok(())
+    }
+
+    /// Set a player's In-Possession position/role training (`1347707238` -> mutate `1484020313` -> `SENDJ 2052018511`).
+    pub fn set_player_position_role(
+        &mut self,
+        c: BridgeContext,
+        person_id: i64,
+        pos_bits: u64,
+        role_bits: u64,
+        role_label: &str,
+    ) -> Result<bool, BridgeError> {
+        self.validate_player_training_ctx(c, person_id)?;
+        let pairs = FmbIds::player_training_pairs(c, person_id);
+        let res = self.read(&[("PlayerTrainingReference", &pairs, FmbIds::PT_PROP_POS)])?;
+        let mut rec = res
+            .into_iter()
+            .next()
+            .flatten()
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| {
+                BridgeError::State(
+                    self.l(
+                        "Dados de posição/papel individual indisponíveis para o jogador.",
+                        "Individual position/role data unavailable for player.",
+                    )
+                    .to_string(),
+                )
+            })?;
+
+        let cur_entry = Self::field(Some(&rec), FmbIds::PT_KEY_POS_CUR);
+        let cur_inner = Self::field(cur_entry, FmbIds::KEY_NUMBER);
+        let (cur_pos, cur_role) = if cur_inner.is_some_and(|v| v.is_object()) {
+            (
+                Self::num_u64(Self::field(cur_inner, FmbIds::PT_KEY_POS_BIT)),
+                Self::num_u64(Self::field(cur_inner, FmbIds::KEY_NUMBER)),
+            )
+        } else {
+            (
+                Self::num_u64(Self::field(cur_entry, FmbIds::PT_KEY_POS_BIT)),
+                Self::num_u64(cur_inner),
+            )
+        };
+        if cur_pos == Some(pos_bits) && cur_role == Some(role_bits) {
+            return Ok(false);
+        }
+
+        let new_val = dyn_ref(vec![
+            dyn_str(FmbIds::KEY_PAYLOAD, role_label),
+            dyn_entry(
+                FmbIds::KEY_NUMBER,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![
+                    dyn_num(FmbIds::PT_KEY_POS_BIT, pos_bits),
+                    dyn_str(FmbIds::KEY_PAYLOAD, role_label),
+                    dyn_num(FmbIds::KEY_NUMBER, role_bits),
+                ]),
+            ),
+        ]);
+        set_record_entry(
+            &mut rec,
+            FmbIds::PT_KEY_POS_CUR,
+            "SI.Bindable.DynamicReference",
+            new_val,
+        );
+        self.send(
+            FmbIds::TR_EV_PLAYER_POS,
+            "PlayerTrainingReference",
+            &pairs,
+            &rec,
+        )?;
+        Ok(true)
+    }
+
+    /// Apply individual training recommendations (focus, OOP role, IP position/role, intensity)
+    /// for all matched players in `squad`.
+    pub fn apply_individual_training(
+        &mut self,
+        recs: &[IndividualTrainingRec],
+        squad: &[Player],
+        mut say: impl FnMut(&str),
+    ) -> Result<BridgeTrainingApplySummary, BridgeError> {
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        if c.manager <= 0 {
+            return Err(BridgeError::State(
+                self.l(
+                    "Contexto FM inválido: manager_id tem de ser > 0.",
+                    "Invalid FM context: manager_id must be > 0.",
+                )
+                .to_string(),
+            ));
+        }
+        let uid_map = self.persons_of(c)?;
+        let mut summary = BridgeTrainingApplySummary {
+            section: "individual".to_string(),
+            ..Default::default()
+        };
+        let total = recs.len();
+
+        for (idx, rec) in recs.iter().enumerate() {
+            let player = squad.iter().find(|p| p.id == rec.player_id);
+            let person_id = player
+                .and_then(|p| {
+                    p.meta
+                        .uid
+                        .as_deref()
+                        .or(p.uniq.as_deref())
+                        .or(p.uid.as_deref())
+                })
+                .and_then(|u| uid_map.get(u.trim()).copied())
+                .filter(|&pid| pid > 0);
+            let Some(person_id) = person_id else {
+                summary.skipped += 1;
+                summary.notes.push(format!(
+                    "{}: {}",
+                    rec.player_name,
+                    self.l("não encontrado no FM (uid)", "not found in FM (uid)")
+                ));
+                continue;
+            };
+
+            say(&format!("{}/{} · {}", idx + 1, total, rec.player_name));
+
+            let (_, extracted_staff) =
+                self.set_player_focus_inner(c, person_id, rec.focus_id, rec.focus_en)?;
+
+            if rec.oop_training_id != 50 {
+                self.set_player_oop_training(
+                    c,
+                    person_id,
+                    rec.oop_training_id,
+                    rec.oop_training_label,
+                )?;
+            }
+
+            let base_code = slot_base_code(&rec.slot_code);
+            if !base_code.eq_ignore_ascii_case("GK") {
+                if let (Some(pos_bits), Some(role_spec)) = (
+                    FmbIds::ip_bits(base_code),
+                    FmbIds::tactic_role(rec.ip_role_id),
+                ) {
+                    if pos_bits != 1 {
+                        self.set_player_position_role(
+                            c,
+                            person_id,
+                            pos_bits,
+                            role_spec.bits,
+                            role_spec.en_name,
+                        )?;
+                    }
+                }
+            }
+
+            let staff_id = extracted_staff.unwrap_or(c.manager);
+            self.set_player_intensity(c, person_id, rec.intensity, staff_id)?;
+            summary.applied += 1;
+            self.transport.sleep_ms(120);
+        }
+
+        Ok(summary)
+    }
+
+    /// Apply rest/condition intensity rules (`tier 0..=4`, `intensity 0..=3`).
+    pub fn apply_rest_intensity(
+        &mut self,
+        rules: &[RestConditionRule],
+    ) -> Result<BridgeTrainingApplySummary, BridgeError> {
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        let tp = FmbIds::training_pairs(c);
+        let mut summary = BridgeTrainingApplySummary {
+            section: "rest".to_string(),
+            ..Default::default()
+        };
+
+        for rule in rules {
+            if !(0..=4).contains(&rule.tier) || !(0..=3).contains(&rule.intensity_id) {
+                summary.skipped += 1;
+                summary.notes.push(format!(
+                    "tier {} / intensity {} out of range",
+                    rule.tier, rule.intensity_id
+                ));
+                continue;
+            }
+            let payload = dyn_ref(vec![
+                dyn_num(FmbIds::KEY_NUMBER, rule.intensity_id),
+                dyn_str(FmbIds::KEY_PAYLOAD, rule.intensity_label),
+                dyn_num(FmbIds::TR_KEY_REST_TIER, rule.tier),
+            ]);
+            self.send(
+                FmbIds::TR_EV_SET_REST_INTENSITY,
+                "TeamTrainingReference",
+                &tp,
+                &payload,
+            )?;
+            summary.applied += 1;
+            self.transport.sleep_ms(100);
+        }
+
+        Ok(summary)
+    }
+
+    /// Apply coach-to-category assignment changes (`TR_EV_ASSIGN_COACH` / `TR_EV_UNASSIGN_COACH`).
+    pub fn apply_coach_assignments(
+        &mut self,
+        plan: &CoachAssignmentPlan,
+    ) -> Result<BridgeTrainingApplySummary, BridgeError> {
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        let tp = FmbIds::training_pairs(c);
+        let mut summary = BridgeTrainingApplySummary {
+            section: "coaches".to_string(),
+            ..Default::default()
+        };
+
+        for ch in &plan.changes {
+            let ev = if ch.assign {
+                FmbIds::TR_EV_ASSIGN_COACH
+            } else {
+                FmbIds::TR_EV_UNASSIGN_COACH
+            };
+            let payload = dyn_ref(vec![
+                dyn_num(FmbIds::TR_KEY_COACH_INTERNAL_ID, ch.coach_internal_id),
+                dyn_num(FmbIds::TR_KEY_COACH_CAT_ID, ch.cat_id),
+            ]);
+            self.send(ev, "TeamTrainingReference", &tp, &payload)?;
+            summary.applied += 1;
+            self.transport.sleep_ms(100);
+        }
+
+        Ok(summary)
+    }
+
+    /// Create a single mentoring group by explicit FM `person_id`s (`>= 3`, all `> 0`).
+    pub fn create_mentoring_group(
+        &mut self,
+        c: BridgeContext,
+        group_id: i64,
+        name: &str,
+        person_ids: &[i64],
+    ) -> Result<(), BridgeError> {
+        self.validate_team_ctx(c)?;
+        if group_id <= 0 {
+            return Err(BridgeError::State(
+                self.l(
+                    "ID de grupo de mentoria inválido (tem de ser > 0).",
+                    "Invalid mentoring group ID (must be > 0).",
+                )
+                .to_string(),
+            ));
+        }
+        let valid_pids: Vec<i64> = person_ids.iter().copied().filter(|&pid| pid > 0).collect();
+        if valid_pids.len() < 3 || valid_pids.len() != person_ids.len() {
+            return Err(BridgeError::State(
+                self.l(
+                    "Um grupo de mentoria precisa de pelo menos 3 jogadores válidos (person_id > 0).",
+                    "A mentoring group requires at least 3 valid players (person_id > 0).",
+                )
+                .to_string(),
+            ));
+        }
+
+        let tp = FmbIds::training_pairs(c);
+        let null_ref = json!(["SI.Bindable.NullReference", "SI.Bindable.NullReference"]);
+        self.send(
+            FmbIds::TR_EV_MENTORING_ADD,
+            "TeamTrainingReference",
+            &tp,
+            &null_ref,
+        )?;
+        self.transport.sleep_ms(150);
+
+        let mg_pairs = FmbIds::mentoring_group_pairs(c, group_id);
+        let members_payload = Value::Array(
+            valid_pids
+                .iter()
+                .map(|&pid| json!([FmbIds::REF_PERSON, person_ref(pid)]))
+                .collect(),
+        );
+        self.send(
+            FmbIds::MG_EV_EDIT,
+            "MentoringGroupReference",
+            &mg_pairs,
+            &members_payload,
+        )?;
+        self.transport.sleep_ms(150);
+
+        self.send(
+            FmbIds::MG_EV_RENAME,
+            "MentoringGroupReference",
+            &mg_pairs,
+            &json!(["System.String", name]),
+        )?;
+        self.transport.sleep_ms(150);
+        Ok(())
+    }
+
+    /// Delete one mentoring group by FM group ID (`TR_EV_MENTORING_DELETE`).
+    pub fn delete_mentoring_group(
+        &mut self,
+        c: BridgeContext,
+        group_id: i64,
+    ) -> Result<(), BridgeError> {
+        self.validate_team_ctx(c)?;
+        if group_id <= 0 {
+            return Err(BridgeError::State(
+                self.l(
+                    "ID de grupo de mentoria inválido (tem de ser > 0).",
+                    "Invalid mentoring group ID (must be > 0).",
+                )
+                .to_string(),
+            ));
+        }
+        let tp = FmbIds::training_pairs(c);
+        self.send(
+            FmbIds::TR_EV_MENTORING_DELETE,
+            "TeamTrainingReference",
+            &tp,
+            &json!(["SI.Core.DynamicNumber", group_id.to_string()]),
+        )?;
+        Ok(())
+    }
+
+    /// Replace all live FM27 mentoring groups with `groups` (deleting existing ones in descending order).
+    pub fn apply_mentoring_groups(
+        &mut self,
+        groups: &[MentoringGroupRec],
+        squad: &[Player],
+    ) -> Result<BridgeTrainingApplySummary, BridgeError> {
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        let uid_map = self.persons_of(c)?;
+        let mut summary = BridgeTrainingApplySummary {
+            section: "mentoring".to_string(),
+            ..Default::default()
+        };
+
+        let mut existing = self.read_mentoring_group_ids(c)?;
+        existing.sort_unstable_by(|a, b| b.cmp(a));
+        for gid in existing {
+            self.delete_mentoring_group(c, gid)?;
+            self.transport.sleep_ms(150);
+        }
+
+        let mut next_group_idx = 1_i64;
+        for group in groups {
+            let mut seen = HashSet::new();
+            let mut pids = Vec::new();
+            for m in &group.members {
+                let raw = m.player_id.trim();
+                let from_squad = squad
+                    .iter()
+                    .find(|p| p.id == raw)
+                    .and_then(|p| {
+                        p.meta
+                            .uid
+                            .as_deref()
+                            .or(p.uniq.as_deref())
+                            .or(p.uid.as_deref())
+                    })
+                    .and_then(|u| uid_map.get(u.trim()).copied());
+                let pid = from_squad
+                    .or_else(|| uid_map.get(raw).copied())
+                    .or_else(|| raw.strip_prefix('u').and_then(|u| uid_map.get(u).copied()))
+                    .or_else(|| raw.strip_prefix("fm").and_then(|s| s.parse::<i64>().ok()))
+                    .filter(|&id| id > 0);
+                if let Some(id) = pid {
+                    if seen.insert(id) {
+                        pids.push(id);
+                    }
+                }
+            }
+            if pids.len() < 3 {
+                summary.skipped += 1;
+                summary.notes.push(format!(
+                    "{}: < 3 resolved players ({})",
+                    group.name,
+                    pids.len()
+                ));
+                continue;
+            }
+            self.create_mentoring_group(c, next_group_idx, &group.name, &pids)?;
+            next_group_idx += 1;
+            summary.applied += 1;
+        }
+
+        Ok(summary)
+    }
+
+    /// Apply weekly calendar slot edits, grouped by calendar week (`Begin` -> `Select` + `Confirm` -> `Commit`).
+    pub fn apply_calendar_edits(
+        &mut self,
+        edits: &[CalendarSlotEdit],
+        mut say: impl FnMut(&str),
+    ) -> Result<BridgeTrainingApplySummary, BridgeError> {
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        let mut summary = BridgeTrainingApplySummary {
+            section: "calendar".to_string(),
+            ..Default::default()
+        };
+        if edits.is_empty() {
+            return Ok(summary);
+        }
+
+        let cal_pairs = FmbIds::calendar_training_pairs(c);
+        let null_ref = json!(["SI.Bindable.NullReference", "SI.Bindable.NullReference"]);
+
+        let mut week_batches: Vec<(Option<i64>, Vec<&CalendarSlotEdit>)> = Vec::new();
+        for edit in edits {
+            let wk = week_key_from_date(&edit.date);
+            if let Some((_, batch)) = week_batches.iter_mut().find(|(k, _)| *k == wk) {
+                batch.push(edit);
+            } else {
+                week_batches.push((wk, vec![edit]));
+            }
+        }
+
+        let total = edits.len();
+        let mut done = 0usize;
+        for (_, batch) in week_batches {
+            let Some(first) = batch.first() else {
+                continue;
+            };
+            let begin_rec = calendar_slot_record(&first.date, first.slot_idx, first.current_session_id);
+            self.send(
+                FmbIds::CAL_EV_BEGIN_WEEK_EDIT,
+                "CalendarReference",
+                &cal_pairs,
+                &begin_rec,
+            )?;
+            self.transport.sleep_ms(150);
+
+            for edit in batch {
+                done += 1;
+                say(&format!(
+                    "{}/{} · {} #{}",
+                    done, total, edit.date, edit.slot_idx
+                ));
+                let sel_rec =
+                    calendar_slot_record(&edit.date, edit.slot_idx, edit.current_session_id);
+                if let Err(e) = self.send(
+                    FmbIds::CAL_EV_SELECT_SESSION,
+                    "CalendarReference",
+                    &cal_pairs,
+                    &sel_rec,
+                ) {
+                    let _ = self.send(
+                        FmbIds::CAL_EV_CANCEL_WEEK,
+                        "CalendarReference",
+                        &cal_pairs,
+                        &null_ref,
+                    );
+                    return Err(e);
+                }
+                self.transport.sleep_ms(100);
+
+                let confirm_rec = dyn_ref(vec![dyn_num(
+                    FmbIds::CAL_KEY_SESSION_ID,
+                    edit.new_session_id,
+                )]);
+                if let Err(e) = self.send(
+                    FmbIds::CAL_EV_CONFIRM_SESSION,
+                    "CalendarReference",
+                    &cal_pairs,
+                    &confirm_rec,
+                ) {
+                    let _ = self.send(
+                        FmbIds::CAL_EV_CANCEL_WEEK,
+                        "CalendarReference",
+                        &cal_pairs,
+                        &null_ref,
+                    );
+                    return Err(e);
+                }
+                self.transport.sleep_ms(100);
+                summary.applied += 1;
+            }
+
+            self.send(
+                FmbIds::CAL_EV_COMMIT_WEEK,
+                "CalendarReference",
+                &cal_pairs,
+                &null_ref,
+            )?;
+            self.transport.sleep_ms(200);
+        }
+
+        Ok(summary)
+    }
 }
 
 // ============================================================================
@@ -3332,6 +4581,65 @@ fn person_ref(person_id: i64) -> Value {
             [FmbIds::KEY_PERSON_ID, person_id],
         ]
     })
+}
+
+#[cfg(test)]
+fn team_ref(team_id: i64) -> Value {
+    json!({
+        "type": FmbIds::REF_TEAM,
+        "pairs": [
+            [FmbIds::PAIR_TYPE_KEY, FmbIds::PAIR_TYPE_PERSON_OR_TEAM],
+            [FmbIds::PAIR_SESSION_KEY, FmbIds::PAIR_SESSION_DEFAULT],
+            [FmbIds::KEY_PERSON_ID, team_id],
+        ]
+    })
+}
+
+fn set_record_entry(rec: &mut Value, key: i64, ty: &str, val: Value) {
+    if let Some(entries) = rec.get_mut("entries").and_then(Value::as_array_mut) {
+        for item in entries.iter_mut() {
+            if let Some(arr) = item.as_array_mut() {
+                if arr.first().and_then(Value::as_i64) == Some(key) && arr.len() >= 3 {
+                    arr[1] = Value::String(ty.to_string());
+                    arr[2] = val;
+                    return;
+                }
+            }
+        }
+        entries.push(dyn_entry(key, ty, val));
+    }
+}
+
+fn calendar_slot_record(date: &str, slot_idx: i32, session_id: i32) -> Value {
+    dyn_ref(vec![
+        dyn_entry(
+            FmbIds::CAL_KEY_DATE,
+            "FM.GamePlugin.GameDate",
+            Value::String(date.to_string()),
+        ),
+        dyn_num(FmbIds::CAL_KEY_SLOT_IDX, slot_idx),
+        dyn_num(FmbIds::CAL_KEY_SESSION_ID, session_id),
+    ])
+}
+
+/// Group `YYYY-MM-DD` dates by their ISO Monday epoch day so multi-week edits commit cleanly per week.
+fn week_key_from_date(date: &str) -> Option<i64> {
+    let mut parts = date.trim().split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || parts.next().is_some() {
+        return None;
+    }
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    // 1970-01-01 (days == 0) was Thursday (Monday-offset = 3).
+    let monday_offset = (days + 3).rem_euclid(7);
+    Some(days - monday_offset)
 }
 
 pub fn move_record(slot: i32, from: u64, to: u64, in_possession: bool) -> Value {
@@ -5198,5 +6506,604 @@ mod tests {
         assert!(matches!(err_pt, BridgeError::State(_)));
         assert!(err_pt.to_string().contains("Pesquisa"));
         assert!(err_pt.to_string().contains("fmb probe-search"));
+    }
+
+    #[test]
+    fn training_pair_builders_match_verified_formats() {
+        let c = BridgeContext {
+            manager: 100,
+            team: 200,
+        };
+        assert_eq!(
+            FmbIds::player_training_pairs(c, 555),
+            "825307168=77;1198877028=1;1348620377=100;1348825715=555;1416196963=1"
+        );
+        assert_eq!(
+            FmbIds::mentoring_group_pairs(c, 2),
+            "825307168=65;1198877028=1;1769566810=200;1835493732=2"
+        );
+        assert_eq!(
+            FmbIds::calendar_training_pairs(c),
+            "825241632=1;825307168=9;1198877028=1;1214805357=100;1415930221=200"
+        );
+    }
+
+    #[test]
+    fn training_guards_refuse_invalid_ids_without_sending() {
+        let valid_ctx = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let zero_team = BridgeContext {
+            manager: 10,
+            team: 0,
+        };
+        let zero_mgr = BridgeContext {
+            manager: 0,
+            team: 20,
+        };
+
+        let mut client = FmbClient::new(MockTransport::from_replies(vec![]), Lang::En);
+
+        // person_id <= 0 MUST refuse before sending any PlayerTrainingReference command.
+        for bad_pid in [0, -1, -99] {
+            assert!(matches!(
+                client.set_player_focus(valid_ctx, bad_pid, 13, "Chance Conversion"),
+                Err(BridgeError::State(_))
+            ));
+            assert!(matches!(
+                client.set_player_oop_training(valid_ctx, bad_pid, -11, "Central Midfielder"),
+                Err(BridgeError::State(_))
+            ));
+            assert!(matches!(
+                client.set_player_intensity(valid_ctx, bad_pid, TrainingIntensity::Double, 10),
+                Err(BridgeError::State(_))
+            ));
+            assert!(matches!(
+                client.set_player_position_role(valid_ctx, bad_pid, 1024, 32, "Central Midfielder"),
+                Err(BridgeError::State(_))
+            ));
+        }
+
+        // team <= 0 or manager <= 0 on PlayerTrainingReference must also refuse.
+        assert!(matches!(
+            client.set_player_focus(zero_team, 501, 13, "Chance Conversion"),
+            Err(BridgeError::State(_))
+        ));
+        assert!(matches!(
+            client.set_player_intensity(zero_mgr, 501, TrainingIntensity::Normal, 10),
+            Err(BridgeError::State(_))
+        ));
+        assert!(matches!(
+            client.create_mentoring_group(zero_team, 1, "Unit", &[501, 502, 503]),
+            Err(BridgeError::State(_))
+        ));
+        assert!(matches!(
+            client.delete_mentoring_group(zero_team, 1),
+            Err(BridgeError::State(_))
+        ));
+        assert!(
+            client.transport().sent.is_empty(),
+            "zero commands may be sent when guard fails: {:?}",
+            client.transport().sent
+        );
+    }
+
+    #[test]
+    fn rest_intensity_read_fallback_and_apply() {
+        let rest_list = json!([
+            ["SI.Bindable.DynamicReference", {
+                "type": "SI.Bindable.DynamicReference",
+                "entries": [
+                    [FmbIds::TR_KEY_REST_TIER, "SI.Core.DynamicNumber", "0"],
+                    [FmbIds::TR_KEY_REST_VAL, "SI.Bindable.DynamicReference", {
+                        "type": "SI.Bindable.DynamicReference",
+                        "entries": [
+                            [FmbIds::KEY_NUMBER, "SI.Core.DynamicNumber", "0"],
+                            [FmbIds::KEY_PAYLOAD, "System.String", "No pitch or gym work"]
+                        ]
+                    }]
+                ]
+            }],
+            ["SI.Bindable.DynamicReference", {
+                "type": "SI.Bindable.DynamicReference",
+                "entries": [
+                    [FmbIds::TR_KEY_REST_TIER, "SI.Core.DynamicNumber", "4"],
+                    [FmbIds::TR_KEY_REST_VAL, "SI.Bindable.DynamicReference", {
+                        "type": "SI.Bindable.DynamicReference",
+                        "entries": [
+                            [FmbIds::KEY_NUMBER, "SI.Core.DynamicNumber", "3"],
+                            [FmbIds::KEY_PAYLOAD, "System.String", "Double Intensity"]
+                        ]
+                    }]
+                ]
+            }]
+        ]);
+
+        // READAT auto returns ERR -> falls back to plain READ.
+        let mock_read = MockTransport::from_replies(vec![
+            "ERR unsupported",
+            &format!("OK {rest_list}"),
+        ]);
+        let mut client = FmbClient::new(mock_read, Lang::En);
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let rows = client.read_rest_conditions(c).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (0, 0, "No pitch or gym work".to_string()),
+                (4, 3, "Double Intensity".to_string()),
+            ]
+        );
+        assert!(client.transport().sent[0].starts_with("READAT auto "));
+        assert!(client.transport().sent[1].starts_with("READ "));
+
+        // Apply rest intensity rules.
+        let mock_write = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            "OK",
+            "OK",
+        ]);
+        let mut client_w = FmbClient::new(mock_write, Lang::En);
+        let rules = vec![
+            RestConditionRule {
+                tier: 0,
+                intensity_id: 0,
+                intensity_label: "No pitch or gym work",
+                reason: String::new(),
+            },
+            RestConditionRule {
+                tier: 4,
+                intensity_id: 3,
+                intensity_label: "Double Intensity",
+                reason: String::new(),
+            },
+        ];
+        let summary = client_w.apply_rest_intensity(&rules).unwrap();
+        assert_eq!(summary.applied, 2);
+        assert_eq!(summary.skipped, 0);
+        let sent = &client_w.transport().sent;
+        assert!(sent[1].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference ", FmbIds::TR_EV_SET_REST_INTENSITY)));
+        assert!(sent[2].contains("\"Double Intensity\""));
+    }
+
+    #[test]
+    fn coach_assignments_read_and_apply() {
+        let cat_entry = |can: bool, assigned: bool, internal_id: i64, cat_id: i32, stars: i32| {
+            dyn_ref(vec![
+                dyn_bool(FmbIds::TR_KEY_COACH_CAN, can),
+                dyn_bool(FmbIds::TR_KEY_COACH_ASSIGNED, assigned),
+                dyn_entry(
+                    FmbIds::TR_KEY_COACH_TARGET,
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![
+                        dyn_num(FmbIds::TR_KEY_COACH_INTERNAL_ID, internal_id),
+                        dyn_num(FmbIds::TR_KEY_COACH_CAT_ID, cat_id),
+                    ]),
+                ),
+                dyn_entry(
+                    FmbIds::TR_KEY_COACH_RATING,
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![dyn_num(FmbIds::TR_KEY_COACH_RATING_CUR, stars)]),
+                ),
+            ])
+        };
+
+        let mut coach_entries = vec![dyn_entry(
+            FmbIds::TR_KEY_COACH_PERSON,
+            FmbIds::REF_PERSON,
+            person_ref(701),
+        )];
+        for &(cat_id, cat_key) in &FmbIds::TR_COACH_CAT_KEYS {
+            coach_entries.push(dyn_entry(
+                cat_key,
+                "SI.Bindable.DynamicReference",
+                cat_entry(cat_id >= 4, cat_id == 4, 8801, cat_id, 8 + cat_id),
+            ));
+        }
+
+        let workload_entries: Vec<Value> = FmbIds::TR_COACH_CAT_KEYS
+            .iter()
+            .map(|&(cat_id, cat_key)| dyn_num(cat_key, cat_id + 1))
+            .collect();
+        let best_entries: Vec<Value> = FmbIds::TR_COACH_CAT_KEYS
+            .iter()
+            .map(|&(_cat_id, cat_key)| dyn_num(cat_key, 9))
+            .collect();
+
+        let coach_prop = dyn_ref(vec![
+            dyn_entry(
+                FmbIds::TR_KEY_COACH_LIST,
+                "System.Collections.Generic.List`1",
+                json!([["SI.Bindable.DynamicReference", dyn_ref(coach_entries)]]),
+            ),
+            dyn_entry(
+                FmbIds::TR_KEY_COACH_WORKLOADS,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(workload_entries),
+            ),
+            dyn_entry(
+                FmbIds::TR_KEY_COACH_BEST_STARS,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(best_entries),
+            ),
+        ]);
+
+        let mock = MockTransport::from_replies(vec![
+            &format!("OK {coach_prop}"),
+            "OK \"\\u0001x\\u0002Carlos Queiroz\\u0001\"",
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            "OK",
+            "OK",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let live = client.read_coach_assignments(c).unwrap();
+        assert_eq!(live.coaches.len(), 1);
+        assert_eq!(live.coaches[0].person_id, 701);
+        assert_eq!(live.coaches[0].internal_id, 8801);
+        assert_eq!(live.coaches[0].name, "Carlos Queiroz");
+        assert_eq!(live.coaches[0].categories.len(), 9);
+        assert!(live.coaches[0].categories[4].is_assigned);
+        assert_eq!(live.workloads.len(), 9);
+        assert_eq!(live.best_stars.len(), 9);
+
+        let plan = CoachAssignmentPlan {
+            changes: vec![
+                crate::types::CoachCategoryChange {
+                    coach_internal_id: 8801,
+                    coach_name: "Carlos Queiroz".into(),
+                    cat_id: 4,
+                    assign: false,
+                },
+                crate::types::CoachCategoryChange {
+                    coach_internal_id: 8801,
+                    coach_name: "Carlos Queiroz".into(),
+                    cat_id: 5,
+                    assign: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let summary = client.apply_coach_assignments(&plan).unwrap();
+        assert_eq!(summary.applied, 2);
+        let sent = &client.transport().sent;
+        assert!(sent[3].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference ", FmbIds::TR_EV_UNASSIGN_COACH)));
+        assert!(sent[4].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference ", FmbIds::TR_EV_ASSIGN_COACH)));
+    }
+
+    #[test]
+    fn mentoring_groups_delete_descending_and_create() {
+        let mg_list = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_LIST,
+            "System.Collections.Generic.List`1",
+            json!([
+                [FmbIds::REF_MENTORING_GROUP, {
+                    "type": FmbIds::REF_MENTORING_GROUP,
+                    "pairs": [[FmbIds::PAIR_MG_GROUP_KEY, 1]]
+                }],
+                [FmbIds::REF_MENTORING_GROUP, {
+                    "type": FmbIds::REF_MENTORING_GROUP,
+                    "pairs": [[FmbIds::PAIR_MG_GROUP_KEY, 3]]
+                }],
+            ]),
+        )]);
+        let players_list = json!([
+            ["FM.UI.PersonReference", person_ref(501)],
+            ["FM.UI.PersonReference", person_ref(502)],
+            ["FM.UI.PersonReference", person_ref(503)],
+        ]);
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {players_list}"),
+            "OK 1001\x1e1002\x1e1003",
+            &format!("OK {mg_list}"),
+            "OK", // delete 3
+            "OK", // delete 1
+            "OK", // add
+            "OK", // edit
+            "OK", // rename
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let groups = vec![
+            MentoringGroupRec {
+                name: "Defenders".into(),
+                unit: "DEF",
+                members: vec![
+                    crate::types::MentoringMember {
+                        player_id: "u1001".into(),
+                        player_name: "M".into(),
+                        is_mentor: true,
+                        age: 29,
+                        prof: Some(18),
+                        det: Some(16),
+                    },
+                    crate::types::MentoringMember {
+                        player_id: "u1002".into(),
+                        player_name: "Y1".into(),
+                        is_mentor: false,
+                        age: 18,
+                        prof: None,
+                        det: None,
+                    },
+                    crate::types::MentoringMember {
+                        player_id: "u1003".into(),
+                        player_name: "Y2".into(),
+                        is_mentor: false,
+                        age: 19,
+                        prof: None,
+                        det: None,
+                    },
+                ],
+                reason: String::new(),
+            },
+            MentoringGroupRec {
+                name: "TooSmall".into(),
+                unit: "MID",
+                members: vec![crate::types::MentoringMember {
+                    player_id: "u1001".into(),
+                    player_name: "M".into(),
+                    is_mentor: true,
+                    age: 29,
+                    prof: None,
+                    det: None,
+                }],
+                reason: String::new(),
+            },
+        ];
+
+        let summary = client.apply_mentoring_groups(&groups, &[]).unwrap();
+        assert_eq!(summary.applied, 1);
+        assert_eq!(summary.skipped, 1);
+        let sent = &client.transport().sent;
+        // Deletes 3 before 1 (descending order).
+        assert_eq!(
+            sent[4],
+            format!(
+                "SENDJ {} FM.UI.TeamTrainingReference {} [\"SI.Core.DynamicNumber\",\"3\"]",
+                FmbIds::TR_EV_MENTORING_DELETE,
+                FmbIds::training_pairs(BridgeContext { manager: 10, team: 20 })
+            )
+        );
+        assert_eq!(
+            sent[5],
+            format!(
+                "SENDJ {} FM.UI.TeamTrainingReference {} [\"SI.Core.DynamicNumber\",\"1\"]",
+                FmbIds::TR_EV_MENTORING_DELETE,
+                FmbIds::training_pairs(BridgeContext { manager: 10, team: 20 })
+            )
+        );
+        assert!(sent[6].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference ", FmbIds::TR_EV_MENTORING_ADD)));
+        assert!(sent[7].starts_with(&format!(
+            "SENDJ {} FM.UI.MentoringGroupReference {}",
+            FmbIds::MG_EV_EDIT,
+            FmbIds::mentoring_group_pairs(BridgeContext { manager: 10, team: 20 }, 1)
+        )));
+        assert!(sent[8].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference ", FmbIds::MG_EV_RENAME)));
+    }
+
+    #[test]
+    fn calendar_read_and_apply_handles_u32_high_event_ids_and_match_days() {
+        let slot = |idx: i32, can_edit: bool, sess: Option<i32>, name: &str, has_match_team: bool| {
+            let mut entries = vec![
+                dyn_num(FmbIds::CAL_KEY_SLOT_IDX, idx),
+                dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, can_edit),
+                dyn_str(FmbIds::CAL_KEY_SESSION_NAME, name),
+                dyn_num(FmbIds::CAL_KEY_CAT_ID, 0),
+            ];
+            if let Some(sid) = sess {
+                entries.push(dyn_num(FmbIds::CAL_KEY_SESSION_ID, sid));
+            }
+            if has_match_team {
+                entries.push(dyn_entry(
+                    FmbIds::CAL_KEY_MATCH_TEAM,
+                    FmbIds::REF_TEAM,
+                    team_ref(99),
+                ));
+            }
+            json!(["SI.Bindable.DynamicReference", dyn_ref(entries)])
+        };
+        let cal_days = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-07"),
+                dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+                dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                    slot(0, true, Some(300), "Rest", false),
+                    slot(1, true, Some(200), "Individual Development", false),
+                    slot(2, false, Some(300), "Rest", false),
+                ])),
+            ])],
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-08"),
+                dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Tuesday"),
+                dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                    slot(0, false, None, "Match vs Porto", true),
+                    slot(1, false, Some(300), "Rest", false),
+                    slot(2, false, Some(300), "Rest", false),
+                ])),
+            ])],
+        ]);
+
+        let mock = MockTransport::from_replies(vec![
+            &format!("OK {cal_days}"),
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            "OK", // begin
+            "OK", // select
+            "OK", // confirm (3824478846 > i32::MAX)
+            "OK", // commit (4108082463 > i32::MAX)
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let days = client.read_training_calendar(c).unwrap();
+        assert_eq!(days.len(), 2);
+        assert!(!days[0].is_match_day);
+        assert!(days[1].is_match_day);
+
+        let summary = client
+            .apply_calendar_edits(
+                &[CalendarSlotEdit {
+                    date: "2026-09-07".into(),
+                    slot_idx: 0,
+                    current_session_id: 300,
+                    new_session_id: 1,
+                }],
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(summary.applied, 1);
+        let sent = &client.transport().sent;
+        assert!(sent[2].starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_BEGIN_WEEK_EDIT)));
+        assert!(sent[3].starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_SELECT_SESSION)));
+        assert!(sent[4].starts_with("SENDJ 3824478846 "));
+        assert!(sent[5].starts_with("SENDJ 4108082463 "));
+
+        // Empty calendar -> bilingual BridgeError::State.
+        let mock_empty = MockTransport::from_replies(vec!["OK []"]);
+        let mut client_empty = FmbClient::new(mock_empty, Lang::Pt);
+        let err = client_empty.read_training_calendar(c).unwrap_err();
+        assert!(matches!(err, BridgeError::State(_)));
+        assert!(err.to_string().contains("Calendário"));
+    }
+
+    #[test]
+    fn individual_training_mutates_in_place_and_skips_unchanged_or_missing() {
+        let focus_rec = dyn_ref(vec![
+            dyn_entry(
+                FmbIds::PT_KEY_FOCUS_CUR,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![
+                    dyn_num(FmbIds::KEY_NUMBER, -1),
+                    dyn_str(FmbIds::KEY_PAYLOAD, "None"),
+                ]),
+            ),
+            dyn_entry(
+                FmbIds::PT_KEY_CTX,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![
+                    dyn_entry(
+                        FmbIds::REF_TEAM_TRAINING_TEAM,
+                        "SI.Bindable.DynamicReference",
+                        dyn_ref(vec![dyn_num(FmbIds::KEY_PERSON_ID, 20)]),
+                    ),
+                    dyn_entry(
+                        FmbIds::PT_KEY_STAFF,
+                        "SI.Bindable.DynamicReference",
+                        dyn_ref(vec![dyn_num(FmbIds::KEY_PERSON_ID, 777)]),
+                    ),
+                ]),
+            ),
+        ]);
+        let oop_rec = dyn_ref(vec![dyn_entry(
+            FmbIds::PT_KEY_OOP_CUR,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_num(FmbIds::KEY_NUMBER, -11),
+                dyn_str(FmbIds::KEY_PAYLOAD, "Central Midfielder"),
+            ]),
+        )]);
+        let pos_rec = dyn_ref(vec![dyn_entry(
+            FmbIds::PT_KEY_POS_CUR,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_str(FmbIds::KEY_PAYLOAD, "Playing Position"),
+                dyn_entry(
+                    FmbIds::KEY_NUMBER,
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![
+                        dyn_num(FmbIds::PT_KEY_POS_BIT, 1024),
+                        dyn_str(FmbIds::KEY_PAYLOAD, "Central Midfielder"),
+                        dyn_num(FmbIds::KEY_NUMBER, 1_048_576),
+                    ]),
+                ),
+            ]),
+        )]);
+
+        let players_list = json!([["FM.UI.PersonReference", person_ref(501)]]);
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {players_list}"),
+            "OK 1001",
+            &format!("OK {focus_rec}"),
+            "OK", // focus changed (-1 -> 13)
+            &format!("OK {oop_rec}"),
+            // oop already -11 -> no SENDJ!
+            &format!("OK {pos_rec}"),
+            "OK", // pos/role changed (b2b)
+            "OK", // intensity sent with extracted staff_id 777
+        ]);
+
+        let mut client = FmbClient::new(mock, Lang::En);
+        let squad = vec![
+            make_player("p1", "1001", "Mid Star", Foot::R, &[]),
+            make_player("p2", "9999", "Missing Player", Foot::R, &[]),
+        ];
+        let recs = vec![
+            IndividualTrainingRec {
+                player_id: "p1".into(),
+                player_name: "Mid Star".into(),
+                is_starter: true,
+                slot_code: "MCL".into(),
+                ip_role_id: "b2b",
+                oop_role_id: "cm_oop",
+                oop_training_id: -11,
+                oop_training_label: "Central Midfielder",
+                focus_id: 13,
+                focus_en: "Chance Conversion",
+                focus_pt: "Finalização de Oportunidades",
+                weak_attrs: vec![],
+                intensity: TrainingIntensity::Double,
+                reason: String::new(),
+            },
+            IndividualTrainingRec {
+                player_id: "p2".into(),
+                player_name: "Missing Player".into(),
+                is_starter: false,
+                slot_code: "GK".into(),
+                ip_role_id: "gk_ip",
+                oop_role_id: "gk_oop",
+                oop_training_id: 50,
+                oop_training_label: "None",
+                focus_id: -1,
+                focus_en: "None",
+                focus_pt: "Nenhum",
+                weak_attrs: vec![],
+                intensity: TrainingIntensity::Automatic,
+                reason: String::new(),
+            },
+        ];
+
+        let summary = client.apply_individual_training(&recs, &squad, |_| {}).unwrap();
+        assert_eq!(summary.applied, 1);
+        assert_eq!(summary.skipped, 1);
+        let sent = &client.transport().sent;
+        // OOP was already -11 -> not sent.
+        assert!(sent.iter().all(|c| !c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_OOP))));
+        // Focus preserves PT_KEY_CTX in-place.
+        let focus_send = sent
+            .iter()
+            .find(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_FOCUS)))
+            .unwrap();
+        assert!(focus_send.contains("1702257780") && focus_send.contains("\"Chance Conversion\""));
+        // Pos uses base MC (1024, not MCL) + b2b bits (65536).
+        let pos_send = sent
+            .iter()
+            .find(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_POS)))
+            .unwrap();
+        assert!(pos_send.contains("\"1024\"") && pos_send.contains("\"65536\""));
+        // Intensity uses extracted staff_id 777 and 5-entry DynamicReference.
+        let int_send = sent
+            .iter()
+            .find(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_INTENSITY)))
+            .unwrap();
+        assert!(int_send.contains("777") && int_send.contains("\"Double Intensity\""));
     }
 }

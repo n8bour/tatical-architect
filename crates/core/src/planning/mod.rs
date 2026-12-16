@@ -3,6 +3,7 @@
 pub mod gameplans;
 pub mod generator;
 pub mod scouting;
+pub mod training;
 
 pub use gameplans::{game_intent, game_plan, scenario_meta};
 pub use generator::{
@@ -14,6 +15,11 @@ pub use scouting::{
     join_likelihood, merge_live_players_into_scout_db, months_until, pa_range, parse_nations,
     parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player, scout_filter,
     scout_presets, split_csv_line, SCOUT_COLUMNS,
+};
+pub use training::{
+    additional_focus, area_key_to_session_id, build_calendar_week_edits, oop_role_to_training_id,
+    optimize_coach_assignments, optimize_training, training_session, ADDITIONAL_FOCUSES,
+    TRAINING_SESSIONS,
 };
 
 #[cfg(test)]

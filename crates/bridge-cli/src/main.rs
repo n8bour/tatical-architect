@@ -9,6 +9,7 @@ mod proto;
 mod recruit;
 mod setpiece;
 mod tactic;
+mod training;
 
 use clap::Parser;
 use std::process::ExitCode;
