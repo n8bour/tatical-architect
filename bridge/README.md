@@ -69,6 +69,13 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb focus write` / `create [--confirm]` / `diff EVENT VALUE` / `delete ID` **writes** | set age and CA/PA ranges / create a focus step by step / send one event and show the properties that changed / delete a focus |
 | `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
 | `fmb fixture` | which `TeamReference` property holds the next fixture |
+| `fmb training coaches` / `rest` / `mentoring` / `calendar` | inspect live coaching staff, rest/condition rules, active mentoring group IDs, or weekly calendar (`READAT auto`) |
+| `fmb training rest-set T0 T1 T2 T3 T4` **writes** | set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) |
+| `fmb training coach-assign INTERNAL_ID CAT_ID` / `coach-unassign …` **writes** | assign or unassign one coach (by internal ID) on coaching category `0..=8` |
+| `fmb training coaches-optimize` **writes** | read live coaches, run `optimize_coach_assignments`, and apply the diff |
+| `fmb training focus` / `oop` / `intensity PERSON_ID ID LABEL` **writes** | set a player's Additional Focus, OOP role training, or training intensity (`-1` Auto, `0` Half, `1` Normal, `2` Double, `9` No pitch/gym) |
+| `fmb training mentoring-create NAME PERSON_IDS…` / `mentoring-delete ID` **writes** | create a mentoring group (3+ FM `person_id`s) or delete an existing group by ID |
+| `fmb training calendar-set DATE SLOT CUR_ID NEW_ID` **writes** | replace one calendar slot session for `YYYY-MM-DD` (begin → select/confirm → commit) |
 
 **`enumerate` prerequisites.** These commands read FM's own screen text from the plugin's channel log, `%APPDATA%\FM27TacticalBible\bridge_seq.txt`
 (override with env `FMB_SEQ_LOG`), so first send `fmb raw "SEQ 1" "DATAHOOK 1"` (and `SEQ 0` afterwards: the log grows ~100 MB/min), and open the
@@ -271,6 +278,32 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Revert to role defaults: `1984657952` {slot, `1265792339`, `1936487524` {0, label}}: every tile back to Standard, the starting point for the presses.
 - Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
   (app has no such instruction), Marking Target options.
+
+### Training (verified on FM27 27.2.1, plugin 0.4.2)
+All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
+
+- **Safety rule (`PlayerTrainingReference`):** **never send `PlayerTrainingReference` with `person_id <= 0` — it crashes FM27.** `FmbClient::validate_player_training_ctx` enforces `person_id > 0`, `team > 0`, and `manager > 0` before every read or `SENDJ`.
+- **Individual Training (`FM.UI.PlayerTrainingReference`, pair type `77`):**
+  Pairs `825307168=77;<session>;1348620377=<manager>;1348825715=<person_id>;1416196963=1`. Read-mutate-`SENDJ` in place:
+  - Additional Focus: prop `1347709286`, key `1916366157`, event `1280659764` (`-1` None, `5..=8` set pieces, `9..=28` outfield/GK).
+  - IP Position / Role: prop `1347707238`, key `1484020313` (pos bit `1349481321` + role bit `1886680684`), event `2052018511`.
+  - OOP Role Training: prop `1180201071`, key `1177831020`, event `1176516205` (`-28..=7` outfield OOP roles, `50` None/GK).
+  - Intensity: prop `1347709266`, event `1735948081` (`-1` Automatic, `0` Half, `1` Normal, `2` Double, `9` No pitch or gym work; context `1702257780` with `DynamicReference` team `1416914273` + staff `1313885274`).
+- **Rest & Condition Intensity (`FM.UI.TeamTrainingReference`, pair type `128`):**
+  Pairs `825307168=128;<session>;1348620377=<manager>;1416914273=<team>`.
+  Read prop `1164198760` (`READAT auto` first, fallback `READ`; tier `1668179054` `0..=4`, value `1936545090` / `1247966831`).
+  Write event `1681470056` with `{1886680684: intensity (0..=3), 1903577654: label, 1668179054: tier (0..=4)}`.
+- **Coach Assignments (`FM.UI.TeamTrainingReference`, pair type `128`):**
+  Read prop `1700935276` (coach list `1383421003`, workloads `1718444630`, best stars `1264022354`; per coach: person `1348548403`, internal ID `1768842360`, 9 categories `0..=8` with `can_assign` `1299866233`, `is_assigned` `2004116555`, `cat_id` `1667331175`, rating `1464367445`.`1298233430`). Coach names are batch-read via `PersonReference|1851878757`.
+  Write assign event `1131895105` / unassign event `1817538425` (clear all `1885876307`) with `{1768842360: internal_id, 1667331175: cat_id}`.
+- **Mentoring Groups (`TeamTrainingReference` + `FM.UI.MentoringGroupReference`, pair type `65`):**
+  Group pairs `825307168=65;<session>;1769566810=<team>;1835493732=<group_id>`.
+  Read active IDs via `TeamTrainingReference|2035896393` (list `1178874724`); members `1919492167`, count `1668771444`.
+  Events: `TeamTrainingReference` delete `62` (`DynamicNumber` group ID, deleted in descending order), add `63` (`NullReference`); `MentoringGroupReference` edit members `64` (array of `PersonReference` refs, 3+ valid `person_id > 0`), rename `74` (`System.String`).
+- **Weekly Calendar (`FM.UI.CalendarReference`, pair type `9`, mode `825241632=1`):**
+  Pairs `825241632=1;825307168=9;<session>;1214805357=<manager>;1415930221=<team>`.
+  Read via `READAT auto FM.UI.CalendarReference|<pairs>|1129607749` (requires **Training › Calendar** open in FM27; day date `1131498817`, day name `2019977333`, slots `1764833643`, match flag `1232295529`; per slot: editable `1299866233`, slot idx `1382758229`, session id `1330735726`, session name `1781943364`, category `1111705668`, slot kind `1332900694` `1001` = match, opponent `1668566864`).
+  Write grouped by week: begin week edit `1222759635` → per slot select `1483633258` + confirm `3824478846` (session `1330735726`) → commit `4108082463` (cancel on error `4108082471`).
 
 ## Rules (read before touching the bridge)
 - **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `createTactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.

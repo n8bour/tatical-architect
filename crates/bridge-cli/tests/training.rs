@@ -1,0 +1,455 @@
+//! `fmb training …` integration tests against a fake TCP plugin (`FakePlugin`).
+
+mod common;
+use common::{FakePlugin, Output};
+use serde_json::{json, Value};
+use ta_core::live::fmbridge::{dyn_bool, dyn_entry, dyn_num, dyn_ref, dyn_str};
+use ta_core::live::FmbIds;
+use ta_core::types::BridgeContext;
+
+const MANAGER: i64 = 17_439_426;
+const TEAM: i64 = 402_653_436;
+const CTX: BridgeContext = BridgeContext {
+    manager: MANAGER,
+    team: TEAM,
+};
+
+fn assert_refused(r: &Output, p: &FakePlugin, label: &str) {
+    assert!(!r.ok, "{label}: expected refusal, got {r:?}");
+    assert!(r.stderr.contains("--yes"), "{label}: {}", r.stderr);
+    assert!(
+        p.received().is_empty(),
+        "{label}: nothing may be sent without --yes: {:?}",
+        p.received()
+    );
+}
+
+fn person_ref(id: i64) -> Value {
+    json!({
+        "type": FmbIds::REF_PERSON,
+        "pairs": [
+            [FmbIds::PAIR_TYPE_KEY, FmbIds::PAIR_TYPE_PERSON_OR_TEAM],
+            [FmbIds::PAIR_SESSION_KEY, FmbIds::PAIR_SESSION_DEFAULT],
+            [FmbIds::KEY_PERSON_ID, id],
+        ]
+    })
+}
+
+fn team_ref(id: i64) -> Value {
+    json!({
+        "type": FmbIds::REF_TEAM,
+        "pairs": [
+            [FmbIds::PAIR_TYPE_KEY, FmbIds::PAIR_TYPE_PERSON_OR_TEAM],
+            [FmbIds::PAIR_SESSION_KEY, FmbIds::PAIR_SESSION_DEFAULT],
+            [FmbIds::KEY_PERSON_ID, id],
+        ]
+    })
+}
+
+fn prop_of(req: &str) -> i64 {
+    req.rsplit('|')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+fn read_reply(cmd: &str, one: impl Fn(&str) -> String) -> String {
+    let body = cmd
+        .split_once("FM.UI.")
+        .map(|(_, rest)| format!("FM.UI.{rest}"))
+        .unwrap_or_default();
+    let parts: Vec<String> = body.split(";;").map(|r| one(r.trim())).collect();
+    format!("OK {}", parts.join("\x1e"))
+}
+
+fn coach_cat_entry(
+    can: bool,
+    assigned: bool,
+    internal_id: i64,
+    cat_id: i32,
+    stars: i32,
+) -> Value {
+    dyn_ref(vec![
+        dyn_bool(FmbIds::TR_KEY_COACH_CAN, can),
+        dyn_bool(FmbIds::TR_KEY_COACH_ASSIGNED, assigned),
+        dyn_entry(
+            FmbIds::TR_KEY_COACH_TARGET,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_num(FmbIds::TR_KEY_COACH_INTERNAL_ID, internal_id),
+                dyn_num(FmbIds::TR_KEY_COACH_CAT_ID, cat_id),
+            ]),
+        ),
+        dyn_entry(
+            FmbIds::TR_KEY_COACH_RATING,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![dyn_num(FmbIds::TR_KEY_COACH_RATING_CUR, stars)]),
+        ),
+    ])
+}
+
+fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
+    move |cmd| {
+        if cmd.starts_with("SENDJ ") || cmd.starts_with("WRITE ") {
+            return "OK".into();
+        }
+        if cmd.starts_with("READ ") || cmd.starts_with("READAT ") {
+            return read_reply(cmd, |req| {
+                let prop = prop_of(req);
+                if req.starts_with(FmbIds::REF_TEAM_TRAINING) {
+                    match prop {
+                        FmbIds::TR_PROP_COACH_ASSIGNMENTS => {
+                            let mut c1_entries = vec![dyn_entry(
+                                FmbIds::TR_KEY_COACH_PERSON,
+                                FmbIds::REF_PERSON,
+                                person_ref(701),
+                            )];
+                            let mut c2_entries = vec![dyn_entry(
+                                FmbIds::TR_KEY_COACH_PERSON,
+                                FmbIds::REF_PERSON,
+                                person_ref(702),
+                            )];
+                            for &(cat_id, cat_key) in &FmbIds::TR_COACH_CAT_KEYS {
+                                // Coach 1: specialist on 0..=1, already assigned only on 0.
+                                c1_entries.push(dyn_entry(
+                                    cat_key,
+                                    "SI.Bindable.DynamicReference",
+                                    coach_cat_entry(cat_id <= 1, cat_id == 0, 8801, cat_id, 18),
+                                ));
+                                // Coach 2: general coach 2..=8, unassigned.
+                                c2_entries.push(dyn_entry(
+                                    cat_key,
+                                    "SI.Bindable.DynamicReference",
+                                    coach_cat_entry(cat_id >= 2, false, 8802, cat_id, 15),
+                                ));
+                            }
+                            let workloads: Vec<Value> = FmbIds::TR_COACH_CAT_KEYS
+                                .iter()
+                                .map(|&(cat_id, cat_key)| dyn_num(cat_key, cat_id + 1))
+                                .collect();
+                            let best: Vec<Value> = FmbIds::TR_COACH_CAT_KEYS
+                                .iter()
+                                .map(|&(_cat_id, cat_key)| dyn_num(cat_key, 9))
+                                .collect();
+                            dyn_ref(vec![
+                                dyn_entry(
+                                    FmbIds::TR_KEY_COACH_LIST,
+                                    "System.Collections.Generic.List`1",
+                                    json!([
+                                        ["SI.Bindable.DynamicReference", dyn_ref(c1_entries)],
+                                        ["SI.Bindable.DynamicReference", dyn_ref(c2_entries)],
+                                    ]),
+                                ),
+                                dyn_entry(
+                                    FmbIds::TR_KEY_COACH_WORKLOADS,
+                                    "SI.Bindable.DynamicReference",
+                                    dyn_ref(workloads),
+                                ),
+                                dyn_entry(
+                                    FmbIds::TR_KEY_COACH_BEST_STARS,
+                                    "SI.Bindable.DynamicReference",
+                                    dyn_ref(best),
+                                ),
+                            ])
+                            .to_string()
+                        }
+                        FmbIds::TR_PROP_REST_CONDITIONS => json!([
+                            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_num(FmbIds::TR_KEY_REST_TIER, 0),
+                                dyn_entry(FmbIds::TR_KEY_REST_VAL, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_num(FmbIds::KEY_NUMBER, 0),
+                                    dyn_str(FmbIds::KEY_PAYLOAD, "No pitch or gym work"),
+                                ])),
+                            ])],
+                            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_num(FmbIds::TR_KEY_REST_TIER, 4),
+                                dyn_entry(FmbIds::TR_KEY_REST_VAL, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_num(FmbIds::KEY_NUMBER, 3),
+                                    dyn_str(FmbIds::KEY_PAYLOAD, "Double Intensity"),
+                                ])),
+                            ])],
+                        ])
+                        .to_string(),
+                        FmbIds::TR_PROP_MENTORING_GROUPS => dyn_ref(vec![dyn_entry(
+                            FmbIds::TR_KEY_MG_LIST,
+                            "System.Collections.Generic.List`1",
+                            json!([
+                                [FmbIds::REF_MENTORING_GROUP, {
+                                    "type": FmbIds::REF_MENTORING_GROUP,
+                                    "pairs": [[FmbIds::PAIR_MG_GROUP_KEY, 1]]
+                                }],
+                                [FmbIds::REF_MENTORING_GROUP, {
+                                    "type": FmbIds::REF_MENTORING_GROUP,
+                                    "pairs": [[FmbIds::PAIR_MG_GROUP_KEY, 2]]
+                                }],
+                            ]),
+                        )])
+                        .to_string(),
+                        _ => "null".into(),
+                    }
+                } else if req.starts_with(FmbIds::REF_PERSON) {
+                    if req.contains("=701|") {
+                        "\"\\u0001x\\u0002Coach One\\u0001\"".into()
+                    } else {
+                        "\"Coach Two\"".into()
+                    }
+                } else if req.starts_with(FmbIds::REF_CALENDAR) && prop == FmbIds::CAL_PROP_DAYS {
+                    json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-07"),
+                            dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+                            dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                                    dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                                    dyn_num(FmbIds::CAL_KEY_SESSION_ID, 300),
+                                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Rest"),
+                                    dyn_num(FmbIds::CAL_KEY_CAT_ID, 3),
+                                ])],
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 1),
+                                    dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                                    dyn_num(FmbIds::CAL_KEY_SESSION_ID, 200),
+                                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Individual Development"),
+                                    dyn_num(FmbIds::CAL_KEY_CAT_ID, 2),
+                                ])],
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 2),
+                                    dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, false),
+                                    dyn_num(FmbIds::CAL_KEY_SESSION_ID, 300),
+                                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Rest"),
+                                    dyn_num(FmbIds::CAL_KEY_CAT_ID, 3),
+                                ])],
+                            ])),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-08"),
+                            dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Tuesday"),
+                            dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                                    dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, false),
+                                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Match vs Benfica"),
+                                    dyn_entry(FmbIds::CAL_KEY_MATCH_TEAM, FmbIds::REF_TEAM, team_ref(99)),
+                                ])],
+                            ])),
+                        ])],
+                    ])
+                    .to_string()
+                } else if req.starts_with(FmbIds::REF_PLAYER_TRAINING) {
+                    match prop {
+                        FmbIds::PT_PROP_FOCUS => dyn_ref(vec![
+                            dyn_entry(
+                                FmbIds::PT_KEY_FOCUS_CUR,
+                                "SI.Bindable.DynamicReference",
+                                dyn_ref(vec![
+                                    dyn_num(FmbIds::KEY_NUMBER, 9),
+                                    dyn_str(FmbIds::KEY_PAYLOAD, "Quickness"),
+                                ]),
+                            ),
+                            dyn_entry(
+                                FmbIds::PT_KEY_CTX,
+                                "SI.Bindable.DynamicReference",
+                                dyn_ref(vec![
+                                    dyn_entry(FmbIds::CAL_KEY_MATCH_TEAM, FmbIds::REF_TEAM, team_ref(TEAM)),
+                                    dyn_entry(FmbIds::PT_KEY_STAFF, FmbIds::REF_PERSON, person_ref(MANAGER)),
+                                ]),
+                            ),
+                        ])
+                        .to_string(),
+                        FmbIds::PT_PROP_OOP => dyn_ref(vec![dyn_entry(
+                            FmbIds::PT_KEY_OOP_CUR,
+                            "SI.Bindable.DynamicReference",
+                            dyn_ref(vec![
+                                dyn_num(FmbIds::KEY_NUMBER, 50),
+                                dyn_str(FmbIds::KEY_PAYLOAD, "None"),
+                            ]),
+                        )])
+                        .to_string(),
+                        _ => "null".into(),
+                    }
+                } else {
+                    "null".into()
+                }
+            });
+        }
+        "ERR unknown command".into()
+    }
+}
+
+#[test]
+fn every_write_subcommand_refuses_without_yes_and_sends_zero_lines() {
+    let p = FakePlugin::start(training_fake());
+    let cases: &[(&str, &[&str])] = &[
+        ("rest-set", &["training", "rest-set", "0", "1", "1", "2", "3"]),
+        ("coach-assign", &["training", "coach-assign", "8801", "1"]),
+        ("coach-unassign", &["training", "coach-unassign", "8801", "0"]),
+        ("coaches-optimize", &["training", "coaches-optimize"]),
+        ("focus", &["training", "focus", "501", "13", "Chance Conversion"]),
+        ("oop", &["training", "oop", "501", "-11", "Central Midfielder"]),
+        ("intensity", &["training", "intensity", "501", "2", "Double Intensity"]),
+        ("mentoring-create", &["training", "mentoring-create", "Defenders", "501", "502", "503"]),
+        ("mentoring-delete", &["training", "mentoring-delete", "1"]),
+        ("calendar-set", &["training", "calendar-set", "2026-09-07", "0", "300", "1"]),
+    ];
+
+    for (name, args) in cases {
+        let r = p.fmb(args);
+        assert_refused(&r, &p, name);
+    }
+}
+
+#[test]
+fn read_commands_work_without_yes_and_emit_no_writes() {
+    let p = FakePlugin::start(training_fake());
+
+    let r_coaches = p.fmb(&["training", "coaches"]);
+    assert!(r_coaches.ok, "{r_coaches:?}");
+    assert!(r_coaches.stdout.contains("Coach One"), "{}", r_coaches.stdout);
+    assert!(r_coaches.stdout.contains("internal=8801"), "{}", r_coaches.stdout);
+    assert!(r_coaches.stdout.contains("workloads:"), "{}", r_coaches.stdout);
+    assert!(r_coaches.stdout.contains("best_stars:"), "{}", r_coaches.stdout);
+
+    let r_rest = p.fmb(&["training", "rest"]);
+    assert!(r_rest.ok, "{r_rest:?}");
+    assert!(r_rest.stdout.contains("tier 0: intensity=0 (No pitch or gym work)"), "{}", r_rest.stdout);
+    assert!(r_rest.stdout.contains("tier 4: intensity=3 (Double Intensity)"), "{}", r_rest.stdout);
+
+    let r_mentoring = p.fmb(&["training", "mentoring"]);
+    assert!(r_mentoring.ok, "{r_mentoring:?}");
+    assert!(r_mentoring.stdout.contains("mentoring groups: 1 2"), "{}", r_mentoring.stdout);
+
+    let r_cal = p.fmb(&["training", "calendar"]);
+    assert!(r_cal.ok, "{r_cal:?}");
+    assert!(r_cal.stdout.contains("2026-09-07 (Monday)"), "{}", r_cal.stdout);
+    assert!(r_cal.stdout.contains("2026-09-08 (Tuesday) [MATCH]"), "{}", r_cal.stdout);
+
+    assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
+    assert!(p.received_verb("WRITE").is_empty(), "{:?}", p.received());
+}
+
+#[test]
+fn write_commands_with_yes_send_expected_protocol_lines() {
+    let tp = FmbIds::training_pairs(CTX);
+    let cal_pairs = FmbIds::calendar_training_pairs(CTX);
+
+    // 1. rest-set
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "rest-set", "0", "0", "1", "2", "3"]);
+        assert!(r.ok, "{r:?}");
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 5, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference {tp} ", FmbIds::TR_EV_SET_REST_INTENSITY)));
+        assert!(sends[4].contains("\"Double Intensity\""));
+    }
+
+    // 2. coach-assign & coach-unassign
+    {
+        let p = FakePlugin::start(training_fake());
+        let r1 = p.fmb(&["--yes", "training", "coach-assign", "8801", "1"]);
+        assert!(r1.ok, "{r1:?}");
+        let r2 = p.fmb(&["--yes", "training", "coach-unassign", "8801", "0"]);
+        assert!(r2.ok, "{r2:?}");
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference {tp} ", FmbIds::TR_EV_ASSIGN_COACH)));
+        assert!(sends[0].contains("\"8801\"") && sends[0].contains("\"1\""));
+        assert!(sends[1].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference {tp} ", FmbIds::TR_EV_UNASSIGN_COACH)));
+        assert!(sends[1].contains("\"8801\"") && sends[1].contains("\"0\""));
+    }
+
+    // 3. coaches-optimize
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "coaches-optimize"]);
+        assert!(r.ok, "{r:?}");
+        let sends = p.received_verb("SENDJ");
+        // Specialist Coach 1 gets cat 1; Generalist Coach 2 gets cats 2..=8 (7 categories) -> 8 total assigns.
+        assert_eq!(sends.len(), 8, "{sends:?}");
+        assert!(sends.iter().all(|s| s.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_ASSIGN_COACH))));
+    }
+
+    // 4. focus, oop, intensity (with negative IDs -1 and -11!)
+    {
+        let p = FakePlugin::start(training_fake());
+        let pt_pairs = FmbIds::player_training_pairs(CTX, 501);
+        let r_focus = p.fmb(&["--yes", "training", "focus", "501", "-1", "None"]);
+        assert!(r_focus.ok, "{r_focus:?}");
+        let r_oop = p.fmb(&["--yes", "training", "oop", "501", "-11", "Central Midfielder"]);
+        assert!(r_oop.ok, "{r_oop:?}");
+        let r_int = p.fmb(&[
+            "--yes",
+            "training",
+            "intensity",
+            "501",
+            "-1",
+            "Automatic",
+            "--staff-id",
+            "999",
+        ]);
+        assert!(r_int.ok, "{r_int:?}");
+
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.PlayerTrainingReference {pt_pairs} ", FmbIds::TR_EV_PLAYER_FOCUS)));
+        assert!(sends[0].contains("\"-1\"") && sends[0].contains("\"None\""));
+        assert!(sends[1].starts_with(&format!("SENDJ {} FM.UI.PlayerTrainingReference {pt_pairs} ", FmbIds::TR_EV_PLAYER_OOP)));
+        assert!(sends[1].contains("\"-11\"") && sends[1].contains("\"Central Midfielder\""));
+        assert!(sends[2].starts_with(&format!("SENDJ {} FM.UI.PlayerTrainingReference {pt_pairs} ", FmbIds::TR_EV_PLAYER_INTENSITY)));
+        assert!(sends[2].contains("999") && sends[2].contains("\"Automatic\""));
+    }
+
+    // 5. mentoring-create & mentoring-delete
+    {
+        let p = FakePlugin::start(training_fake());
+        let r_create = p.fmb(&["--yes", "training", "mentoring-create", "Midfielders", "501", "502", "503"]);
+        assert!(r_create.ok, "{r_create:?}");
+        let r_del = p.fmb(&["--yes", "training", "mentoring-delete", "2"]);
+        assert!(r_del.ok, "{r_del:?}");
+
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 4, "{sends:?}");
+        assert_eq!(
+            sends[0],
+            format!("SENDJ {} FM.UI.TeamTrainingReference {tp} [\"SI.Bindable.NullReference\",\"SI.Bindable.NullReference\"]", FmbIds::TR_EV_MENTORING_ADD)
+        );
+        // Existing groups were [1, 2], so new group is 3.
+        let mg3 = FmbIds::mentoring_group_pairs(CTX, 3);
+        assert!(sends[1].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference {mg3} ", FmbIds::MG_EV_EDIT)));
+        assert!(sends[1].contains("501") && sends[1].contains("502") && sends[1].contains("503"));
+        assert_eq!(
+            sends[2],
+            format!("SENDJ {} FM.UI.MentoringGroupReference {mg3} [\"System.String\",\"Midfielders\"]", FmbIds::MG_EV_RENAME)
+        );
+        assert_eq!(
+            sends[3],
+            format!("SENDJ {} FM.UI.TeamTrainingReference {tp} [\"SI.Core.DynamicNumber\",\"2\"]", FmbIds::TR_EV_MENTORING_DELETE)
+        );
+    }
+
+    // 6. calendar-set
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "calendar-set", "2026-09-07", "0", "300", "1"]);
+        assert!(r.ok, "{r:?}");
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 4, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} ", FmbIds::CAL_EV_BEGIN_WEEK_EDIT)));
+        assert!(sends[1].starts_with(&format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} ", FmbIds::CAL_EV_SELECT_SESSION)));
+        assert!(sends[2].starts_with(&format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} ", FmbIds::CAL_EV_CONFIRM_SESSION)));
+        assert!(sends[2].contains("\"1\""));
+        assert_eq!(
+            sends[3],
+            format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} [\"SI.Bindable.NullReference\",\"SI.Bindable.NullReference\"]", FmbIds::CAL_EV_COMMIT_WEEK)
+        );
+    }
+
+    // 7. person_id=0 guard via CLI refuses without sending any PlayerTrainingReference command.
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "focus", "0", "13", "Chance Conversion"]);
+        assert!(!r.ok, "{r:?}");
+        assert!(p.received_verb("READ").is_empty() && p.received_verb("SENDJ").is_empty());
+    }
+}

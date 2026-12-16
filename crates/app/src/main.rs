@@ -32,7 +32,7 @@ use crate::views::tactic_analyse::{render_tactic_analyse, AnalyseViewState};
 use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewState};
 use crate::views::tactic_setpieces::render_setpieces;
 use crate::views::tactic_sheet::render_sheet;
-use crate::views::training::render_training;
+use crate::views::training::{render_training, TrainingViewState};
 use crate::views::scouting::{is_full_save_export, spawn_ingest_scout_path, spawn_load_scout_db, ScoutLoad};
 use crate::widgets::common::{
     busy_floating_card, busy_top_bar, head_font, pal, toast_banner, with_alpha, RADIUS,
@@ -72,6 +72,7 @@ pub struct ArchitectApp {
     pub import_ui: ImportViewState,
     pub sheet_ui: SheetViewState,
     pub setpiece_ui: SetPiecesViewState,
+    pub training_ui: TrainingViewState,
     focus_handle: FocusHandle,
 }
 
@@ -117,6 +118,7 @@ impl ArchitectApp {
             import_ui: ImportViewState::default(),
             sheet_ui: SheetViewState::default(),
             setpiece_ui: SetPiecesViewState::default(),
+            training_ui: TrainingViewState::default(),
             focus_handle,
         }
     }
