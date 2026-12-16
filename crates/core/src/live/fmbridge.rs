@@ -106,6 +106,7 @@ impl FmbIds {
     pub const REF_TACTIC: &'static str = "FM.UI.TeamTacticReference";
     pub const REF_CALENDAR: &'static str = "FM.UI.CalendarReference";
     pub const REF_PERSON: &'static str = "FM.UI.PersonReference";
+    pub const REF_SCOUTING_INFO: &'static str = "FM.UI.ScoutingInfoReference";
 
     pub const REF_TEAM_TRAINING_MANAGER: i64 = 1_348_620_377;
     pub const REF_TEAM_TRAINING_TEAM: i64 = 1_416_914_273;
@@ -1221,16 +1222,25 @@ impl<T: BridgeTransport> FmbClient<T> {
 
     // ---- Context & Active Tactic ----
 
-    /// Discover `(manager, team)` IDs from `REFS` (`TeamTrainingReference` or `CalendarReference`).
+    /// Discover `(manager, team)` IDs from `REFS` (`TeamTrainingReference`, `CalendarReference`,
+    /// or `ScoutingInfoReference`), ignoring cached references from earlier FM sessions.
     pub fn context(&mut self) -> Result<BridgeContext, BridgeError> {
         let refs = self.ok("REFS", Self::DEFAULT_TIMEOUT_MS)?;
+        let mut live_session: Option<i64> = None;
         let mut map: HashMap<String, HashMap<i64, i64>> = HashMap::new();
         for raw_part in refs.split(" | ") {
             let mut part = raw_part.trim();
-            if part.starts_with("session=") {
-                if let Some(sp) = part.find(' ') {
-                    part = part[sp + 1..].trim();
+            if let Some(rest) = part.strip_prefix("session=") {
+                let (tok, tail) = match rest.find(' ') {
+                    Some(sp) => (&rest[..sp], rest[sp + 1..].trim()),
+                    None => (rest, ""),
+                };
+                if let Ok(s) = tok.trim().parse::<i64>() {
+                    if s > 0 {
+                        live_session = Some(s);
+                    }
                 }
+                part = tail;
             }
             let Some(eq) = part.find('=') else {
                 continue;
@@ -1246,19 +1256,39 @@ impl<T: BridgeTransport> FmbClient<T> {
             }
             map.insert(ty.to_string(), kv_map);
         }
-        if let Some(tt) = map.get(FmbIds::REF_TEAM_TRAINING) {
-            if let Some(&team) = tt.get(&FmbIds::REF_TEAM_TRAINING_TEAM) {
-                if team != 0 {
-                    let manager = tt.get(&FmbIds::REF_TEAM_TRAINING_MANAGER).copied().unwrap_or(0);
-                    return Ok(BridgeContext { manager, team });
-                }
+        let session_matches = |kv: &HashMap<i64, i64>| -> bool {
+            match (live_session, kv.get(&FmbIds::PAIR_SESSION_KEY).copied()) {
+                (Some(live), Some(ref_sess)) if ref_sess != 0 => ref_sess == live,
+                _ => true,
             }
-        }
-        if let Some(cal) = map.get(FmbIds::REF_CALENDAR) {
-            if let Some(&team) = cal.get(&FmbIds::REF_CALENDAR_TEAM) {
-                if team != 0 {
-                    let manager = cal.get(&FmbIds::REF_CALENDAR_MANAGER).copied().unwrap_or(0);
-                    return Ok(BridgeContext { manager, team });
+        };
+        let candidates = [
+            (
+                FmbIds::REF_TEAM_TRAINING,
+                FmbIds::REF_TEAM_TRAINING_MANAGER,
+                FmbIds::REF_TEAM_TRAINING_TEAM,
+            ),
+            (
+                FmbIds::REF_CALENDAR,
+                FmbIds::REF_CALENDAR_MANAGER,
+                FmbIds::REF_CALENDAR_TEAM,
+            ),
+            (
+                FmbIds::REF_SCOUTING_INFO,
+                FmbIds::REF_TEAM_TRAINING_MANAGER,
+                FmbIds::PAIR_FOCUS_TEAM_KEY,
+            ),
+        ];
+        for (ty, mgr_key, team_key) in candidates {
+            if let Some(kv) = map.get(ty) {
+                if !session_matches(kv) {
+                    continue;
+                }
+                if let Some(&team) = kv.get(&team_key) {
+                    if team != 0 {
+                        let manager = kv.get(&mgr_key).copied().unwrap_or(0);
+                        return Ok(BridgeContext { manager, team });
+                    }
                 }
             }
         }
@@ -1753,11 +1783,13 @@ impl<T: BridgeTransport> FmbClient<T> {
             .filter(|b| !want_oop.values().any(|&w| w == *b))
             .collect();
         let mut moved_oop = 0usize;
+        let mut stuck_oop: HashSet<i32> = HashSet::new();
         for _guard in 0..40 {
             let todo: Vec<i32> = want_oop
                 .iter()
                 .filter_map(|(&slot, &target)| {
-                    (pos.get(&slot).copied() != Some(target)).then_some(slot)
+                    (!stuck_oop.contains(&slot) && pos.get(&slot).copied() != Some(target))
+                        .then_some(slot)
                 })
                 .collect();
             if todo.is_empty() {
@@ -1773,6 +1805,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                     pos.insert(s, to);
                     moved_oop += 1;
                 } else {
+                    stuck_oop.insert(s);
                     pos = self.read_tactic_slots(c)?.iter().map(|x| (x.slot, x.oop)).collect();
                 }
             } else {
@@ -1787,6 +1820,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                 if self.move_confirmed(c, &p, x, from, tmp, false)? {
                     pos.insert(x, tmp);
                 } else {
+                    stuck_oop.insert(x);
                     pos = self.read_tactic_slots(c)?.iter().map(|x| (x.slot, x.oop)).collect();
                 }
             }
@@ -3730,6 +3764,128 @@ mod tests {
         );
         let err = client.context().unwrap_err();
         assert!(err.to_string().contains("Training screen"));
+    }
+
+    #[test]
+    fn context_ignores_stale_session_refs_from_previous_save() {
+        let mock = MockTransport::from_replies(vec![
+            // Training ref is stale from a previous save (session 9021463); Calendar is live (4533282).
+            "OK session=4533282 FM.UI.TeamTrainingReference=825307168=128;1198877028=9021463;1348620377=17439426;1416914273=402653436 | FM.UI.CalendarReference=825307168=9;1198877028=4533282;1214805357=16992065;1415930221=402674483",
+            // Main menu (session=1) with only stale cached refs -> rejected cleanly.
+            "OK session=1 FM.UI.TeamTrainingReference=825307168=128;1198877028=9021463;1348620377=17439426;1416914273=402653436 | FM.UI.CalendarReference=825307168=9;1198877028=9021463;1214805357=17439426;1415930221=402653436",
+            // ScoutingInfoReference fallback when both Training and Calendar are stale.
+            "OK session=4533282 FM.UI.TeamTrainingReference=1198877028=9021463;1348620377=1;1416914273=2 | FM.UI.ScoutingInfoReference=825307168=97;1198877028=4533282;1348620377=16992065;1769566810=402674483",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        assert_eq!(
+            client.context().unwrap(),
+            BridgeContext {
+                manager: 16_992_065,
+                team: 402_674_483,
+            }
+        );
+        assert!(client.context().is_err());
+        assert_eq!(
+            client.context().unwrap(),
+            BridgeContext {
+                manager: 16_992_065,
+                team: 402_674_483,
+            }
+        );
+    }
+
+    #[test]
+    fn apply_tactic_marks_rejected_oop_slot_stuck_instead_of_looping() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let move_sends = Rc::new(RefCell::new(0usize));
+        let move_sends_h = move_sends.clone();
+        let mock = MockTransport::new(move |cmd, _| {
+            if cmd == "PING" {
+                return Ok("PONG ready".into());
+            }
+            if cmd == "VERSION" {
+                return Ok("OK 0.4.2 27.2.1".into());
+            }
+            if cmd == "REFS" {
+                return Ok("OK session=4533282 FM.UI.CalendarReference=1198877028=4533282;1214805357=10;1415930221=20".into());
+            }
+            if cmd.contains(&FmbIds::PROP_TRAINING_PLAYERS.to_string()) {
+                return Ok("OK []".into());
+            }
+            if cmd.contains(&FmbIds::TACTIC_IP_ROLES.to_string()) {
+                let slots_j = json!([
+                    slot_rec(0, 1, 1, 100),
+                    slot_rec(1, 2048, 256, 101), // AMR in IP, MR in OOP (we'll request AMR in OOP and reject moves)
+                ]);
+                let ip_j = json!([
+                    role_rec(0, FmbIds::TACTIC_IP_ROLE, 0),
+                    role_rec(1, FmbIds::TACTIC_IP_ROLE, 0),
+                ]);
+                let oop_j = json!({
+                    "type": "SI.Bindable.DynamicReference",
+                    "entries": [[
+                        FmbIds::TACTIC_OOP_ROLE_LIST,
+                        "System.Collections.Generic.List`1",
+                        [
+                            role_rec(0, FmbIds::TACTIC_OOP_ROLE, 0),
+                            role_rec(1, FmbIds::TACTIC_OOP_ROLE, 0),
+                        ],
+                    ]],
+                });
+                return Ok(format!("OK {slots_j}\x1e{ip_j}\x1e{oop_j}"));
+            }
+            if cmd.contains(&FmbIds::PROP_SELECTION.to_string()) {
+                let slots_j = json!([slot_rec(0, 1, 1, 100), slot_rec(1, 2048, 256, 101)]);
+                return Ok(format!("OK \"Tac\"\x1e{slots_j}\x1e[]"));
+            }
+            if cmd.starts_with(&format!("SENDJ {} ", FmbIds::TACTIC_MOVE)) {
+                *move_sends_h.borrow_mut() += 1;
+                return Ok("OK".into()); // FM ignores the move
+            }
+            if cmd.starts_with("SENDJ ") || cmd.starts_with("WRITE ") {
+                return Ok("OK".into());
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+
+        let tactic = Tactic {
+            name: "Stuck Test".into(),
+            ment: Mentality::Balanced,
+            ip_form: "Custom".into(),
+            oop_form: "Custom".into(),
+            slots: vec![
+                SlotAssignment {
+                    ip_code: "GK".into(),
+                    oop_code: "GK".into(),
+                    ip: String::new(),
+                    oop: String::new(),
+                    pis: Vec::new(),
+                    pid: None,
+                },
+                SlotAssignment {
+                    ip_code: "AMR".into(),
+                    oop_code: "AMR".into(), // differs from current OOP=MR (256)
+                    ip: String::new(),
+                    oop: String::new(),
+                    pis: Vec::new(),
+                    pid: None,
+                },
+            ],
+            ti: BTreeMap::new(),
+            ois: 0,
+            saved_at: None,
+            source: String::new(),
+        };
+
+        let mut client = FmbClient::new(mock, Lang::En);
+        let done = client
+            .apply_tactic(&tactic, &[], ApplyTacticOptions::default(), |_| {})
+            .unwrap();
+        assert!(done.iter().any(|l| l.contains("Out-of-possession formation")));
+        // Only MOVE_ATTEMPTS sends for the one rejected slot (previously looped 40 * MOVE_ATTEMPTS = 120).
+        assert_eq!(*move_sends.borrow(), FmbClient::<MockTransport>::MOVE_ATTEMPTS);
     }
 
     #[test]
