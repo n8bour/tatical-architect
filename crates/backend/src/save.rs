@@ -366,34 +366,73 @@ pub fn fmsave_update_due() -> bool {
     fmsave_update_due_in_cache(&cache_temp_dir(), now_epoch_secs())
 }
 
-pub(crate) fn update_fmsave_in_cache(tmp: &Path) -> Result<String, String> {
-    let output = hidden_command("uvx")
-        .args(["fmsave@latest", "--version"])
+fn extract_cmd_output(output: &std::process::Output) -> String {
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if out.is_empty() {
+        stderr_tail(&output.stderr)
+    } else {
+        out
+    }
+}
+
+/// Reads the currently cached `uvx fmsave` version without hitting the network.
+fn cached_uvx_fmsave_version() -> Option<String> {
+    let out = hidden_command("uvx")
+        .args(["--offline", "fmsave", "--version"])
         .output()
-        .map_err(|e| format!("Não consegui correr uvx fmsave@latest: {}", e))?;
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = extract_cmd_output(&out);
+    (!v.is_empty()).then_some(v)
+}
+
+pub(crate) fn update_fmsave_in_cache(tmp: &Path) -> Result<String, String> {
+    // `--refresh-package fmsave` refreshes the exact `fmsave` cache entry used by both
+    // `uvx fmsave` and `uvx --with fmsave python`. Fall back to `fmsave@latest` for older `uv`.
+    let output = match hidden_command("uvx")
+        .args(["--refresh-package", "fmsave", "fmsave", "--version"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => hidden_command("uvx")
+            .args(["fmsave@latest", "--version"])
+            .output()
+            .map_err(|e| format!("Não consegui correr uvx fmsave: {}", e))?,
+    };
     if !output.status.success() {
         return Err(format!(
-            "uvx fmsave@latest falhou: {}",
+            "uvx fmsave falhou: {}",
             stderr_tail(&output.stderr)
         ));
     }
-    let version = {
-        let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if out.is_empty() {
-            stderr_tail(&output.stderr)
-        } else {
-            out
-        }
-    };
+    let version = extract_cmd_output(&output);
     fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let stamp = now_epoch_secs().to_string();
     let _ = fs::write(tmp.join(FMSAVE_UPDATE_META), stamp);
     Ok(version)
 }
 
-/// Refreshes the cached `uvx` `fmsave` package via `uvx fmsave@latest --version` and records the timestamp.
+/// Refreshes the cached `uvx` `fmsave` package and records the 24h update timestamp.
 pub fn update_fmsave() -> Result<String, String> {
     update_fmsave_in_cache(&cache_temp_dir())
+}
+
+/// Background startup check: if `fmsave` has not been checked in the last 24h, refreshes the
+/// cached `uvx` `fmsave` package and returns `Some((old_ver, new_ver))` only when an upgrade
+/// occurred. Returns `None` when not due, already up to date, or offline.
+pub fn auto_update_fmsave_if_due() -> Option<(String, String)> {
+    let tmp = cache_temp_dir();
+    if !fmsave_update_due_in_cache(&tmp, now_epoch_secs()) {
+        return None;
+    }
+    let before = cached_uvx_fmsave_version();
+    let after = update_fmsave_in_cache(&tmp).ok()?;
+    match before {
+        Some(prev) if !prev.is_empty() && !after.is_empty() && prev != after => Some((prev, after)),
+        _ => None,
+    }
 }
 
 /// Returns the scouting DB binary cache key `"{path}|{modified_secs}"` for a `.fm` save.
