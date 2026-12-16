@@ -1,0 +1,424 @@
+//! `fmb training`: inspect and apply FM27 training settings (coaches, rest rules, mentoring,
+//! individual training, and weekly calendar) through `FmbClient`.
+
+use crate::ctx::Ctx;
+use crate::error::{CliError, Result};
+use clap::Subcommand;
+use ta_core::planning::optimize_coach_assignments;
+use ta_core::types::{
+    CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang, RestConditionRule,
+    TrainingIntensity,
+};
+
+/// Training commands: read ones need no flag; write commands require `--yes`.
+#[derive(Debug, Subcommand)]
+pub enum TrainingCmd {
+    /// Print live coaches, internal IDs, assigned categories, and star ratings.
+    Coaches,
+    /// Print current rest / condition intensity rules.
+    Rest,
+    /// Print active mentoring group IDs.
+    Mentoring,
+    /// Print live calendar days and 3 slots per day (`READAT auto`).
+    Calendar,
+
+    /// Set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) (WRITES).
+    RestSet {
+        #[arg(value_name = "T0", value_parser = clap::value_parser!(i32).range(0..=3))]
+        t0: i32,
+        #[arg(value_name = "T1", value_parser = clap::value_parser!(i32).range(0..=3))]
+        t1: i32,
+        #[arg(value_name = "T2", value_parser = clap::value_parser!(i32).range(0..=3))]
+        t2: i32,
+        #[arg(value_name = "T3", value_parser = clap::value_parser!(i32).range(0..=3))]
+        t3: i32,
+        #[arg(value_name = "T4", value_parser = clap::value_parser!(i32).range(0..=3))]
+        t4: i32,
+    },
+    /// Assign one coach (by internal ID) to a coaching category `0..=8` (WRITES).
+    CoachAssign {
+        #[arg(value_name = "INTERNAL_ID")]
+        internal_id: i64,
+        #[arg(value_name = "CAT_ID")]
+        cat_id: i32,
+    },
+    /// Unassign one coach (by internal ID) from a coaching category `0..=8` (WRITES).
+    CoachUnassign {
+        #[arg(value_name = "INTERNAL_ID")]
+        internal_id: i64,
+        #[arg(value_name = "CAT_ID")]
+        cat_id: i32,
+    },
+    /// Read live coaches, run `optimize_coach_assignments`, and apply the diff (WRITES).
+    CoachesOptimize,
+    /// Set a player's individual Additional Focus (WRITES).
+    Focus {
+        #[arg(value_name = "PERSON_ID")]
+        person_id: i64,
+        #[arg(value_name = "FOCUS_ID", allow_hyphen_values = true)]
+        focus_id: i32,
+        #[arg(value_name = "LABEL")]
+        label: String,
+    },
+    /// Set a player's individual Out-of-Possession role training (WRITES).
+    Oop {
+        #[arg(value_name = "PERSON_ID")]
+        person_id: i64,
+        #[arg(value_name = "OOP_ID", allow_hyphen_values = true)]
+        oop_id: i32,
+        #[arg(value_name = "LABEL")]
+        label: String,
+    },
+    /// Set a player's individual training intensity (`-1` Auto, `0` Half, `1` Normal, `2` Double, `9` No pitch/gym) (WRITES).
+    Intensity {
+        #[arg(value_name = "PERSON_ID")]
+        person_id: i64,
+        #[arg(value_name = "INTENSITY_ID", allow_hyphen_values = true)]
+        intensity_id: i32,
+        #[arg(value_name = "LABEL")]
+        label: String,
+        /// Optional staff person_id for the training context (defaults to manager ID).
+        #[arg(long, value_name = "N")]
+        staff_id: Option<i64>,
+    },
+    /// Create a mentoring group with name and 3+ FM `person_id`s (WRITES).
+    MentoringCreate {
+        #[arg(value_name = "NAME")]
+        name: String,
+        #[arg(required = true, value_name = "PERSON_IDS")]
+        person_ids: Vec<i64>,
+    },
+    /// Delete an existing mentoring group by group ID (WRITES).
+    MentoringDelete {
+        #[arg(value_name = "GROUP_ID")]
+        group_id: i64,
+    },
+    /// Set one calendar slot session for `YYYY-MM-DD` (WRITES).
+    CalendarSet {
+        #[arg(value_name = "DATE")]
+        date: String,
+        #[arg(value_name = "SLOT")]
+        slot: i32,
+        #[arg(value_name = "CUR_SESSION_ID", allow_hyphen_values = true)]
+        cur_session_id: i32,
+        #[arg(value_name = "NEW_SESSION_ID", allow_hyphen_values = true)]
+        new_session_id: i32,
+    },
+}
+
+pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
+    match cmd {
+        TrainingCmd::Coaches => coaches(ctx),
+        TrainingCmd::Rest => rest(ctx),
+        TrainingCmd::Mentoring => mentoring(ctx),
+        TrainingCmd::Calendar => calendar(ctx),
+        TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
+        TrainingCmd::CoachAssign { internal_id, cat_id } => {
+            coach_toggle(ctx, internal_id, cat_id, true)
+        }
+        TrainingCmd::CoachUnassign { internal_id, cat_id } => {
+            coach_toggle(ctx, internal_id, cat_id, false)
+        }
+        TrainingCmd::CoachesOptimize => coaches_optimize(ctx),
+        TrainingCmd::Focus {
+            person_id,
+            focus_id,
+            label,
+        } => focus(ctx, person_id, focus_id, &label),
+        TrainingCmd::Oop {
+            person_id,
+            oop_id,
+            label,
+        } => oop(ctx, person_id, oop_id, &label),
+        TrainingCmd::Intensity {
+            person_id,
+            intensity_id,
+            label,
+            staff_id,
+        } => intensity(ctx, person_id, intensity_id, &label, staff_id),
+        TrainingCmd::MentoringCreate { name, person_ids } => {
+            mentoring_create(ctx, &name, &person_ids)
+        }
+        TrainingCmd::MentoringDelete { group_id } => mentoring_delete(ctx, group_id),
+        TrainingCmd::CalendarSet {
+            date,
+            slot,
+            cur_session_id,
+            new_session_id,
+        } => calendar_set(ctx, &date, slot, cur_session_id, new_session_id),
+    }
+}
+
+fn rest_label(intensity_id: i32) -> &'static str {
+    match intensity_id {
+        0 => "No pitch or gym work",
+        1 => "Half Intensity",
+        2 => "Normal Intensity",
+        3 => "Double Intensity",
+        _ => "Normal Intensity",
+    }
+}
+
+fn parse_intensity_id(intensity_id: i32) -> Result<TrainingIntensity> {
+    match intensity_id {
+        -1 => Ok(TrainingIntensity::Automatic),
+        0 => Ok(TrainingIntensity::Half),
+        1 => Ok(TrainingIntensity::Normal),
+        2 => Ok(TrainingIntensity::Double),
+        9 => Ok(TrainingIntensity::NoPitchOrGym),
+        other => Err(CliError(format!(
+            "invalid intensity_id {other} (expected -1=Automatic, 0=Half, 1=Normal, 2=Double, 9=No pitch/gym)"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// read-only commands
+// ---------------------------------------------------------------------------------------------
+
+fn coaches(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let live = ctx.fmb.read_coach_assignments(c)?;
+    if live.coaches.is_empty() {
+        println!("(no coaches reported)");
+        return Ok(());
+    }
+    for coach in &live.coaches {
+        let assigned: Vec<String> = coach
+            .categories
+            .iter()
+            .filter(|cat| cat.is_assigned)
+            .map(|cat| format!("c{}({}*)", cat.cat_id, cat.stars))
+            .collect();
+        let assignable: Vec<String> = coach
+            .categories
+            .iter()
+            .filter(|cat| cat.can_assign)
+            .map(|cat| format!("c{}:{}*", cat.cat_id, cat.stars))
+            .collect();
+        println!(
+            "{:<24} person={} internal={} assigned=[{}] assignable=[{}]",
+            coach.name,
+            coach.person_id,
+            coach.internal_id,
+            assigned.join(", "),
+            assignable.join(", ")
+        );
+    }
+    if !live.workloads.is_empty() {
+        let wl: Vec<String> = live
+            .workloads
+            .iter()
+            .map(|(cat, w)| format!("c{cat}={w}"))
+            .collect();
+        println!("workloads:  {}", wl.join(" "));
+    }
+    if !live.best_stars.is_empty() {
+        let bs: Vec<String> = live
+            .best_stars
+            .iter()
+            .map(|(cat, s)| format!("c{cat}={s}"))
+            .collect();
+        println!("best_stars: {}", bs.join(" "));
+    }
+    Ok(())
+}
+
+fn rest(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let rules = ctx.fmb.read_rest_conditions(c)?;
+    if rules.is_empty() {
+        println!("(no rest rules reported)");
+        return Ok(());
+    }
+    for (tier, id, label) in rules {
+        println!("tier {tier}: intensity={id} ({label})");
+    }
+    Ok(())
+}
+
+fn mentoring(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let ids = ctx.fmb.read_mentoring_group_ids(c)?;
+    if ids.is_empty() {
+        println!("(no active mentoring groups)");
+    } else {
+        let joined: Vec<String> = ids.iter().map(i64::to_string).collect();
+        println!("mentoring groups: {}", joined.join(" "));
+    }
+    Ok(())
+}
+
+fn calendar(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let days = ctx.fmb.read_training_calendar(c)?;
+    for day in days {
+        let tag = if day.is_match_day { " [MATCH]" } else { "" };
+        println!("{} ({}){tag}", day.date, day.day_name);
+        for slot in day.slots {
+            let edit = if slot.can_edit { "edit" } else { "lock" };
+            println!(
+                "  #{} [{}] id={} cat={} {}",
+                slot.slot_idx, edit, slot.session_id, slot.category_id, slot.session_name
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// write commands (`ctx.require_yes(...)` MUST be called first)
+// ---------------------------------------------------------------------------------------------
+
+fn rest_set(ctx: &mut Ctx, tiers: [i32; 5]) -> Result<()> {
+    ctx.require_yes("set rest/condition intensity rules")?;
+    let rules: Vec<RestConditionRule> = tiers
+        .into_iter()
+        .enumerate()
+        .map(|(tier, intensity_id)| RestConditionRule {
+            tier: tier as i32,
+            intensity_id,
+            intensity_label: rest_label(intensity_id),
+            reason: String::new(),
+        })
+        .collect();
+    let summary = ctx.fmb.apply_rest_intensity(&rules)?;
+    println!("rest-set: applied {} rules", summary.applied);
+    Ok(())
+}
+
+fn coach_toggle(ctx: &mut Ctx, internal_id: i64, cat_id: i32, assign: bool) -> Result<()> {
+    let verb = if assign { "assign" } else { "unassign" };
+    ctx.require_yes(&format!("{verb} coach {internal_id} on category {cat_id}"))?;
+    let plan = CoachAssignmentPlan {
+        changes: vec![CoachCategoryChange {
+            coach_internal_id: internal_id,
+            coach_name: String::new(),
+            cat_id,
+            assign,
+        }],
+        ..Default::default()
+    };
+    let summary = ctx.fmb.apply_coach_assignments(&plan)?;
+    println!(
+        "coach-{verb}: applied {} change (internal={internal_id}, cat={cat_id})",
+        summary.applied
+    );
+    Ok(())
+}
+
+fn coaches_optimize(ctx: &mut Ctx) -> Result<()> {
+    ctx.require_yes("optimize and apply live coach assignments")?;
+    let c = ctx.context()?;
+    let live = ctx.fmb.read_coach_assignments(c)?;
+    let plan = optimize_coach_assignments(&live, Lang::En);
+    for note in &plan.notes {
+        println!("{note}");
+    }
+    if plan.changes.is_empty() {
+        println!("coaches-optimize: already optimal (0 changes)");
+        return Ok(());
+    }
+    let summary = ctx.fmb.apply_coach_assignments(&plan)?;
+    println!(
+        "coaches-optimize: applied {} changes ({}/{} categories covered)",
+        summary.applied, plan.covered_categories, plan.total_categories
+    );
+    Ok(())
+}
+
+fn focus(ctx: &mut Ctx, person_id: i64, focus_id: i32, label: &str) -> Result<()> {
+    ctx.require_yes(&format!(
+        "set individual additional focus for person {person_id} to {focus_id} ({label})"
+    ))?;
+    let c = ctx.context()?;
+    let changed = ctx.fmb.set_player_focus(c, person_id, focus_id, label)?;
+    println!(
+        "focus: person={person_id} focus={focus_id} ({label}) {}",
+        if changed { "updated" } else { "unchanged" }
+    );
+    Ok(())
+}
+
+fn oop(ctx: &mut Ctx, person_id: i64, oop_id: i32, label: &str) -> Result<()> {
+    ctx.require_yes(&format!(
+        "set individual OOP training for person {person_id} to {oop_id} ({label})"
+    ))?;
+    let c = ctx.context()?;
+    let changed = ctx
+        .fmb
+        .set_player_oop_training(c, person_id, oop_id, label)?;
+    println!(
+        "oop: person={person_id} oop={oop_id} ({label}) {}",
+        if changed { "updated" } else { "unchanged" }
+    );
+    Ok(())
+}
+
+fn intensity(
+    ctx: &mut Ctx,
+    person_id: i64,
+    intensity_id: i32,
+    label: &str,
+    staff_id: Option<i64>,
+) -> Result<()> {
+    ctx.require_yes(&format!(
+        "set individual training intensity for person {person_id} to {intensity_id} ({label})"
+    ))?;
+    let parsed = parse_intensity_id(intensity_id)?;
+    let c = ctx.context()?;
+    let sid = staff_id.unwrap_or(c.manager);
+    ctx.fmb.set_player_intensity(c, person_id, parsed, sid)?;
+    println!(
+        "intensity: person={person_id} intensity={} ({}) staff={sid}",
+        parsed.fm_id(),
+        parsed.fm_label()
+    );
+    Ok(())
+}
+
+fn mentoring_create(ctx: &mut Ctx, name: &str, person_ids: &[i64]) -> Result<()> {
+    ctx.require_yes(&format!("create mentoring group '{name}'"))?;
+    let c = ctx.context()?;
+    let existing = ctx.fmb.read_mentoring_group_ids(c)?;
+    let next_id = existing.iter().copied().max().unwrap_or(0) + 1;
+    ctx.fmb
+        .create_mentoring_group(c, next_id, name, person_ids)?;
+    println!(
+        "mentoring-create: group={next_id} name={name:?} members={}",
+        person_ids.len()
+    );
+    Ok(())
+}
+
+fn mentoring_delete(ctx: &mut Ctx, group_id: i64) -> Result<()> {
+    ctx.require_yes(&format!("delete mentoring group {group_id}"))?;
+    let c = ctx.context()?;
+    ctx.fmb.delete_mentoring_group(c, group_id)?;
+    println!("mentoring-delete: deleted group {group_id}");
+    Ok(())
+}
+
+fn calendar_set(
+    ctx: &mut Ctx,
+    date: &str,
+    slot: i32,
+    cur_session_id: i32,
+    new_session_id: i32,
+) -> Result<()> {
+    ctx.require_yes(&format!(
+        "set calendar slot {date} #{slot} ({cur_session_id} -> {new_session_id})"
+    ))?;
+    let edit = CalendarSlotEdit {
+        date: date.to_string(),
+        slot_idx: slot,
+        current_session_id: cur_session_id,
+        new_session_id,
+    };
+    let summary = ctx.fmb.apply_calendar_edits(&[edit], |_| {})?;
+    println!(
+        "calendar-set: applied {} edit ({date} #{slot}: {cur_session_id} -> {new_session_id})",
+        summary.applied
+    );
+    Ok(())
+}

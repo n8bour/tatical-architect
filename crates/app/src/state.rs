@@ -288,11 +288,13 @@ impl AppState {
         Self::load_from(StateStore::default_store())
     }
 
-    /// Loads state from a specific `StateStore` (used in production and unit tests).
+    /// Loads preferences & saved tactics from a specific `StateStore` while starting every
+    /// app launch on a clean session state (empty squad, opponent, club, shortlist, and default
+    /// tactic). Full session data can still be restored explicitly via `import_backup_path`.
     pub fn load_from(store: StateStore) -> Self {
         let mut state = Self::fresh(store);
         if let Ok(Some(stored)) = state.store.load::<StoredAppData>() {
-            state.apply_stored(stored);
+            state.apply_stored_prefs(stored);
         }
         // Quick local filesystem probe for initial status display (never mutates saves).
         let custom_save = non_empty(&state.custom_save_dir).map(str::to_string);
@@ -342,6 +344,31 @@ impl AppState {
             toast: None,
             last_dropped_files: Vec::new(),
         }
+    }
+
+    /// Restores user preferences, paths, and saved tactic library on app launch while leaving
+    /// save-specific session state (squad, active tactic, opponent, club, shortlist) clean.
+    fn apply_stored_prefs(&mut self, stored: StoredAppData) {
+        let p = stored.persisted;
+        self.lang = p.lang;
+        self.dark_mode = if p.theme == "light" {
+            false
+        } else if p.theme == "dark" {
+            true
+        } else {
+            stored.dark_mode
+        };
+        self.nav_compact = stored.nav_compact;
+        self.collapsed_panels = stored.collapsed_panels.into_iter().collect();
+        self.fit_mode = stored.fit_mode;
+        set_fit_mode(self.fit_mode);
+        self.setpiece_guide_seen = stored.setpiece_guide_seen;
+        self.tactic = default_tactic(self.lang);
+        self.saved_tactics = p.saved;
+        self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
+        self.auto_save_poll = p.auto.save;
+        self.custom_save_dir = p.auto.save_dir;
+        self.custom_fm_dir = p.fm_dir.unwrap_or_default();
     }
 
     fn apply_stored(&mut self, stored: StoredAppData) {
@@ -689,21 +716,27 @@ mod tests {
         st.lang = Lang::En;
         st.dark_mode = false;
         st.my_club = "SL Benfica".into();
+        st.squad_source = "save.fm".into();
         st.nav_compact = true;
         st.toggle_panel("settings-about");
         st.bridge_person_ids.insert("9001".into(), 42);
         st.persist();
 
+        // Reloading on app launch preserves preferences but starts with a clean session state.
         let reloaded = AppState::load_from(store.clone());
         assert_eq!(reloaded.lang, Lang::En);
         assert!(!reloaded.dark_mode);
-        assert_eq!(reloaded.my_club, "SL Benfica");
+        assert!(reloaded.my_club.is_empty());
+        assert!(reloaded.squad.is_empty());
+        assert!(reloaded.squad_source.is_empty());
+        assert!(reloaded.opponent.is_empty());
+        assert!(reloaded.shortlist.is_empty());
         assert!(reloaded.nav_compact);
         assert!(reloaded.is_panel_collapsed("settings-about"));
         assert!(reloaded.bridge_person_ids.is_empty());
 
-        // Export + import roundtrip
-        let json = reloaded.export_backup_json().unwrap();
+        // Export + import roundtrip still restores full session state explicitly.
+        let json = st.export_backup_json().unwrap();
         let backup_path = store.path().with_file_name("backup.fm27tb.json");
         std::fs::write(&backup_path, json).unwrap();
 

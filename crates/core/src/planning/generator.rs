@@ -1,20 +1,24 @@
 //! Tactic generator: evaluates all valid IP×OOP formation pairs, runs 2-pass
 //! coordinate descent alternating Hungarian XI assignment with greedy per-slot
-//! IP/OOP role search (55% suitability / 30% synergy / 15% structural balance),
-//! generates reasoned Team Instructions, depth chart, and weak-spot report.
-//! Ported 1:1 from `src/core/generator.js`.
+//! IP/OOP role search (cohesion-first 36% fit / 34% synergy / 30% audit balance),
+//! generates reasoned Team Instructions, conservative limitation-aware PIs,
+//! depth chart, and weak-spot report.
 
+use crate::data::pi_rules::{pi_allowed, pi_conflicts};
 use crate::data::roles::{role_index, ROLES};
-use crate::data::{l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, FORMATIONS};
+use crate::data::{
+    l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role, FORMATIONS,
+};
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::insights::sp_aerial;
-use crate::engine::scoring::{foot_factor, pos_factor, role_score, slot_score};
+use crate::engine::scoring::{complexity_of, foot_factor, pos_factor, role_score, slot_score};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
-    Attr, AttrLookup, AuditCat, BenchCandidate, DepthSlot, Expectation, GenProgress,
-    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Mentality, Phase, Player, PosGroup,
-    PlanStyle, Role, Side, SlotMeta, SynergyLink, SynergyLinkType, SynergyReport, Tactic, WeakSpot,
+    Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
+    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Mentality, Phase, PlanStyle,
+    Player, PosGroup, Role, RoleTag, Severity, Side, SlotMeta, SynergyLink, SynergyLinkType,
+    SynergyReport, Tactic, WeakSpot,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -130,9 +134,15 @@ impl<'a> Scorer<'a> {
 }
 
 /// Team-plan penalty in fit points (0 = no issue), judged on the XI as a unit rather than slot by slot:
-/// box presence (two real box attackers), creation (2..=3 creators, no single receiver taking most of
-/// the chances) and poor-fit slots (below 50).
-fn team_penalty(sr: &SynergyReport, slot_fits: &[f64]) -> f64 {
+/// box presence, creation, audit findings, redundant central-midfield roles, inverted front pairs,
+/// and poor-fit slots (hard floor below 50, gentle ramp below 55).
+fn team_penalty(
+    t: &Tactic,
+    players: &[Player],
+    sr: &SynergyReport,
+    au: &AuditReport,
+    slot_fits: &[f64],
+) -> f64 {
     let mut pen = 2usize.saturating_sub(sr.box_n) as f64 * 15.0;
     pen += match sr.creators {
         0 => 15.0,
@@ -154,7 +164,111 @@ fn team_penalty(sr: &SynergyReport, slot_fits: &[f64]) -> f64 {
         let share = top as f64 / chains.len() as f64;
         pen += (share - 0.5).max(0.0) * 40.0;
     }
-    pen += slot_fits.iter().map(|f| (50.0 - f).max(0.0) * 2.0).sum::<f64>();
+    pen += slot_fits
+        .iter()
+        .map(|f| (50.0 - f).max(0.0) * 2.0 + (55.0 - f).max(0.0) * 0.5)
+        .sum::<f64>();
+
+    // Audit findings penalty
+    for f in &au.findings {
+        match f.sev {
+            Severity::Crit => pen += 18.0,
+            Severity::Warn => match f.cat {
+                AuditCat::Coherence | AuditCat::Squad | AuditCat::Complexity => pen += 3.5,
+                AuditCat::Ip | AuditCat::Oop => pen += 2.0,
+            },
+            Severity::Info | Severity::Good => {}
+        }
+    }
+
+    // Synergy issues penalty (e.g. duplicate striker profiles, unsupported counter-attack)
+    pen += sr.issues.len() as f64 * 3.0;
+
+    // Redundant central-midfield pair penalty (all pure holding/destroyer roles with zero progression)
+    let mut dm_slots = Vec::new();
+    let mut mc_slots = Vec::new();
+    for s in &t.slots {
+        if let Some(a) = slot_info(&t.ip_form, &s.ip_code) {
+            match a.group {
+                PosGroup::Dm => dm_slots.push(s),
+                PosGroup::Mc => mc_slots.push(s),
+                _ => {}
+            }
+        }
+    }
+    let mid_pair = if dm_slots.len() >= 2 {
+        Some(dm_slots.as_slice())
+    } else if dm_slots.is_empty() && mc_slots.len() >= 2 {
+        Some(mc_slots.as_slice())
+    } else {
+        None
+    };
+    if let Some(mids) = mid_pair {
+        let has_prog = mids.iter().any(|s| {
+            role_by_id(&s.ip).is_some_and(|r| {
+                r.has_tag(RoleTag::Cr) || r.has_tag(RoleTag::Link) || r.has_tag(RoleTag::Adv)
+            })
+        });
+        if !has_prog {
+            pen += 6.0;
+            if mids.iter().all(|s| s.ip == mids[0].ip) {
+                pen += 3.0;
+            }
+        }
+    }
+
+    // Front-pair profile inversion penalty: target/dropping role given to weaker aerial & quicker striker
+    let st_slots: Vec<(&Player, &'static Role)> = t
+        .slots
+        .iter()
+        .filter_map(|s| {
+            let a = slot_info(&t.ip_form, &s.ip_code)?;
+            if a.group != PosGroup::St {
+                return None;
+            }
+            let pid = s.pid.as_deref()?;
+            let p = players.iter().find(|p| p.id == pid)?;
+            let r = role_by_id(&s.ip)?;
+            Some((p, r))
+        })
+        .collect();
+    if st_slots.len() >= 2 {
+        let mut inverted = false;
+        for &(tp, tr) in &st_slots {
+            if !(tr.has_tag(RoleTag::Air) || tr.has_tag(RoleTag::Drop)) {
+                continue;
+            }
+            for &(rp, rr) in &st_slots {
+                if std::ptr::eq(tp, rp) {
+                    continue;
+                }
+                if !(rr.has_tag(RoleTag::Run)
+                    && !rr.has_tag(RoleTag::Air)
+                    && !rr.has_tag(RoleTag::Drop))
+                {
+                    continue;
+                }
+                if let (Some(air_t), Some(air_r), Some(mob_t), Some(mob_r)) = (
+                    avg_of_player(tp, &[Attr::Jum, Attr::Str, Attr::Hea]),
+                    avg_of_player(rp, &[Attr::Jum, Attr::Str, Attr::Hea]),
+                    avg_of_player(tp, &[Attr::Pac, Attr::Acc, Attr::Otb]),
+                    avg_of_player(rp, &[Attr::Pac, Attr::Acc, Attr::Otb]),
+                ) {
+                    if air_t + 1.0 < air_r && mob_t > mob_r + 0.5 {
+                        inverted = true;
+                        break;
+                    }
+                }
+            }
+            if inverted {
+                break;
+            }
+        }
+        if inverted {
+            pen += 8.0;
+        }
+    }
+
     pen
 }
 
@@ -205,9 +319,9 @@ pub fn generate_tactic(
     }
     let exp = cfg.expect;
     let (w_syn, w_fit, w_bal) = if cfg.use_synergy {
-        (0.30f64, 0.55f64, 0.15f64)
+        (0.34f64, 0.36f64, 0.30f64)
     } else {
-        (0.0f64, 0.72f64, 0.28f64)
+        (0.0f64, 0.60f64, 0.40f64)
     };
     let must: HashSet<&str> = cfg.must.iter().map(String::as_str).collect();
     let youth: HashSet<&str> = cfg.youth.iter().map(String::as_str).collect();
@@ -377,54 +491,94 @@ pub fn generate_tactic(
             wsum += w;
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
-        let au = audit_tactic(t, &[], lang);
-        let ip_s = *au.scores.get(&AuditCat::Ip).unwrap_or(&0) as f64;
-        let oop_s = *au.scores.get(&AuditCat::Oop).unwrap_or(&0) as f64;
-        let bal = (ip_s + oop_s) / 2.0;
+        let au = audit_tactic(t, players, lang);
+        let bal = au.overall as f64;
         let sr = synergy_report(t, players, lang);
-        let pen = team_penalty(&sr, &slot_fits);
+        let pen = team_penalty(t, players, &sr, &au, &slot_fits);
         let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
         let pair_avg = if wsum > 0.0 { pair_sum / wsum } else { 0.0 };
         let v = (fit_avg + pair_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
         (v, fit_avg, bal, syn)
     };
 
-    // Team-level local search: the per-slot role search cannot change who plays, so try the best
-    // bench candidates in each slot (not the must-keep players), then swap XI pairs. Accepts only
-    // strict objective gains.
+    // Team-level local search: try the best bench candidates in each non-must slot (ranked by
+    // best fit across all valid IP/OOP roles, optimizing roles jointly), then swap XI pairs
+    // (including role swaps for matching IP position groups). Accepts only strict gains.
     let improve = |t: &mut Tactic, scorer: &mut Scorer<'_>| {
         let (mut best, _, _, _) = objective(&*t, &mut *scorer);
         for si in 0..t.slots.len() {
             let Some(cur) = t.slots[si].pid.clone() else {
                 continue;
             };
-            if must.contains(cur.as_str()) {
+            if must.contains(cur.as_str()) || star == Some(cur.as_str()) {
                 continue;
             }
-            let (Some(a), Some(b), Some(ri), Some(ro)) = (
+            let (Some(a), Some(b)) = (
                 slot_info(&t.ip_form, &t.slots[si].ip_code),
                 slot_info(&t.oop_form, &t.slots[si].oop_code),
-                role_by_id(&t.slots[si].ip),
-                role_by_id(&t.slots[si].oop),
             ) else {
                 continue;
             };
+            let ip_roles = roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb);
+            let oop_roles = roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb);
             let cands: Vec<usize> = {
                 let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
                 let mut c: Vec<(f64, usize)> = (0..players.len())
                     .filter(|&pi| !in_xi.contains(players[pi].id.as_str()))
-                    .map(|pi| (scorer.fit(pi, &a, &b, ri, ro), pi))
+                    .map(|pi| {
+                        let p = &players[pi];
+                        let bi = ip_roles
+                            .iter()
+                            .map(|r| scorer.rs(pi, r) * foot_factor(p, &a, r) as f64)
+                            .fold(0.0f64, f64::max);
+                        let bo = oop_roles
+                            .iter()
+                            .map(|r| scorer.rs(pi, r))
+                            .fold(0.0f64, f64::max);
+                        let pf = pos_factor(p, a.group, a.side)
+                            .min(pos_factor(p, b.group, b.side)) as f64;
+                        ((bi * 0.55 + bo * 0.45) * pf, pi)
+                    })
                     .collect();
                 c.sort_by(|x, y| y.0.total_cmp(&x.0));
                 c.into_iter().take(4).map(|(_, pi)| pi).collect()
             };
             for pi in cands {
+                let prev_pid = t.slots[si].pid.clone();
+                let prev_ip = t.slots[si].ip.clone();
+                let prev_oop = t.slots[si].oop.clone();
                 t.slots[si].pid = Some(players[pi].id.clone());
-                let (v, _, _, _) = objective(&*t, &mut *scorer);
-                if v > best + 1e-9 {
-                    best = v;
+
+                let mut best_ip = prev_ip.clone();
+                let mut best_ip_v = f64::NEG_INFINITY;
+                for r in &ip_roles {
+                    t.slots[si].ip = r.id.to_string();
+                    let (v, _, _, _) = objective(&*t, &mut *scorer);
+                    if v > best_ip_v + 1e-9 {
+                        best_ip_v = v;
+                        best_ip = r.id.to_string();
+                    }
+                }
+                t.slots[si].ip = best_ip;
+
+                let mut best_oop = prev_oop.clone();
+                let mut best_v = f64::NEG_INFINITY;
+                for r in &oop_roles {
+                    t.slots[si].oop = r.id.to_string();
+                    let (v, _, _, _) = objective(&*t, &mut *scorer);
+                    if v > best_v + 1e-9 {
+                        best_v = v;
+                        best_oop = r.id.to_string();
+                    }
+                }
+                t.slots[si].oop = best_oop;
+
+                if best_v > best + 1e-9 {
+                    best = best_v;
                 } else {
-                    t.slots[si].pid = Some(cur.clone());
+                    t.slots[si].pid = prev_pid;
+                    t.slots[si].ip = prev_ip;
+                    t.slots[si].oop = prev_oop;
                 }
             }
         }
@@ -432,9 +586,61 @@ pub fn generate_tactic(
             for sj in si + 1..t.slots.len() {
                 let (lo, hi) = t.slots.split_at_mut(sj);
                 std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
-                let (v, _, _, _) = objective(&*t, &mut *scorer);
-                if v > best + 1e-9 {
-                    best = v;
+                let (v_pid, _, _, _) = objective(&*t, &mut *scorer);
+
+                let can_swap_roles = match (
+                    slot_info(&t.ip_form, &t.slots[si].ip_code),
+                    slot_info(&t.oop_form, &t.slots[si].oop_code),
+                    slot_info(&t.ip_form, &t.slots[sj].ip_code),
+                    slot_info(&t.oop_form, &t.slots[sj].oop_code),
+                ) {
+                    (Some(ai), Some(bi), Some(aj), Some(bj)) if ai.group == aj.group => {
+                        valid_role(&t.slots[sj].ip, ai.group, Phase::Ip, Some(&ai.code), ai.wide_cb)
+                            && valid_role(
+                                &t.slots[sj].oop,
+                                bi.group,
+                                Phase::Oop,
+                                Some(&bi.code),
+                                bi.wide_cb,
+                            )
+                            && valid_role(
+                                &t.slots[si].ip,
+                                aj.group,
+                                Phase::Ip,
+                                Some(&aj.code),
+                                aj.wide_cb,
+                            )
+                            && valid_role(
+                                &t.slots[si].oop,
+                                bj.group,
+                                Phase::Oop,
+                                Some(&bj.code),
+                                bj.wide_cb,
+                            )
+                    }
+                    _ => false,
+                };
+
+                if can_swap_roles {
+                    let (lo, hi) = t.slots.split_at_mut(sj);
+                    std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
+                    std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
+                    let (v_both, _, _, _) = objective(&*t, &mut *scorer);
+                    if v_both > v_pid && v_both > best + 1e-9 {
+                        best = v_both;
+                    } else if v_pid > best + 1e-9 {
+                        let (lo, hi) = t.slots.split_at_mut(sj);
+                        std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
+                        std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
+                        best = v_pid;
+                    } else {
+                        let (lo, hi) = t.slots.split_at_mut(sj);
+                        std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
+                        std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
+                        std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
+                    }
+                } else if v_pid > best + 1e-9 {
+                    best = v_pid;
                 } else {
                     let (lo, hi) = t.slots.split_at_mut(sj);
                     std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
@@ -460,7 +666,11 @@ pub fn generate_tactic(
         t.ment = exp.mentality();
         t.name = format!("{} ({})", pr.ip, l(lang, "gerada", "generated"));
         assign(&mut t, &mut scorer);
-        for _pass in 0..2 {
+        let mut prov = generate_tis(&t, players, exp, lang);
+        apply_style(&mut prov, cfg.style, exp, shape_gap(&t), lang);
+        t.ti = prov.ti;
+        t.ment = prov.ment;
+        for pass in 0..2 {
             for si in 0..t.slots.len() {
                 if t.slots[si].pid.is_none() {
                     continue;
@@ -475,7 +685,7 @@ pub fn generate_tactic(
                 };
                 // Optimize IP role
                 let mut best_ip = t.slots[si].ip.clone();
-                let mut best_v = -1.0f64;
+                let mut best_v = f64::NEG_INFINITY;
                 for r in roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb) {
                     t.slots[si].ip = r.id.to_string();
                     let (v, _, _, _) = objective(&t, &mut scorer);
@@ -488,7 +698,7 @@ pub fn generate_tactic(
 
                 // Optimize OOP role
                 let mut best_oop = t.slots[si].oop.clone();
-                let mut best_v = -1.0f64;
+                let mut best_v = f64::NEG_INFINITY;
                 for r in roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb) {
                     t.slots[si].oop = r.id.to_string();
                     let (v, _, _, _) = objective(&t, &mut scorer);
@@ -500,6 +710,12 @@ pub fn generate_tactic(
                 t.slots[si].oop = best_oop;
             }
             assign(&mut t, &mut scorer);
+            if pass == 0 {
+                let mut prov = generate_tis(&t, players, exp, lang);
+                apply_style(&mut prov, cfg.style, exp, shape_gap(&t), lang);
+                t.ti = prov.ti;
+                t.ment = prov.ment;
+            }
         }
         improve(&mut t, &mut scorer);
         let (score_v, fit_avg, bal, syn) = objective(&t, &mut scorer);
@@ -531,7 +747,7 @@ pub fn generate_tactic(
         .to_string(),
     });
 
-    // ---------- 3. Reasoned Team Instructions + final scoring
+    // ---------- 3. Reasoned Team Instructions + TI-aware role polish + PIs + final scoring
     for r in &mut results {
         let mut g = generate_tis(&r.tactic, players, exp, lang);
         apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
@@ -539,12 +755,81 @@ pub fn generate_tactic(
         r.tactic.ment = g.ment;
         r.reasons = g.reasons;
         r.ment_why = g.ment_why;
+
+        // One final TI-aware role polish pass against final TIs and mentality
+        let mut role_changed = false;
+        for si in 0..r.tactic.slots.len() {
+            if r.tactic.slots[si].pid.is_none() {
+                continue;
+            }
+            let ip_code = r.tactic.slots[si].ip_code.clone();
+            let oop_code = r.tactic.slots[si].oop_code.clone();
+            let (Some(a), Some(b)) = (
+                slot_info(&r.tactic.ip_form, &ip_code),
+                slot_info(&r.tactic.oop_form, &oop_code),
+            ) else {
+                continue;
+            };
+            let orig_ip = r.tactic.slots[si].ip.clone();
+            let mut best_ip = orig_ip.clone();
+            let (mut best_v, _, _, _) = objective(&r.tactic, &mut scorer);
+            for role in roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb) {
+                if role.id == orig_ip {
+                    continue;
+                }
+                r.tactic.slots[si].ip = role.id.to_string();
+                let (v, _, _, _) = objective(&r.tactic, &mut scorer);
+                if v > best_v + 1e-9 {
+                    best_v = v;
+                    best_ip = role.id.to_string();
+                }
+            }
+            if best_ip != orig_ip {
+                role_changed = true;
+            }
+            r.tactic.slots[si].ip = best_ip;
+
+            let orig_oop = r.tactic.slots[si].oop.clone();
+            let mut best_oop = orig_oop.clone();
+            let (mut best_v, _, _, _) = objective(&r.tactic, &mut scorer);
+            for role in roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb) {
+                if role.id == orig_oop {
+                    continue;
+                }
+                r.tactic.slots[si].oop = role.id.to_string();
+                let (v, _, _, _) = objective(&r.tactic, &mut scorer);
+                if v > best_v + 1e-9 {
+                    best_v = v;
+                    best_oop = role.id.to_string();
+                }
+            }
+            if best_oop != orig_oop {
+                role_changed = true;
+            }
+            r.tactic.slots[si].oop = best_oop;
+        }
+
+        if role_changed {
+            let mut g2 = generate_tis(&r.tactic, players, exp, lang);
+            apply_style(&mut g2, cfg.style, exp, shape_gap(&r.tactic), lang);
+            r.tactic.ti = g2.ti;
+            r.tactic.ment = g2.ment;
+            r.reasons = g2.reasons;
+            r.ment_why = g2.ment_why;
+        }
+
+        assign_limitation_pis(&mut r.tactic, players);
+
+        let (score_v, fit_avg, bal, _) = objective(&r.tactic, &mut scorer);
+        r.score_v = score_v;
+        r.fit_avg = fit_avg.round() as u8;
+        r.balance = bal.round() as u8;
         r.audit = audit_tactic(&r.tactic, players, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
-        r.total = (r.fit_avg as f64 * 0.45
-            + r.synergy.score as f64 * 0.30
-            + r.audit.overall as f64 * 0.25)
+        r.total = (r.fit_avg as f64 * 0.34
+            + r.synergy.score as f64 * 0.36
+            + r.audit.overall as f64 * 0.30)
             .round() as u8;
     }
     results.sort_by(|a, b| {
@@ -615,6 +900,34 @@ fn f1(x: Option<f64>) -> String {
     x.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into())
 }
 
+fn top_outfield_players(players: &[Player]) -> Vec<&Player> {
+    let mut top: Vec<&Player> = players.iter().collect();
+    top.sort_by(|a, b| {
+        let va = avg_of_player(a, &Attr::ALL).unwrap_or(0.0);
+        let vb = avg_of_player(b, &Attr::ALL).unwrap_or(0.0);
+        vb.total_cmp(&va)
+    });
+    top.truncate(18);
+    top.into_iter().filter(|p| !p.is_only_gk()).collect()
+}
+
+fn squad_baseline(players: &[Player]) -> f64 {
+    let top_outfield = top_outfield_players(players);
+    avg_players(
+        &top_outfield,
+        &[
+            Attr::Pas,
+            Attr::Tec,
+            Attr::Dec,
+            Attr::Pac,
+            Attr::Acc,
+            Attr::Sta,
+            Attr::Wor,
+        ],
+    )
+    .unwrap_or(10.0)
+}
+
 pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang) -> GeneratedTis {
     let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
     struct Xi<'a> {
@@ -642,15 +955,12 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
             .collect()
     };
 
-    let mut top: Vec<&Player> = players.iter().collect();
-    top.sort_by(|a, b| {
-        let va = avg_of_player(a, &Attr::ALL).unwrap_or(0.0);
-        let vb = avg_of_player(b, &Attr::ALL).unwrap_or(0.0);
-        vb.total_cmp(&va)
-    });
-    top.truncate(18);
-    let top_outfield: Vec<&Player> = top.into_iter().filter(|p| !p.is_only_gk()).collect();
+    let top_outfield = top_outfield_players(players);
     let sq = |ks: &[Attr]| avg_players(&top_outfield, ks).unwrap_or(10.0);
+    let sq_base = squad_baseline(players);
+    let has_air_st = xi
+        .iter()
+        .any(|x| x.a.group == PosGroup::St && x.ip.is_some_and(|r| r.has_tag(RoleTag::Air)));
 
     let ti = std::cell::RefCell::new(BTreeMap::new());
     let reasons = std::cell::RefCell::new(BTreeMap::new());
@@ -658,6 +968,8 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
         if let Some(d) = ti_by_key(k) {
             if val != d.def {
                 ti.borrow_mut().insert(k.to_string(), val);
+            } else {
+                ti.borrow_mut().remove(k);
             }
         }
         reasons.borrow_mut().insert(k.to_string(), why);
@@ -771,6 +1083,14 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
     }
 
     // ---- In Possession
+    let has_short_pm = xi
+        .iter()
+        .any(|x| x.ip.is_some_and(|r| matches!(r.id, "dlp" | "mp" | "ap" | "fr" | "f9")));
+    let phys_direct = match (tech, phys) {
+        (Some(te), Some(ph)) => ph - te >= 1.2,
+        _ => false,
+    };
+    let target_direct = has_air_st && build_q.is_some_and(|b| b <= 10.5) && !has_short_pm;
     match (tech, phys) {
         (Some(te), Some(ph)) if te - ph >= 1.0 => set(
             "passing",
@@ -788,22 +1108,30 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
                 ),
             },
         ),
-        (Some(te), Some(ph)) if ph - te >= 1.2 && st_air.is_some_and(|a| a >= 13.0) => set(
-            "passing",
-            3,
-            match lang {
-                Lang::Pt => format!(
-                    "Equipa mais física ({}) do que técnica ({}) e avançados fortes no ar: jogo mais directo.",
-                    f1(phys),
-                    f1(tech)
-                ),
-                Lang::En => format!(
-                    "A more physical ({}) than technical ({}) side with strikers strong in the air: play more directly.",
-                    f1(phys),
-                    f1(tech)
-                ),
-            },
-        ),
+        _ if (phys_direct || target_direct) && st_air.is_some_and(|a| a >= 12.5) => {
+            let why = if phys_direct {
+                match lang {
+                    Lang::Pt => format!(
+                        "Equipa mais física ({}) do que técnica ({}) e avançados fortes no ar: jogo mais directo.",
+                        f1(phys),
+                        f1(tech)
+                    ),
+                    Lang::En => format!(
+                        "A more physical ({}) than technical ({}) side with strikers strong in the air: play more directly.",
+                        f1(phys),
+                        f1(tech)
+                    ),
+                }
+            } else {
+                l(
+                    lang,
+                    "Avançado de referência aérea e saída curta limitada: passe mais directo.",
+                    "Aerial target striker and limited short build-up: play more directly.",
+                )
+                .to_string()
+            };
+            set("passing", 3, why);
+        }
         _ => keep(
             "passing",
             match lang {
@@ -1354,22 +1682,29 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
         );
     }
 
-    if st_air.is_some_and(|v| v >= 15.0) {
+    let high_cross_by_air =
+        st_air.is_some_and(|v| v >= 15.0 || (v >= 13.0 && v >= sq_base + 2.2));
+    let high_cross_by_target = has_air_st
+        && st_air.is_some_and(|v| v >= 12.5)
+        && wide_q.is_some_and(|w| w >= sq_base + 0.5);
+    if high_cross_by_air || high_cross_by_target {
         set(
             "crossing",
             3,
             match lang {
                 Lang::Pt => format!(
-                    "Avançados dominantes no ar ({}): cruzamentos altos.",
+                    "Avançados fortes no ar ({}): cruzamentos altos.",
                     f1(st_air)
                 ),
                 Lang::En => format!(
-                    "Strikers dominant in the air ({}): high crosses.",
+                    "Strikers strong in the air ({}): high crosses.",
                     f1(st_air)
                 ),
             },
         );
-    } else if st_air.is_some_and(|v| v <= 11.0) && att_pace.is_some_and(|v| v >= 13.0) {
+    } else if st_air.is_some_and(|v| v <= 11.0)
+        && att_pace.is_some_and(|v| v >= 13.0 || v >= sq_base + 1.5)
+    {
         set(
             "crossing",
             0,
@@ -1425,13 +1760,35 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
 
     let loe_v = ti.borrow().get("loe").copied().unwrap_or(1);
     let cb_rel = cb_pace.map(|v| v - sq_pace).unwrap_or(0.0);
-    if cb_pace.is_some_and(|v| cb_rel <= -1.5 || v <= 10.5) {
+    if cb_pace.is_some_and(|v| v <= 10.5) {
         set(
             "dline",
-            (loe_v * 2).saturating_sub(1).max(1),
+            1,
             match lang {
-                Lang::Pt => format!("Centrais mais lentos do que o resto da equipa ({} vs {sq_pace:.1}): linha mais baixa.", f1(cb_pace)),
-                Lang::En => format!("Centre-backs slower than the rest of the team ({} vs {sq_pace:.1}): a deeper line.", f1(cb_pace)),
+                Lang::Pt => format!(
+                    "Centrais lentos ({}): linha mais baixa para proteger as costas.",
+                    f1(cb_pace)
+                ),
+                Lang::En => format!(
+                    "Slow centre-backs ({}): a deeper line to protect the space in behind.",
+                    f1(cb_pace)
+                ),
+            },
+        );
+    } else if cb_pace.is_some_and(|v| cb_rel <= -1.5 || v < 12.0) {
+        let dl = if loe_v == 0 { 1 } else { 2 };
+        set(
+            "dline",
+            dl,
+            match lang {
+                Lang::Pt => format!(
+                    "Centrais menos rápidos do que o resto da equipa ({} vs {sq_pace:.1}): linha contida.",
+                    f1(cb_pace)
+                ),
+                Lang::En => format!(
+                    "Centre-backs slower than the rest of the team ({} vs {sq_pace:.1}): keep the line contained.",
+                    f1(cb_pace)
+                ),
             },
         );
     } else if cb_pace.is_some_and(|v| v >= 13.5) && loe_v == 2 {
@@ -1668,11 +2025,442 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
         );
     }
 
+    // ---- Role-TI coherence reconciliation
+    let ti_get = |k: &str| -> usize {
+        ti.borrow()
+            .get(k)
+            .copied()
+            .unwrap_or_else(|| ti_by_key(k).map(|d| d.def).unwrap_or(0))
+    };
+    let has_nn = xi
+        .iter()
+        .any(|x| x.ip.is_some_and(|r| matches!(r.id, "nngk" | "nncb")));
+    if ti_get("buildup") == 0 && has_nn {
+        set(
+            "buildup",
+            1,
+            l(
+                lang,
+                "GR/central sem jogo curto: construção equilibrada em vez de forçar por trás.",
+                "Keeper/centre-back avoids short play: balanced build-up instead of forcing from the back.",
+            )
+            .to_string(),
+        );
+    }
+    let has_bp = xi
+        .iter()
+        .any(|x| x.ip.is_some_and(|r| matches!(r.id, "bpgk" | "dlp")));
+    if ti_get("buildup") == 2 && has_bp && build_q.unwrap_or(0.0) >= 11.0 {
+        set(
+            "buildup",
+            1,
+            l(
+                lang,
+                "Construtores recuados (BPGK/DLP): construção equilibrada para não os saltar.",
+                "Deep ball-players (BPGK/DLP): balanced build-up so they are not bypassed.",
+            )
+            .to_string(),
+        );
+    }
+    let has_nngk = xi
+        .iter()
+        .any(|x| x.a.group == PosGroup::Gk && x.ip.is_some_and(|r| r.id == "nngk"));
+    if ti_get("goal_kicks") == 0 && has_nngk {
+        set(
+            "goal_kicks",
+            1,
+            l(
+                lang,
+                "No-Nonsense GK na baliza: pontapés de baliza mistos em vez de curtos.",
+                "No-Nonsense GK in goal: mixed goal kicks instead of short.",
+            )
+            .to_string(),
+        );
+    }
+    if ti_get("def_trans") == 2 && ment <= Mentality::Cautious {
+        let (v, why) = if exp.press_bias() < 0.0 {
+            (
+                0,
+                l(
+                    lang,
+                    "Mentalidade cautelosa: reagrupar na perda em vez de counter-press.",
+                    "Cautious mentality: regroup on turnover instead of counter-pressing.",
+                ),
+            )
+        } else {
+            (
+                1,
+                l(
+                    lang,
+                    "Mentalidade cautelosa: reacção equilibrada na perda em vez de counter-press.",
+                    "Cautious mentality: balanced reaction on turnover instead of counter-pressing.",
+                ),
+            )
+        };
+        set("def_trans", v, why.to_string());
+    }
+    if ti_get("loe") == 2 && ti_get("dline") < 2 {
+        if cb_pace.is_some_and(|v| v > 10.5) {
+            set(
+                "dline",
+                2,
+                l(
+                    lang,
+                    "Pressão alta exige linha padrão para evitar espaço excessivo entre sectores.",
+                    "High press requires a standard line to avoid an excessive gap between units.",
+                )
+                .to_string(),
+            );
+        } else {
+            set(
+                "loe",
+                1,
+                l(
+                    lang,
+                    "Centrais lentos protegem a profundidade: bloco médio para manter as linhas juntas.",
+                    "Slow centre-backs protect the depth: mid block to keep the lines compact.",
+                )
+                .to_string(),
+            );
+            if ti_get("short_gk") == 1 {
+                set(
+                    "short_gk",
+                    0,
+                    l(
+                        lang,
+                        "Bloco médio: deixa o adversário sair curto.",
+                        "Mid block: let the opponent play out short.",
+                    )
+                    .to_string(),
+                );
+            }
+        }
+    }
+
+    if ti_get("att_trans") == 2 && att_pace.unwrap_or(0.0) < 12.5 {
+        set(
+            "att_trans",
+            1,
+            l(
+                lang,
+                "Sem velocidade suficiente na frente para contra-atacar sempre: transição equilibrada.",
+                "Not enough pace up front to always counter-attack: balanced transition.",
+            )
+            .to_string(),
+        );
+    }
+
+    // Keep tactical complexity within the XI's tactical IQ cap (matching audit.rs)
+    let xi_ps: Vec<&Player> = xi.iter().map(|x| x.p).collect();
+    if xi_ps.len() >= 8 {
+        let iq = avg_players(
+            &xi_ps,
+            &[
+                Attr::Dec,
+                Attr::Ant,
+                Attr::Tea,
+                Attr::Pos,
+                Attr::Otb,
+                Attr::Cnt,
+            ],
+        );
+        let cap = match iq {
+            Some(v) if v < 10.0 => 6.0_f32,
+            Some(v) if v < 12.0 => 9.0_f32,
+            Some(v) if v < 14.0 => 12.0_f32,
+            Some(_) => 16.0_f32,
+            None => 6.0_f32,
+        };
+        let mut probe = t.clone();
+        probe.ment = ment;
+        probe.ti = ti.borrow().clone();
+        if complexity_of(&probe, lang).cx > cap {
+            const TRIM_ORDER: &[&str] = &[
+                "timewaste",
+                "gk_speed",
+                "gk_target",
+                "set_pieces",
+                "patience",
+                "support_runs",
+                "dribble",
+                "shooting",
+                "creative",
+                "pass_space",
+                "focus",
+                "width",
+                "cross_eng",
+                "tempo",
+                "goal_kicks",
+                "tackling",
+                "press_trap",
+            ];
+            for &k in TRIM_ORDER {
+                if complexity_of(&probe, lang).cx <= cap {
+                    break;
+                }
+                if probe.ti.remove(k).is_some() {
+                    if let Some(d) = ti_by_key(k) {
+                        set(
+                            k,
+                            d.def,
+                            l(
+                                lang,
+                                "Mantida neutra para não ultrapassar a complexidade que este XI aguenta.",
+                                "Kept neutral so tactical complexity stays within what this XI can handle.",
+                            )
+                            .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     GeneratedTis {
         ti: ti.into_inner(),
         reasons: reasons.into_inner(),
         ment,
         ment_why,
+    }
+}
+
+// ============================================================================
+// Conservative Limitation- & Need-Aware Player Instructions
+// ============================================================================
+
+fn assign_limitation_pis(t: &mut Tactic, players: &[Player]) {
+    for s in &mut t.slots {
+        s.pis.clear();
+    }
+    let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
+    let sq_base = squad_baseline(players);
+    let loe = ti_val(t, "loe");
+    let trigger = ti_val(t, "trigger");
+
+    struct SlotInfo<'a> {
+        idx: usize,
+        p: &'a Player,
+        a: SlotMeta,
+        ip: &'static Role,
+        oop: &'static Role,
+    }
+    let infos: Vec<SlotInfo<'_>> = t
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| {
+            let p = s.pid.as_deref().and_then(|id| pm.get(id).copied())?;
+            let a = slot_info(&t.ip_form, &s.ip_code)?;
+            let ip = role_by_id(&s.ip)?;
+            let oop = role_by_id(&s.oop)?;
+            Some(SlotInfo { idx, p, a, ip, oop })
+        })
+        .collect();
+
+    let mut total_pis = 0usize;
+    let try_add = |slots: &mut [crate::types::SlotAssignment],
+                   idx: usize,
+                   group: PosGroup,
+                   pi: &str,
+                   total: &mut usize|
+     -> bool {
+        if *total >= 6 || slots[idx].pis.len() >= 2 || !pi_allowed(pi, group) {
+            return false;
+        }
+        let existing = &slots[idx].pis;
+        if existing.iter().any(|e| e == pi) {
+            return false;
+        }
+        let conflicts = pi_conflicts(pi);
+        if existing.iter().any(|e| conflicts.contains(&e.as_str())) {
+            return false;
+        }
+        slots[idx].pis.push(pi.to_string());
+        *total += 1;
+        true
+    };
+
+    // 1. "Hold position": rest-defence shortage (< 3 outfield Rd/ToCb) or slow Dm/DLr/WbLr
+    let rd_count = infos
+        .iter()
+        .filter(|x| {
+            x.a.group != PosGroup::Gk
+                && (x.ip.has_tag(RoleTag::Rd) || x.ip.has_tag(RoleTag::ToCb))
+        })
+        .count();
+    if rd_count < 3 {
+        let holder = infos
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.a.group,
+                    PosGroup::Dm | PosGroup::Mc | PosGroup::DLr | PosGroup::WbLr
+                ) && !x.ip.has_tag(RoleTag::Adv)
+                    && !x.ip.has_tag(RoleTag::Rd)
+                    && !x.ip.has_tag(RoleTag::ToCb)
+            })
+            .min_by(|a, b| a.a.y.total_cmp(&b.a.y))
+            .or_else(|| {
+                infos
+                    .iter()
+                    .filter(|x| {
+                        matches!(
+                            x.a.group,
+                            PosGroup::Dm | PosGroup::Mc | PosGroup::DLr | PosGroup::WbLr
+                        ) && !x.ip.has_tag(RoleTag::Adv)
+                    })
+                    .min_by(|a, b| a.a.y.total_cmp(&b.a.y))
+            });
+        if let Some(h) = holder {
+            try_add(&mut t.slots, h.idx, h.a.group, "Hold position", &mut total_pis);
+        }
+    }
+    for x in &infos {
+        if matches!(x.a.group, PosGroup::Dm | PosGroup::DLr | PosGroup::WbLr)
+            && !x.ip.has_tag(RoleTag::Adv)
+            && !x.ip.has_tag(RoleTag::Run)
+        {
+            if let (Some(pac), Some(acc)) = (x.p.attr(Attr::Pac), x.p.attr(Attr::Acc)) {
+                if (pac + acc) as f64 <= 19.0 {
+                    try_add(&mut t.slots, x.idx, x.a.group, "Hold position", &mut total_pis);
+                }
+            }
+        }
+    }
+
+    // 2. "Stay wider": flank with 0 RoleTag::W IP roles
+    let wide_side = |a: &SlotMeta| -> Side {
+        if a.side != Side::C {
+            a.side
+        } else if a.x < 50.0 {
+            Side::L
+        } else {
+            Side::R
+        }
+    };
+    for side in [Side::L, Side::R] {
+        let has_w = infos
+            .iter()
+            .any(|x| x.ip.has_tag(RoleTag::W) && wide_side(&x.a) == side);
+        if !has_w {
+            let cand = infos
+                .iter()
+                .filter(|x| {
+                    x.a.side == side
+                        && matches!(
+                            x.a.group,
+                            PosGroup::DLr | PosGroup::WbLr | PosGroup::MLr | PosGroup::AmLr
+                        )
+                })
+                .max_by(|a, b| {
+                    let a_non_in = !a.ip.has_tag(RoleTag::In);
+                    let b_non_in = !b.ip.has_tag(RoleTag::In);
+                    a_non_in
+                        .cmp(&b_non_in)
+                        .then_with(|| a.a.y.total_cmp(&b.a.y))
+                });
+            if let Some(c) = cand {
+                try_add(&mut t.slots, c.idx, c.a.group, "Stay wider", &mut total_pis);
+            }
+        }
+    }
+
+    // 3. "Cross from byline" / "Cross from deep": aerial target ST + quality wide crosser
+    let st_ps: Vec<&Player> = infos
+        .iter()
+        .filter(|x| x.a.group == PosGroup::St)
+        .map(|x| x.p)
+        .collect();
+    let st_air = avg_players(&st_ps, &[Attr::Hea, Attr::Jum, Attr::Str]);
+    let has_aerial_st = st_air.is_some_and(|v| v >= 12.5)
+        || infos
+            .iter()
+            .any(|x| x.a.group == PosGroup::St && x.ip.has_tag(RoleTag::Air));
+    if has_aerial_st {
+        for x in &infos {
+            if matches!(
+                x.a.group,
+                PosGroup::DLr | PosGroup::WbLr | PosGroup::MLr | PosGroup::AmLr
+            ) {
+                if let Some(cro) = x.p.attr(Attr::Cro) {
+                    if (cro as f64) >= 12.0 && (cro as f64) >= sq_base + 1.5 {
+                        let pace =
+                            (x.p.attr(Attr::Pac).unwrap_or(0.0) + x.p.attr(Attr::Acc).unwrap_or(0.0))
+                                as f64;
+                        let pi = if pace >= 25.0 {
+                            "Cross from byline"
+                        } else {
+                            "Cross from deep"
+                        };
+                        try_add(&mut t.slots, x.idx, x.a.group, pi, &mut total_pis);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. "Move into channels": target/drop ST paired with quicker non-target ST
+    let has_target_st = infos.iter().any(|x| {
+        x.a.group == PosGroup::St && (x.ip.has_tag(RoleTag::Air) || x.ip.has_tag(RoleTag::Drop))
+    });
+    if has_target_st {
+        for x in &infos {
+            if x.a.group == PosGroup::St
+                && !x.ip.has_tag(RoleTag::Air)
+                && !x.ip.has_tag(RoleTag::Drop)
+            {
+                let pace =
+                    (x.p.attr(Attr::Pac).unwrap_or(0.0) + x.p.attr(Attr::Acc).unwrap_or(0.0)) as f64;
+                if pace >= 23.0 {
+                    try_add(
+                        &mut t.slots,
+                        x.idx,
+                        x.a.group,
+                        "Move into channels",
+                        &mut total_pis,
+                    );
+                }
+            }
+        }
+    }
+
+    // 5. "Take fewer risks": deep/defensive non-creator starter weak in Passing & Composure
+    for x in &infos {
+        if matches!(
+            x.a.group,
+            PosGroup::Dc | PosGroup::Dm | PosGroup::DLr | PosGroup::WbLr
+        ) && !x.ip.has_tag(RoleTag::Cr)
+            && !x.ip.has_tag(RoleTag::Adv)
+        {
+            if let (Some(pas), Some(cmp)) = (x.p.attr(Attr::Pas), x.p.attr(Attr::Cmp)) {
+                let pc = (pas as f64 + cmp as f64) / 2.0;
+                if pc <= 9.0 && pc <= sq_base - 1.0 {
+                    try_add(
+                        &mut t.slots,
+                        x.idx,
+                        x.a.group,
+                        "Take fewer risks",
+                        &mut total_pis,
+                    );
+                }
+            }
+        }
+    }
+
+    // 6. "Press less": high/standard press + low-stamina non-GK/non-DC starter without Hp
+    if loe >= 1 || trigger >= 2 {
+        for x in &infos {
+            if !matches!(x.a.group, PosGroup::Gk | PosGroup::Dc)
+                && !x.oop.has_tag(RoleTag::Hp)
+                && !x.ip.has_tag(RoleTag::Hp)
+            {
+                if let Some(sta) = x.p.attr(Attr::Sta) {
+                    if (sta as f64) <= 8.5 && (sta as f64) <= sq_base - 1.5 {
+                        try_add(&mut t.slots, x.idx, x.a.group, "Press less", &mut total_pis);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1745,4 +2533,283 @@ pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
         .collect();
     out.sort_by_key(|x| x.score);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::pi_rules::pi_violations;
+    use crate::data::ti_val;
+    use crate::types::Foot;
+
+    fn mk_player(id: &str, name: &str, pos: &[&str], overrides: &[(Attr, f32)], base: f32) -> Player {
+        let mut a = BTreeMap::new();
+        for &attr in &Attr::ALL {
+            a.insert(attr, base);
+        }
+        for &(k, v) in overrides {
+            a.insert(k, v);
+        }
+        Player {
+            id: id.to_string(),
+            name: name.to_string(),
+            pos: pos.iter().map(|s| s.to_string()).collect(),
+            pos_raw: pos.join(","),
+            age: Some(25.0),
+            a,
+            foot: Some(Foot::R),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cohesion_first_handles_slow_cbs_target_runner_pair_and_ball_playing_dm() {
+        // Synthetic 14-player squad:
+        // - Weak GK/CB passing & slow CBs (Pac/Acc = 9)
+        // - Strong aerial target ST (Jum/Str/Hea = 17, Pac/Acc = 10) + fast runner ST (Pac/Acc = 16, Jum/Str/Hea = 8)
+        // - Ball-playing DM (Pas/Vis/Dec/Fir/Tec = 16) + destroyer DM (Tck/Pos/Ant/Cnt = 15)
+        let squad = vec![
+            mk_player(
+                "gk1",
+                "Keeper One",
+                &["GK"],
+                &[
+                    (Attr::Ref, 14.0),
+                    (Attr::Han, 14.0),
+                    (Attr::Ovo, 13.0),
+                    (Attr::Pas, 6.0),
+                    (Attr::Fir, 6.0),
+                    (Attr::Cmp, 7.0),
+                    (Attr::Kic, 7.0),
+                ],
+                11.0,
+            ),
+            mk_player(
+                "dl1",
+                "Left Back",
+                &["D_LR:L"],
+                &[(Attr::Tck, 13.0), (Attr::Mar, 13.0), (Attr::Cro, 15.0), (Attr::Pac, 13.0), (Attr::Acc, 13.0)],
+                12.0,
+            ),
+            mk_player(
+                "dc1",
+                "Slow CB 1",
+                &["DC"],
+                &[
+                    (Attr::Tck, 14.0),
+                    (Attr::Mar, 14.0),
+                    (Attr::Hea, 15.0),
+                    (Attr::Jum, 15.0),
+                    (Attr::Str, 15.0),
+                    (Attr::Pac, 9.0),
+                    (Attr::Acc, 9.0),
+                    (Attr::Pas, 7.0),
+                    (Attr::Fir, 7.0),
+                    (Attr::Cmp, 8.0),
+                ],
+                11.0,
+            ),
+            mk_player(
+                "dc2",
+                "Slow CB 2",
+                &["DC"],
+                &[
+                    (Attr::Tck, 14.0),
+                    (Attr::Mar, 14.0),
+                    (Attr::Hea, 14.0),
+                    (Attr::Jum, 15.0),
+                    (Attr::Str, 14.0),
+                    (Attr::Pac, 9.0),
+                    (Attr::Acc, 9.0),
+                    (Attr::Pas, 7.0),
+                    (Attr::Fir, 7.0),
+                    (Attr::Cmp, 8.0),
+                ],
+                11.0,
+            ),
+            mk_player(
+                "dr1",
+                "Right Back",
+                &["D_LR:R"],
+                &[(Attr::Tck, 13.0), (Attr::Mar, 13.0), (Attr::Cro, 15.0), (Attr::Pac, 13.0), (Attr::Acc, 13.0)],
+                12.0,
+            ),
+            mk_player(
+                "dm1",
+                "Destroyer DM",
+                &["DM", "MC"],
+                &[
+                    (Attr::Tck, 15.0),
+                    (Attr::Pos, 15.0),
+                    (Attr::Ant, 15.0),
+                    (Attr::Cnt, 15.0),
+                    (Attr::Tea, 14.0),
+                    (Attr::Pas, 10.0),
+                    (Attr::Vis, 9.0),
+                ],
+                12.0,
+            ),
+            mk_player(
+                "dm2",
+                "Playmaker DM",
+                &["DM", "MC"],
+                &[
+                    (Attr::Pas, 16.0),
+                    (Attr::Vis, 16.0),
+                    (Attr::Dec, 15.0),
+                    (Attr::Fir, 15.0),
+                    (Attr::Tec, 15.0),
+                    (Attr::Cmp, 15.0),
+                    (Attr::Tea, 14.0),
+                ],
+                12.0,
+            ),
+            mk_player(
+                "ml1",
+                "Left Wing",
+                &["M_LR:L", "AM_LR:L"],
+                &[(Attr::Cro, 15.0), (Attr::Dri, 14.0), (Attr::Pac, 14.0), (Attr::Acc, 14.0), (Attr::Vis, 14.0), (Attr::Pas, 13.0)],
+                12.0,
+            ),
+            mk_player(
+                "mr1",
+                "Right Wing",
+                &["M_LR:R", "AM_LR:R"],
+                &[(Attr::Cro, 15.0), (Attr::Dri, 14.0), (Attr::Pac, 14.0), (Attr::Acc, 14.0), (Attr::Vis, 14.0), (Attr::Pas, 13.0)],
+                12.0,
+            ),
+            mk_player(
+                "st_air",
+                "Target Man",
+                &["ST"],
+                &[
+                    (Attr::Jum, 17.0),
+                    (Attr::Str, 17.0),
+                    (Attr::Hea, 17.0),
+                    (Attr::Fin, 14.0),
+                    (Attr::Bra, 15.0),
+                    (Attr::Agg, 14.0),
+                    (Attr::Bal, 15.0),
+                    (Attr::Pac, 10.0),
+                    (Attr::Acc, 10.0),
+                    (Attr::Otb, 12.0),
+                ],
+                11.0,
+            ),
+            mk_player(
+                "st_run",
+                "Pace Runner",
+                &["ST"],
+                &[
+                    (Attr::Pac, 16.0),
+                    (Attr::Acc, 16.0),
+                    (Attr::Otb, 15.0),
+                    (Attr::Fin, 14.0),
+                    (Attr::Dri, 14.0),
+                    (Attr::Ant, 14.0),
+                    (Attr::Jum, 8.0),
+                    (Attr::Str, 8.0),
+                    (Attr::Hea, 8.0),
+                ],
+                11.0,
+            ),
+            mk_player("sub1", "Bench CB", &["DC"], &[(Attr::Pac, 9.0), (Attr::Acc, 9.0)], 9.0),
+            mk_player("sub2", "Bench CM", &["MC"], &[], 9.0),
+            mk_player("sub3", "Bench ST", &["ST"], &[], 9.0),
+        ];
+
+        let cfg = GeneratorConfig {
+            expect: Expectation::Mid,
+            ..GeneratorConfig::default()
+        };
+        let res = generate_tactic(&squad, &cfg, Lang::En, |_| {}).expect("generated tactic");
+        let main = &res.main;
+        let t = &main.tactic;
+
+        // 1. 0 Crit audit findings & 0 Coherence audit warnings
+        let crits: Vec<_> = main
+            .audit
+            .findings
+            .iter()
+            .filter(|f| f.sev == Severity::Crit)
+            .collect();
+        assert!(crits.is_empty(), "unexpected Crit findings: {crits:?}");
+
+        let coh_warns: Vec<_> = main
+            .audit
+            .findings
+            .iter()
+            .filter(|f| f.cat == AuditCat::Coherence && f.sev <= Severity::Warn)
+            .collect();
+        assert!(coh_warns.is_empty(), "unexpected Coherence warnings: {coh_warns:?}");
+
+        // 2. 0 pi_violations and PI caps respected
+        assert!(pi_violations(t).is_empty(), "PI violations: {:?}", pi_violations(t));
+        let total_pis: usize = t.slots.iter().map(|s| s.pis.len()).sum();
+        assert!(total_pis <= 6, "too many PIs: {total_pis}");
+        assert!(t.slots.iter().all(|s| s.pis.len() <= 2));
+
+        // 3. dline <= 2 (respects slow CBs)
+        let dline = ti_val(t, "dline");
+        assert!(dline <= 2, "expected dline <= 2 for slow CBs, got {dline}");
+
+        // 4. Non-inverted target-man vs runner assignment (when two STs are used)
+        let st_assigned: Vec<_> = t
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let a = slot_info(&t.ip_form, &s.ip_code)?;
+                (a.group == PosGroup::St).then_some((s.pid.as_deref()?, role_by_id(&s.ip)?))
+            })
+            .collect();
+        if st_assigned.len() >= 2 {
+            for (pid, r) in &st_assigned {
+                if *pid == "st_run" {
+                    assert!(
+                        !r.has_tag(RoleTag::Air),
+                        "pace runner should not get Air role: {}",
+                        r.id
+                    );
+                }
+                if *pid == "st_air" && st_assigned.iter().any(|(_, rr)| rr.has_tag(RoleTag::Run)) {
+                    assert!(
+                        !r.has_tag(RoleTag::Run) || r.has_tag(RoleTag::Air) || r.has_tag(RoleTag::Drop),
+                        "target man got pure runner role {} while paired with pace runner",
+                        r.id
+                    );
+                }
+            }
+        }
+
+        // 5. Non-redundant central midfield roles
+        let dms: Vec<_> = t
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let a = slot_info(&t.ip_form, &s.ip_code)?;
+                (a.group == PosGroup::Dm).then_some(role_by_id(&s.ip)?)
+            })
+            .collect();
+        let mcs: Vec<_> = t
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let a = slot_info(&t.ip_form, &s.ip_code)?;
+                (a.group == PosGroup::Mc).then_some(role_by_id(&s.ip)?)
+            })
+            .collect();
+        if dms.len() >= 2 {
+            assert!(
+                dms.iter().any(|r| r.has_tag(RoleTag::Cr) || r.has_tag(RoleTag::Link) || r.has_tag(RoleTag::Adv)),
+                "redundant DM pair without progression: {:?}",
+                dms.iter().map(|r| r.id).collect::<Vec<_>>()
+            );
+        } else if dms.is_empty() && mcs.len() >= 2 {
+            assert!(
+                mcs.iter().any(|r| r.has_tag(RoleTag::Cr) || r.has_tag(RoleTag::Link) || r.has_tag(RoleTag::Adv)),
+                "redundant MC pair without progression: {:?}",
+                mcs.iter().map(|r| r.id).collect::<Vec<_>>()
+            );
+        }
+    }
 }

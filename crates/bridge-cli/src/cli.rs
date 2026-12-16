@@ -2,7 +2,7 @@
 
 use crate::ctx::Ctx;
 use crate::error::Result;
-use crate::{basic, enumerate, recruit, setpiece, tactic};
+use crate::{basic, enumerate, recruit, setpiece, tactic, training};
 use clap::{Parser, Subcommand};
 use ta_core::live::FmbIds;
 
@@ -66,6 +66,9 @@ pub enum Command {
     Recruit(recruit::RecruitArgs),
     /// Which TeamReference property is the next fixture.
     Fixture,
+    /// Training: coaches, rest rules, mentoring groups, individual training, and weekly calendar.
+    #[command(subcommand)]
+    Training(training::TrainingCmd),
 }
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -86,6 +89,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Focus(c) => recruit::focus(&mut ctx, c),
         Command::Recruit(a) => recruit::recruit(&mut ctx, a),
         Command::Fixture => recruit::fixture(&mut ctx),
+        Command::Training(c) => training::run(&mut ctx, c),
     }
 }
 

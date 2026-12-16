@@ -32,7 +32,7 @@ use crate::views::tactic_analyse::{render_tactic_analyse, AnalyseViewState};
 use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewState};
 use crate::views::tactic_setpieces::render_setpieces;
 use crate::views::tactic_sheet::render_sheet;
-use crate::views::training::render_training;
+use crate::views::training::{render_training, TrainingViewState};
 use crate::views::scouting::{is_full_save_export, spawn_ingest_scout_path, spawn_load_scout_db, ScoutLoad};
 use crate::widgets::common::{
     busy_floating_card, busy_top_bar, head_font, pal, toast_banner, with_alpha, RADIUS,
@@ -44,7 +44,9 @@ use gpui_kit::component::{ActiveTheme, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
-use ta_backend::{export_save, latest_save, plugin_install, plugin_status};
+use ta_backend::{
+    auto_update_fmsave_if_due, export_save, latest_save, plugin_install, plugin_status,
+};
 use ta_core::live::sim_model::sim_model;
 use ta_core::live::FmbClient;
 use ta_core::engine::parsers::majority_club;
@@ -70,6 +72,7 @@ pub struct ArchitectApp {
     pub import_ui: ImportViewState,
     pub sheet_ui: SheetViewState,
     pub setpiece_ui: SetPiecesViewState,
+    pub training_ui: TrainingViewState,
     focus_handle: FocusHandle,
 }
 
@@ -115,6 +118,7 @@ impl ArchitectApp {
             import_ui: ImportViewState::default(),
             sheet_ui: SheetViewState::default(),
             setpiece_ui: SetPiecesViewState::default(),
+            training_ui: TrainingViewState::default(),
             focus_handle,
         }
     }
@@ -255,6 +259,32 @@ impl ArchitectApp {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Non-blocking 24h background check to keep the cached `uvx` `fmsave` runner up to date.
+    /// Offline-safe: silently does nothing when offline or already on the latest version.
+    pub fn start_fmsave_update_check(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let upgraded = cx
+                .background_executor()
+                .spawn(async move { auto_update_fmsave_if_due() })
+                .await;
+            if let Some((prev, next)) = upgraded {
+                let _ = this.update(cx, |this, cx| {
+                    let msg = format!(
+                        "{}: {} → {}",
+                        this.state
+                            .lang
+                            .pick("fmsave atualizado", "fmsave updated"),
+                        prev,
+                        next
+                    );
+                    this.state.set_toast(msg, ToastKind::Info);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -849,8 +879,9 @@ fn main() {
 
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
-                let mut app = ArchitectApp::new(window, cx);
+                let mut app = ArchitectApp::with_state(initial_state, window, cx);
                 app.start_bridge_status_poll(cx);
+                app.start_fmsave_update_check(cx);
                 app
             })
         })
