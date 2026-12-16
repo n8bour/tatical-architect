@@ -93,7 +93,9 @@ Environment: `FMB_PORT`, `FMB_SEQ_LOG`, and `FMB_NO_SETTLE=1` (skips the pauses 
 - Loads next to FM27Bridge (27027) and other BepInEx plugins; no Harmony conflicts.
 - `PING` says `waiting` until FM's UI opens its first channel (main menu is enough), then `ready`.
 - References are learned only once FM's UI has used them: after loading a save, `CalendarReference` (enough for
-  `FMB.context()`), `TeamTacticReference` and `TeamTrainingReference` are known. **`SetPieceReference` is only known after
+  `FMB.context()`), `TeamTacticReference` and `TeamTrainingReference` are known. `FmbClient::context()` filters `REFS` by
+  the live `session=<n>` id (ignoring stale `bridge_refs.txt` entries left over from earlier saves) and checks
+  `TeamTrainingReference`, `CalendarReference`, then `ScoutingInfoReference`. **`SetPieceReference` is only known after
   opening Tactics › Set Pieces once**; before that every set-piece `READ` returns `null`.
 - **Place my XI** ✅: tactic name, 11 slots + persons, selection order and person↔uid map read correctly; placing a bench
   player in a slot and putting the original back restores the exact original state.
