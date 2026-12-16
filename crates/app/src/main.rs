@@ -44,7 +44,9 @@ use gpui_kit::component::{ActiveTheme, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
-use ta_backend::{export_save, latest_save, plugin_install, plugin_status};
+use ta_backend::{
+    auto_update_fmsave_if_due, export_save, latest_save, plugin_install, plugin_status,
+};
 use ta_core::live::sim_model::sim_model;
 use ta_core::live::FmbClient;
 use ta_core::engine::parsers::majority_club;
@@ -255,6 +257,32 @@ impl ArchitectApp {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Non-blocking 24h background check to keep the cached `uvx` `fmsave` runner up to date.
+    /// Offline-safe: silently does nothing when offline or already on the latest version.
+    pub fn start_fmsave_update_check(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let upgraded = cx
+                .background_executor()
+                .spawn(async move { auto_update_fmsave_if_due() })
+                .await;
+            if let Some((prev, next)) = upgraded {
+                let _ = this.update(cx, |this, cx| {
+                    let msg = format!(
+                        "{}: {} → {}",
+                        this.state
+                            .lang
+                            .pick("fmsave atualizado", "fmsave updated"),
+                        prev,
+                        next
+                    );
+                    this.state.set_toast(msg, ToastKind::Info);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -849,8 +877,9 @@ fn main() {
 
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
-                let mut app = ArchitectApp::new(window, cx);
+                let mut app = ArchitectApp::with_state(initial_state, window, cx);
                 app.start_bridge_status_poll(cx);
+                app.start_fmsave_update_check(cx);
                 app
             })
         })
