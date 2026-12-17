@@ -1050,9 +1050,10 @@ fn render_week_type_selector(
     let current_id = resolved
         .map(|t| t.id.clone())
         .unwrap_or_else(|| app.state.season_schedule_rules.get(mode).to_string());
-    let current_name = resolved
+    let full_name = resolved
         .map(|t| t.name.clone())
         .unwrap_or_else(|| current_id.clone());
+    let current_name = truncate_label(&full_name, 28);
 
     let (src_lbl, src_tone) = resolved
         .map(|t| source_badge(t.source, lang))
@@ -1105,11 +1106,12 @@ fn render_week_type_selector(
     let picker_btn = Button::new(("season-rule-pick", cell_idx))
         .outline()
         .xsmall()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .justify_between()
         .dropdown_caret(true)
         .label(current_name)
+        .tooltip(full_name)
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.scrollable(true).max_h(px(360.0)).min_w(px(260.0));
             for (tpl_id, label, checked) in menu_items_rc.iter() {
@@ -1173,7 +1175,7 @@ fn render_week_type_selector(
                 .w_full()
                 .min_w_0()
                 .child(prev_btn)
-                .child(picker_btn)
+                .child(div().flex_1().min_w_0().child(picker_btn))
                 .child(next_btn),
         )
         .when(resolved.is_none(), |d| {
@@ -1453,27 +1455,38 @@ fn render_season_planner_card(
 
         let override_count = app.state.season_schedule_rules.week_overrides.len();
 
-        let mut list = div()
-            .id("training-season-weeks-list")
+        let mut table_box = div()
             .v_flex()
             .w_full()
             .min_w_0()
-            .max_h(px(280.0))
-            .overflow_y_scroll()
             .rounded(px(RADIUS))
             .border_1()
-            .border_color(border);
+            .border_color(border)
+            .overflow_hidden();
 
-        if !season_plan.is_empty() {
-            list = list.child(
+        if season_plan.is_empty() {
+            table_box = table_box.child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(l(
+                        lang,
+                        "Nenhuma semana planeada: abra Calendário/Jogos no FM27 e volte a analisar.",
+                        "No weeks planned yet: open Schedule/Fixtures in FM27 and rescan.",
+                    )),
+            );
+        } else {
+            table_box = table_box.child(
                 div()
                     .h_flex()
                     .w_full()
                     .min_w_0()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .py(px(4.0))
+                    .py(px(5.0))
                     .bg(with_alpha(muted_bg, 0.7))
                     .border_b_1()
                     .border_color(border)
@@ -1490,27 +1503,14 @@ fn render_season_planner_card(
                     )
                     .child(
                         div()
-                            .w(px(215.0))
+                            .w(px(210.0))
                             .flex_shrink_0()
                             .child(l(lang, "Horário da Semana", "Week Schedule")),
                     )
                     .child(div().w(px(62.0)).flex_shrink_0().child("")),
             );
-        }
 
-        if season_plan.is_empty() {
-            list = list.child(
-                div()
-                    .p_2()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child(l(
-                        lang,
-                        "Nenhuma semana planeada: abra Calendário/Jogos no FM27 e volte a analisar.",
-                        "No weeks planned yet: open Schedule/Fixtures in FM27 and rescan.",
-                    )),
-            );
-        } else {
+            let mut rows = div().v_flex().w_full().min_w_0();
             let row_menu_items: Rc<Vec<(String, String)>> = Rc::new(
                 templates
                     .iter()
@@ -1543,7 +1543,7 @@ fn render_season_planner_card(
                 } else {
                     wk.template_name.clone()
                 };
-                let btn_lbl = truncate_label(&raw_btn_lbl, 24);
+                let btn_lbl = truncate_label(&raw_btn_lbl, 22);
                 let picker_tip = if is_overridden {
                     match lang {
                         Lang::Pt => {
@@ -1655,15 +1655,16 @@ fn render_season_planner_card(
                         );
                     }));
 
-                list = list.child(
+                rows = rows.child(
                     div()
                         .h_flex()
                         .w_full()
                         .min_w_0()
+                        .h(px(32.0))
+                        .flex_shrink_0()
                         .items_center()
                         .gap_2()
                         .px_2()
-                        .py(px(4.0))
                         .when(idx > 0, |d| d.border_t_1().border_color(border))
                         .when(is_overridden, |d| d.bg(with_alpha(warning, 0.06)))
                         .child(
@@ -1693,9 +1694,8 @@ fn render_season_planner_card(
                         )
                         .child(
                             div()
-                                .w(px(215.0))
+                                .w(px(210.0))
                                 .flex_shrink_0()
-                                .overflow_hidden()
                                 .child(week_picker_btn),
                         )
                         .child(
@@ -1706,6 +1706,17 @@ fn render_season_planner_card(
                         ),
                 );
             }
+
+            let list_h = ((season_plan.len() as f32) * 32.0 + 4.0).clamp(44.0, 288.0);
+            table_box = table_box.child(
+                div()
+                    .id("training-season-weeks-list")
+                    .w_full()
+                    .min_w_0()
+                    .h(px(list_h))
+                    .overflow_y_scroll()
+                    .child(rows),
+            );
         }
 
         body = body
@@ -1770,7 +1781,7 @@ fn render_season_planner_card(
                             }),
                     ),
             )
-            .child(list);
+            .child(table_box);
     } else {
         body = body.child(
             div()
