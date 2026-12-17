@@ -47,6 +47,7 @@ pub struct TrainingViewState {
     pub mode: ScheduleMode,
     pub full_squad: bool, // false = XI only, true = Full squad
     pub bridge_running: bool,
+    pub season_auto_scanned: bool,
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
@@ -828,12 +829,15 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
                             *guard = Some(msg.to_string());
                         }
                     })?;
-                let schedules = client
-                    .context()
-                    .and_then(|c| client.read_fm_schedules(c))
-                    .ok();
+                let (schedules, scan) = match client.context() {
+                    Ok(c) => (
+                        client.read_fm_schedules(c).ok(),
+                        client.read_season_fixtures(c).ok(),
+                    ),
+                    Err(_) => (None, None),
+                };
                 done.store(true, Ordering::Release);
-                Ok::<_, BridgeError>((summary, schedules))
+                Ok::<_, BridgeError>((summary, schedules, scan))
             }
         });
 
@@ -861,13 +865,18 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
             this.state.clear_busy();
             let lang = this.state.lang;
             match res {
-                Ok((summary, schedules)) => {
+                Ok((summary, schedules, scan)) => {
                     if let Some(scheds) = schedules {
                         this.state.training_fm_schedules = scheds;
                         promote_default_rules_to_fm_schedules(
                             &mut this.state.season_schedule_rules,
                             &this.state.training_fm_schedules,
                         );
+                    }
+                    if let Some(s) = scan {
+                        if this.state.training_season_scan.is_none() || s.is_complete {
+                            this.state.training_season_scan = Some(s);
+                        }
                     }
                     let status = match lang {
                         Lang::Pt => format!(
@@ -1449,11 +1458,45 @@ fn render_season_planner_card(
             .v_flex()
             .w_full()
             .min_w_0()
-            .max_h(px(210.0))
+            .max_h(px(280.0))
             .overflow_y_scroll()
             .rounded(px(RADIUS))
             .border_1()
             .border_color(border);
+
+        if !season_plan.is_empty() {
+            list = list.child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(4.0))
+                    .bg(with_alpha(muted_bg, 0.7))
+                    .border_b_1()
+                    .border_color(border)
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(muted_fg)
+                    .child(div().w(px(82.0)).flex_shrink_0().child(l(lang, "Semana", "Week")))
+                    .child(div().w(px(64.0)).flex_shrink_0().child(l(lang, "Tipo", "Type")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(l(lang, "Jogos", "Fixtures")),
+                    )
+                    .child(
+                        div()
+                            .w(px(215.0))
+                            .flex_shrink_0()
+                            .child(l(lang, "Horário da Semana", "Week Schedule")),
+                    )
+                    .child(div().w(px(62.0)).flex_shrink_0().child("")),
+            );
+        }
 
         if season_plan.is_empty() {
             list = list.child(
@@ -3263,7 +3306,17 @@ fn render_mentoring_card(
 }
 
 /// Renders the Training view wired directly to `audit_tactic` & `optimize_training`.
-pub fn render_training(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
+pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
+    if !app.training_ui.season_auto_scanned
+        && !app.training_ui.bridge_running
+        && !app.state.training_season_busy
+        && app.state.training_season_scan.is_none()
+        && bridge_ready(&app.state.bridge_status)
+    {
+        app.training_ui.season_auto_scanned = true;
+        spawn_scan_season_schedules(app, cx);
+    }
+
     let lang = app.state.lang;
     let tactic = &app.state.tactic;
     let squad = &app.state.squad;
