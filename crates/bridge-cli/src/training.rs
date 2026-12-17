@@ -128,8 +128,11 @@ pub enum TrainingCmd {
         #[arg(long, value_name = "UID", allow_hyphen_values = true)]
         two_matches: Option<i64>,
     },
-    /// Batch-import visible `.fmf` custom training schedules from FM27's open Load dialog (WRITES).
+    /// Batch-import `.fmf` custom training schedules from FM27's open Load dialog or disk folder (WRITES).
     ImportFmf {
+        /// Optional folder containing `.fmf` files (defaults to FM27's `Documents/.../schedules` when available).
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
         #[arg(value_name = "NAME")]
         names: Vec<String>,
     },
@@ -184,7 +187,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             one_match,
             two_matches,
         } => season_apply(ctx, preseason, no_match, one_match, two_matches),
-        TrainingCmd::ImportFmf { names } => import_fmf(ctx, &names),
+        TrainingCmd::ImportFmf { dir, names } => import_fmf(ctx, dir.as_deref(), &names),
     }
 }
 
@@ -640,12 +643,20 @@ fn season_apply(
     Ok(())
 }
 
-fn import_fmf(ctx: &mut Ctx, names: &[String]) -> Result<()> {
+fn import_fmf(ctx: &mut Ctx, dir: Option<&std::path::Path>, names: &[String]) -> Result<()> {
     ctx.require_yes("batch-import .fmf custom training schedules into FM27")?;
+    let disk_files = match dir {
+        Some(d) => ta_backend::os::list_fmf_schedule_files(d).map_err(CliError)?,
+        None => ta_backend::os::fm_schedules_dir()
+            .and_then(|d| ta_backend::os::list_fmf_schedule_files(&d).ok())
+            .unwrap_or_default(),
+    };
     let filter = (!names.is_empty()).then_some(names);
-    let summary = ctx
-        .fmb
-        .batch_import_fmf_schedules(filter, |msg| eprintln!("  {msg}"))?;
+    let summary = ctx.fmb.batch_import_fmf_schedules_with_fallback(
+        &disk_files,
+        filter,
+        |msg| eprintln!("  {msg}"),
+    )?;
     println!(
         "import-fmf: found={} imported={} skipped_existing={} failed={}",
         summary.found_files, summary.imported, summary.skipped_existing, summary.failed

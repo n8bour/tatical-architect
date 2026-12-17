@@ -751,6 +751,9 @@ impl FmbIds {
     pub const SCHED_KEY_UID: i64 = 1_970_170_212;
     pub const SCHED_KEY_DESC: i64 = 1_953_719_397;
     pub const SCHED_KEY_NAME: i64 = 1_851_878_757;
+    pub const SCHED_EV_BEGIN_CUSTOM: i64 = 1_132_029_239;
+    pub const SCHED_LOAD_MENU_TYPE: i64 = 1;
+    pub const SCHED_LOAD_MENU_ACTION: i64 = 10;
 
     // ---- Training: Batch `.fmf` Schedule Import (`FM.UI.ApplicationReference`, plugin >= 0.4.3) ----
     pub const APP_PAIRS: &'static str = "825307168=5";
@@ -766,10 +769,15 @@ impl FmbIds {
     pub const ADDON_KEY_SELECTED: i64 = 1_936_487_524;
 
     pub const FILE_ENTRY_KEY_IS_DIR: i64 = 542_196_834;
+    pub const FILE_ENTRY_KEY_DATE: i64 = 1_131_498_817;
     pub const FILE_ENTRY_KEY_NAME: i64 = 1_851_878_758;
     pub const FILE_ENTRY_KEY_DESC: i64 = 1_684_370_275;
+    pub const FILE_ENTRY_KEY_SMALL_MSG: i64 = 840_966_176;
     pub const FILE_ENTRY_KEY_LONG_NAME: i64 = 1_818_715_758;
+    pub const FILE_ENTRY_KEY_EXT: i64 = 1_129_214_285;
     pub const FILE_ENTRY_KEY_FOLDER: i64 = 1_718_052_462;
+    pub const FILE_ENTRY_KEY_EXTRA1: i64 = 1_094_201_376;
+    pub const FILE_ENTRY_KEY_EXTRA2: i64 = 2_037_395_809;
 
     // ---- Pair-string builders (no raw IDs outside `FmbIds`) ----
 
@@ -5330,13 +5338,17 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(files)
     }
 
-    /// Batch-import visible `.fmf` custom training schedules from FM27's open Load dialog.
+    /// Batch-import `.fmf` custom training schedules from FM27's open Load dialog, or fall back to
+    /// synthesizing entries from `disk_files` (`(stem_name, folder_with_slash, data1_ms)`) when the
+    /// Load dialog isn't open.
     ///
     /// Requires plugin `0.4.3+`, reads existing custom schedules first to skip duplicates
-    /// case-insensitively, optionally filters by case-insensitive substring (`filter_names`),
-    /// and dispatches `EventLoadAddOn` (`1330932841`) with `150 ms` spacing between imports.
-    pub fn batch_import_fmf_schedules(
+    /// case-insensitively, and optionally filters by case-insensitive substring (`filter_names`).
+    /// When `disk_files` fallback is used, primes FM27's custom schedule loader and verifies on
+    /// read-back after the first import that FM27's custom schedule count actually increased.
+    pub fn batch_import_fmf_schedules_with_fallback(
         &mut self,
+        disk_files: &[(String, String, i64)],
         filter_names: Option<&[String]>,
         mut say: impl FnMut(&str),
     ) -> Result<BridgeFmfImportSummary, BridgeError> {
@@ -5363,13 +5375,31 @@ impl<T: BridgeTransport> FmbClient<T> {
         let c = self.context()?;
         self.validate_team_ctx(c)?;
         let existing_schedules = self.read_fm_schedules(c)?;
+        let before_custom_count = existing_schedules.iter().filter(|s| s.is_custom).count();
         let existing_custom: HashSet<String> = existing_schedules
             .iter()
             .filter(|s| s.is_custom)
             .map(|s| s.name.trim().to_lowercase())
             .collect();
 
-        let files = self.read_fmf_schedule_files()?;
+        let (files, used_disk_fallback) = match self.read_fmf_schedule_files() {
+            Ok(live_entries) => (live_entries, false),
+            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+            Err(live_err) => {
+                if !disk_files.is_empty() {
+                    let entries = disk_files
+                        .iter()
+                        .map(|(name, folder, data1_ms)| {
+                            (name.clone(), synthesize_fmf_file_entry(folder, name, *data1_ms))
+                        })
+                        .collect();
+                    (entries, true)
+                } else {
+                    return Err(live_err);
+                }
+            }
+        };
+
         let needles: Vec<String> = filter_names
             .unwrap_or(&[])
             .iter()
@@ -5393,6 +5423,14 @@ impl<T: BridgeTransport> FmbClient<T> {
             ..Default::default()
         };
         let total = matched.len();
+        let mut disk_verified = false;
+        let custom_pairs = FmbIds::custom_schedule_pairs(c);
+        let null_ref = json!(["SI.Bindable.NullReference", "SI.Bindable.NullReference"]);
+        let open_load_rec = dyn_ref(vec![
+            dyn_num(FmbIds::SCHED_KEY_TYPE, FmbIds::SCHED_LOAD_MENU_TYPE),
+            dyn_num(FmbIds::KEY_NUMBER, FmbIds::SCHED_LOAD_MENU_ACTION),
+        ]);
+
         for (idx, (name, entry)) in matched.into_iter().enumerate() {
             if existing_custom.contains(&name.trim().to_lowercase()) {
                 summary.skipped_existing += 1;
@@ -5406,6 +5444,23 @@ impl<T: BridgeTransport> FmbClient<T> {
                 continue;
             }
 
+            if used_disk_fallback && !disk_verified {
+                self.send(
+                    FmbIds::SCHED_EV_BEGIN_CUSTOM,
+                    "CustomTrainingScheduleReference",
+                    &custom_pairs,
+                    &null_ref,
+                )?;
+                self.transport.sleep_ms(120);
+                self.send(
+                    FmbIds::CAL_EV_CONFIRM_SCHEDULE,
+                    "CustomTrainingScheduleReference",
+                    &custom_pairs,
+                    &open_load_rec,
+                )?;
+                self.transport.sleep_ms(120);
+            }
+
             say(&format!("{}/{} · {}", idx + 1, total, name));
             let payload = load_addon_schedule_record(c.team, &entry);
             match self.send(
@@ -5415,6 +5470,24 @@ impl<T: BridgeTransport> FmbClient<T> {
                 &payload,
             ) {
                 Ok(_) => {
+                    if used_disk_fallback && !disk_verified {
+                        self.transport.sleep_ms(300);
+                        let after_first = self
+                            .read_fm_schedules(c)?
+                            .iter()
+                            .filter(|s| s.is_custom)
+                            .count();
+                        if after_first <= before_custom_count {
+                            return Err(BridgeError::State(
+                                self.l(
+                                    "O carregador de ficheiros .fmf do FM27 ainda não está ativo a partir deste ecrã. Abra Treino › Horários › Personalizado › Carregar uma vez no FM27 e tente novamente.",
+                                    "FM27's add-on loader isn't active from the current screen yet. Open Training › Schedules › Custom › Load once in FM27 and retry.",
+                                )
+                                .to_string(),
+                            ));
+                        }
+                        disk_verified = true;
+                    }
                     summary.imported += 1;
                     summary.imported_names.push(name);
                 }
@@ -5432,6 +5505,19 @@ impl<T: BridgeTransport> FmbClient<T> {
         }
 
         Ok(summary)
+    }
+
+    /// Batch-import visible `.fmf` custom training schedules from FM27's open Load dialog.
+    ///
+    /// Requires plugin `0.4.3+`, reads existing custom schedules first to skip duplicates
+    /// case-insensitively, optionally filters by case-insensitive substring (`filter_names`),
+    /// and dispatches `EventLoadAddOn` (`1330932841`) with `150 ms` spacing between imports.
+    pub fn batch_import_fmf_schedules(
+        &mut self,
+        filter_names: Option<&[String]>,
+        say: impl FnMut(&str),
+    ) -> Result<BridgeFmfImportSummary, BridgeError> {
+        self.batch_import_fmf_schedules_with_fallback(&[], filter_names, say)
     }
 }
 
@@ -5489,6 +5575,31 @@ fn team_ref(team_id: i64) -> Value {
             [FmbIds::KEY_PERSON_ID, team_id],
         ]
     })
+}
+
+/// Synthesize a `1936487524` `SI.Bindable.DynamicReference` `.fmf` file entry matching FM27's
+/// Load dialog schema for disk-scan fallback imports.
+pub fn synthesize_fmf_file_entry(folder_with_slash: &str, name: &str, data1_ms: i64) -> Value {
+    dyn_ref(vec![
+        dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+        dyn_entry(
+            FmbIds::FILE_ENTRY_KEY_DATE,
+            "SI.Core.DateTime",
+            Value::String(data1_ms.to_string()),
+        ),
+        dyn_str(FmbIds::FILE_ENTRY_KEY_DESC, name),
+        dyn_entry(
+            FmbIds::FILE_ENTRY_KEY_SMALL_MSG,
+            "SI.Core.SmallMessage",
+            Value::String("b64:".to_string()),
+        ),
+        dyn_str(FmbIds::FILE_ENTRY_KEY_LONG_NAME, name),
+        dyn_str(FmbIds::FILE_ENTRY_KEY_EXT, ""),
+        dyn_str(FmbIds::FILE_ENTRY_KEY_FOLDER, folder_with_slash),
+        dyn_num(FmbIds::FILE_ENTRY_KEY_EXTRA1, 0),
+        dyn_num(FmbIds::FILE_ENTRY_KEY_EXTRA2, 0),
+        dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, name),
+    ])
 }
 
 /// Build the `EventLoadAddOn` (`1330932841`) payload for importing one `.fmf` file entry
@@ -8538,6 +8649,7 @@ mod tests {
                 template_id: native_tpl.id.clone(),
                 template_name: native_tpl.name.clone(),
                 uses_native_fm_schedule: true,
+                is_overridden: false,
             },
             SeasonWeekPlan {
                 week_start: "2026-09-14".into(),
@@ -8548,6 +8660,7 @@ mod tests {
                 template_id: grid_tpl.id.clone(),
                 template_name: grid_tpl.name.clone(),
                 uses_native_fm_schedule: false,
+                is_overridden: false,
             },
             SeasonWeekPlan {
                 week_start: "2026-10-05".into(),
@@ -8558,6 +8671,7 @@ mod tests {
                 template_id: grid_tpl.id.clone(),
                 template_name: grid_tpl.name.clone(),
                 uses_native_fm_schedule: false,
+                is_overridden: false,
             },
         ];
 
@@ -8795,5 +8909,165 @@ mod tests {
         assert!(sends[0].contains("Gegenpress 4231"));
         assert!(sends[1].starts_with("SENDJ 1330932841 FM.UI.ApplicationReference 825307168=5 "));
         assert!(sends[1].contains("Low Block 541"));
+    }
+
+    #[test]
+    fn synthesize_fmf_file_entry_matches_verified_schema() {
+        let entry = synthesize_fmf_file_entry("C:/Users/Test/schedules/", "Meta 4231", 63_912_100_000_000);
+        assert_eq!(entry.get("type").and_then(Value::as_str), Some("SI.Bindable.DynamicReference"));
+        let entries = entry.get("entries").unwrap().as_array().unwrap();
+        assert_eq!(entries.len(), 10);
+        assert_eq!(entries[0], json!([542_196_834, "System.Boolean", "False"]));
+        assert_eq!(entries[1], json!([1_131_498_817, "SI.Core.DateTime", "63912100000000"]));
+        assert_eq!(entries[2], json!([1_684_370_275, "System.String", "Meta 4231"]));
+        assert_eq!(entries[3], json!([840_966_176, "SI.Core.SmallMessage", "b64:"]));
+        assert_eq!(entries[4], json!([1_818_715_758, "System.String", "Meta 4231"]));
+        assert_eq!(entries[5], json!([1_129_214_285, "System.String", ""]));
+        assert_eq!(entries[6], json!([1_718_052_462, "System.String", "C:/Users/Test/schedules/"]));
+        assert_eq!(entries[7], json!([1_094_201_376, "SI.Core.DynamicNumber", "0"]));
+        assert_eq!(entries[8], json!([2_037_395_809, "SI.Core.DynamicNumber", "0"]));
+        assert_eq!(entries[9], json!([1_851_878_758, "System.String", "Meta 4231"]));
+    }
+
+    fn custom_schedules_reply(custom_items: &[(&str, i64)]) -> String {
+        let children: Vec<Value> = custom_items
+            .iter()
+            .map(|(name, uid)| {
+                let desc = dyn_ref(vec![
+                    dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                    dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, true),
+                    dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, 0),
+                    dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, 1),
+                    dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, 0),
+                    dyn_num(FmbIds::SCHED_KEY_UID, *uid),
+                    dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+                    dyn_str(FmbIds::SCHED_KEY_NAME, name),
+                ]);
+                json!([
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![
+                        dyn_str(FmbIds::KEY_PAYLOAD, name),
+                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc),
+                    ])
+                ])
+            })
+            .collect();
+        let list = json!([[
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_entry(
+                    FmbIds::SCHED_KEY_HEADER,
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![
+                        dyn_str(FmbIds::KEY_PAYLOAD, "Custom Schedules"),
+                        dyn_num(FmbIds::KEY_NUMBER, 7),
+                    ]),
+                ),
+                dyn_entry(
+                    FmbIds::SCHED_KEY_CHILDREN,
+                    "System.Collections.Generic.List`1",
+                    Value::Array(children),
+                ),
+            ])
+        ]]);
+        format!("OK {list}")
+    }
+
+    #[test]
+    fn batch_import_fmf_schedules_with_fallback_succeeds_when_readback_increases() {
+        let before_list = custom_schedules_reply(&[("Meta Custom", 9001)]);
+        let after_list = custom_schedules_reply(&[("Meta Custom", 9001), ("Gegenpress 4231", 9002)]);
+        let disk_files = vec![
+            ("Meta Custom".into(), "C:/FM27/schedules/".into(), 63_912_100_000_000),
+            ("Gegenpress 4231".into(), "C:/FM27/schedules/".into(), 63_912_100_001_000),
+            ("Low Block 541".into(), "C:/FM27/schedules/".into(), 63_912_100_002_000),
+        ];
+
+        let mock = MockTransport::from_replies(vec![
+            "PONG ready",
+            "OK 0.4.3 27.2.1",
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &before_list,
+            "OK null", // Load dialog closed -> read_fmf_schedule_files returns State error
+            "OK",      // SCHED_EV_BEGIN_CUSTOM
+            "OK",      // CAL_EV_CONFIRM_SCHEDULE (open Load menu action 10)
+            "OK",      // EventLoadAddOn for Gegenpress 4231
+            &after_list, // read-back confirms custom count increased (1 -> 2)
+            "OK",      // EventLoadAddOn for Low Block 541
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let summary = client
+            .batch_import_fmf_schedules_with_fallback(&disk_files, None, |_| {})
+            .unwrap();
+        assert_eq!(summary.found_files, 3);
+        assert_eq!(summary.imported, 2);
+        assert_eq!(summary.skipped_existing, 1);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.imported_names, vec!["Gegenpress 4231", "Low Block 541"]);
+
+        let sends: Vec<&str> = client
+            .transport()
+            .sent
+            .iter()
+            .map(String::as_str)
+            .filter(|s| s.starts_with("SENDJ "))
+            .collect();
+        assert_eq!(sends.len(), 4);
+        assert!(sends[0].starts_with(&format!(
+            "SENDJ {} FM.UI.CustomTrainingScheduleReference ",
+            FmbIds::SCHED_EV_BEGIN_CUSTOM
+        )));
+        assert!(sends[0].contains("NullReference"));
+        assert!(sends[1].starts_with(&format!(
+            "SENDJ {} FM.UI.CustomTrainingScheduleReference ",
+            FmbIds::CAL_EV_CONFIRM_SCHEDULE
+        )));
+        assert!(sends[1].contains("\"1954115685\"") || sends[1].contains("1954115685"));
+        assert!(sends[2].starts_with(&format!(
+            "SENDJ {} FM.UI.ApplicationReference {} ",
+            FmbIds::APP_EV_LOAD_ADDON,
+            FmbIds::APP_PAIRS
+        )));
+        assert!(sends[2].contains("Gegenpress 4231"));
+        assert!(sends[3].contains("Low Block 541"));
+    }
+
+    #[test]
+    fn batch_import_fmf_schedules_with_fallback_aborts_if_readback_does_not_increase() {
+        let before_list = custom_schedules_reply(&[("Meta Custom", 9001)]);
+        let disk_files = vec![
+            ("Gegenpress 4231".into(), "C:/FM27/schedules/".into(), 63_912_100_001_000),
+            ("Low Block 541".into(), "C:/FM27/schedules/".into(), 63_912_100_002_000),
+        ];
+
+        for (lang, expected_fragment) in [
+            (Lang::En, "Training › Schedules › Custom › Load"),
+            (Lang::Pt, "Treino › Horários › Personalizado › Carregar"),
+        ] {
+            let mock = MockTransport::from_replies(vec![
+                "PONG ready",
+                "OK 0.4.3 27.2.1",
+                "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+                &before_list,
+                "OK null",
+                "OK",
+                "OK",
+                "OK",
+                &before_list, // read-back count stayed at 1 -> FM27 ignored fallback
+            ]);
+            let mut client = FmbClient::new(mock, lang);
+            let err = client
+                .batch_import_fmf_schedules_with_fallback(&disk_files, None, |_| {})
+                .unwrap_err();
+            assert!(err.to_string().contains(expected_fragment), "{err}");
+            // Must stop after the first file and NOT send the second EventLoadAddOn.
+            let addon_sends = client
+                .transport()
+                .sent
+                .iter()
+                .filter(|s| s.starts_with(&format!("SENDJ {} ", FmbIds::APP_EV_LOAD_ADDON)))
+                .count();
+            assert_eq!(addon_sends, 1);
+        }
     }
 }

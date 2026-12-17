@@ -2845,7 +2845,8 @@ pub struct TrainingScheduleTemplate {
     pub recommended_mode: Option<ScheduleMode>,
 }
 
-/// Mapping from weekly fixture density mode to chosen schedule template ID.
+/// Mapping from weekly fixture density mode to chosen schedule template ID, plus optional
+/// per-week overrides keyed by Monday `"YYYY-MM-DD"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SeasonScheduleRules {
@@ -2853,6 +2854,8 @@ pub struct SeasonScheduleRules {
     pub no_match: String,
     pub one_match: String,
     pub two_matches: String,
+    #[serde(default)]
+    pub week_overrides: BTreeMap<String, String>,
 }
 
 impl Default for SeasonScheduleRules {
@@ -2862,6 +2865,7 @@ impl Default for SeasonScheduleRules {
             no_match: "preset:meta_nomatch".to_string(),
             one_match: "preset:meta_1match".to_string(),
             two_matches: "preset:meta_2matches".to_string(),
+            week_overrides: BTreeMap::new(),
         }
     }
 }
@@ -2886,6 +2890,26 @@ impl SeasonScheduleRules {
             ScheduleMode::TwoMatches => self.two_matches = id,
         }
     }
+
+    /// Return the per-week override template ID for `week_start` (`"YYYY-MM-DD"`), if set.
+    pub fn override_for_week(&self, week_start: &str) -> Option<&str> {
+        self.week_overrides.get(week_start).map(String::as_str)
+    }
+
+    /// Set a per-week template ID override for `week_start` (`"YYYY-MM-DD"`).
+    pub fn set_week_override(&mut self, week_start: String, template_id: String) {
+        self.week_overrides.insert(week_start, template_id);
+    }
+
+    /// Clear any per-week template ID override for `week_start`.
+    pub fn clear_week_override(&mut self, week_start: &str) {
+        self.week_overrides.remove(week_start);
+    }
+
+    /// Clear all per-week template ID overrides.
+    pub fn clear_all_week_overrides(&mut self) {
+        self.week_overrides.clear();
+    }
 }
 
 /// Planned schedule assignment for a single Monday-to-Sunday week of the season.
@@ -2899,6 +2923,8 @@ pub struct SeasonWeekPlan {
     pub template_id: String,
     pub template_name: String,
     pub uses_native_fm_schedule: bool,
+    #[serde(default)]
+    pub is_overridden: bool,
 }
 
 /// Summary of applying planned season schedules through the FM27 bridge.

@@ -1955,12 +1955,21 @@ pub fn plan_season_schedules(
             }
         };
 
-        let target_id = rules.get(mode);
-        let chosen = templates
-            .iter()
-            .find(|t| t.id == target_id)
-            .or_else(|| templates.iter().find(|t| t.recommended_mode == Some(mode)))
-            .or_else(|| templates.first());
+        let override_tpl = rules
+            .override_for_week(&week_start)
+            .and_then(|oid| templates.iter().find(|t| t.id == oid));
+        let (chosen, is_overridden) = match override_tpl {
+            Some(tpl) => (Some(tpl), true),
+            None => {
+                let target_id = rules.get(mode);
+                let found = templates
+                    .iter()
+                    .find(|t| t.id == target_id)
+                    .or_else(|| templates.iter().find(|t| t.recommended_mode == Some(mode)))
+                    .or_else(|| templates.first());
+                (found, false)
+            }
+        };
 
         let (template_id, template_name, uses_native_fm_schedule) = match chosen {
             Some(tpl) => (
@@ -1968,7 +1977,10 @@ pub fn plan_season_schedules(
                 tpl.name.clone(),
                 tpl.fm_schedule.is_some(),
             ),
-            None => (target_id.to_string(), target_id.to_string(), false),
+            None => {
+                let target_id = rules.get(mode);
+                (target_id.to_string(), target_id.to_string(), false)
+            }
         };
 
         let match_dates = week_fixtures
@@ -1989,6 +2001,7 @@ pub fn plan_season_schedules(
             template_id,
             template_name,
             uses_native_fm_schedule,
+            is_overridden,
         });
 
         w_days += 7;
@@ -2635,5 +2648,67 @@ mod tests {
         // 52-week cap
         let capped = plan_season_schedules("2026-07-06", "2028-07-06", &[], &rules, &templates);
         assert_eq!(capped.len(), 52);
+    }
+
+    #[test]
+    fn plan_season_schedules_applies_week_overrides_and_falls_back_when_missing() {
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let mut templates = builtin_app_schedule_templates(&plan);
+        templates.push(fm_schedule_to_template(&BridgeFmSchedule {
+            uid: 888,
+            name: "Recovery Week Override".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 0,
+            sub_variant: 0,
+            description: None,
+        }));
+
+        let mut rules = SeasonScheduleRules::default();
+        rules.set_week_override("2026-08-10".into(), "fm:custom:888".into());
+        rules.set_week_override("2026-08-17".into(), "fm:custom:999999".into());
+        assert_eq!(rules.override_for_week("2026-08-10"), Some("fm:custom:888"));
+        assert_eq!(rules.override_for_week("2026-08-24"), None);
+
+        let fixtures = vec![BridgeSeasonFixture {
+            date: "2026-08-15".into(),
+            comp_id: 10,
+            comp_name: "Liga".into(),
+            is_friendly: false,
+            home_team_id: 1,
+            away_team_id: 2,
+        }];
+
+        let weeks = plan_season_schedules("2026-08-10", "2026-08-30", &fixtures, &rules, &templates);
+        assert_eq!(weeks.len(), 3);
+
+        // Week 1 (2026-08-10) has valid override -> takes precedence over OneMatch rule
+        assert_eq!(weeks[0].week_start, "2026-08-10");
+        assert_eq!(weeks[0].mode, ScheduleMode::OneMatch);
+        assert_eq!(weeks[0].template_id, "fm:custom:888");
+        assert_eq!(weeks[0].template_name, "Recovery Week Override");
+        assert!(weeks[0].uses_native_fm_schedule);
+        assert!(weeks[0].is_overridden);
+
+        // Week 2 (2026-08-17) has missing override ID -> falls back cleanly to NoMatch rule
+        assert_eq!(weeks[1].week_start, "2026-08-17");
+        assert_eq!(weeks[1].mode, ScheduleMode::NoMatch);
+        assert_eq!(weeks[1].template_id, "preset:meta_nomatch");
+        assert!(!weeks[1].is_overridden);
+
+        // Week 3 (2026-08-24) has no override -> uses NoMatch rule
+        assert_eq!(weeks[2].week_start, "2026-08-24");
+        assert_eq!(weeks[2].template_id, "preset:meta_nomatch");
+        assert!(!weeks[2].is_overridden);
+
+        // Clear single and clear all
+        rules.clear_week_override("2026-08-10");
+        assert_eq!(rules.override_for_week("2026-08-10"), None);
+        assert_eq!(rules.override_for_week("2026-08-17"), Some("fm:custom:999999"));
+        rules.clear_all_week_overrides();
+        assert!(rules.week_overrides.is_empty());
     }
 }

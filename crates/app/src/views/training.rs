@@ -6,12 +6,13 @@ use crate::state::{BackendBridgeTransport, NavSection, TeamTab, ToastKind};
 use crate::views::fm_bridge_ui::{bridge_off_reason, bridge_ready, fm_button, spawn_refresh_bridge_status};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
-    attr_chip, badge_pill, collapsible_card, page_title, with_alpha, BadgeTone, ToggleStyle,
-    RADIUS,
+    attr_chip, badge_pill, collapsible_card, page_title, truncate_graphemes, with_alpha,
+    BadgeTone, ToggleStyle, RADIUS,
 };
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -47,6 +48,7 @@ pub struct TrainingViewState {
     pub mode: ScheduleMode,
     pub full_squad: bool, // false = XI only, true = Full squad
     pub bridge_running: bool,
+    pub season_auto_scanned: bool,
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
@@ -80,10 +82,19 @@ fn week_type_label(mode: ScheduleMode, lang: Lang) -> &'static str {
 
 fn week_mode_short_badge(mode: ScheduleMode, lang: Lang) -> (&'static str, BadgeTone) {
     match mode {
-        ScheduleMode::PreSeason => (l(lang, "Pré-Época", "Pre-Season"), BadgeTone::Info),
+        ScheduleMode::PreSeason => (l(lang, "Pré-É", "Pre-S"), BadgeTone::Info),
         ScheduleMode::NoMatch => (l(lang, "0J", "0M"), BadgeTone::Muted),
         ScheduleMode::OneMatch => (l(lang, "1J", "1M"), BadgeTone::Good),
         ScheduleMode::TwoMatches => (l(lang, "2J+", "2M+"), BadgeTone::Warn),
+    }
+}
+
+fn truncate_label(s: &str, max_graphemes: usize) -> String {
+    let cut = truncate_graphemes(s, max_graphemes);
+    if cut.len() < s.len() {
+        format!("{cut}…")
+    } else {
+        cut
     }
 }
 
@@ -668,6 +679,103 @@ fn spawn_apply_season_schedules(
     .detach();
 }
 
+fn spawn_apply_single_season_week(
+    app: &mut ArchitectApp,
+    week: SeasonWeekPlan,
+    templates: Vec<TrainingScheduleTemplate>,
+    cx: &mut Context<ArchitectApp>,
+) {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
+        return;
+    }
+    let lang = app.state.lang;
+    let week_start = week.week_start.clone();
+    let template_name = week.template_name.clone();
+    app.training_ui.bridge_running = true;
+    app.state.training_season_busy = true;
+    app.state.set_busy(
+        match lang {
+            Lang::Pt => format!("A aplicar {template_name} na semana {week_start}…"),
+            Lang::En => format!("Applying {template_name} to week {week_start}…"),
+        },
+        Some(0.25),
+    );
+    app.state.training_season_status = Some(match lang {
+        Lang::Pt => format!("A aplicar {template_name} na semana {week_start} no FM27…"),
+        Lang::En => format!("Applying {template_name} to week {week_start} in FM27…"),
+    });
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                client.apply_season_schedules(&[week], &templates, |_| {})
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.training_ui.bridge_running = false;
+            this.state.training_season_busy = false;
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok(summary) => {
+                    let (status, kind) = if summary.weeks_applied > 0 {
+                        let msg = match lang {
+                            Lang::Pt => {
+                                format!("Aplicado {template_name} na semana {week_start}")
+                            }
+                            Lang::En => {
+                                format!("Applied {template_name} to week {week_start}")
+                            }
+                        };
+                        let kind = if summary.errors.is_empty() {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warn
+                        };
+                        (msg, kind)
+                    } else if !summary.errors.is_empty() {
+                        (summary.errors[0].clone(), ToastKind::Error)
+                    } else if summary.weeks_skipped > 0 {
+                        let msg = match lang {
+                            Lang::Pt => format!(
+                                "Semana {week_start} ignorada (horário em grelha fora da janela do calendário aberto no FM — escolha um horário FM para qualquer semana)"
+                            ),
+                            Lang::En => format!(
+                                "Week {week_start} skipped (grid schedule outside open FM calendar window — pick an FM schedule for any week)"
+                            ),
+                        };
+                        (msg, ToastKind::Warn)
+                    } else {
+                        let msg = match lang {
+                            Lang::Pt => {
+                                format!("Sem alterações aplicadas na semana {week_start}")
+                            }
+                            Lang::En => {
+                                format!("No changes applied for week {week_start}")
+                            }
+                        };
+                        (msg, ToastKind::Info)
+                    };
+                    this.state.training_season_status = Some(status.clone());
+                    this.state.set_toast(status, kind);
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    this.state.training_season_status = Some(msg.clone());
+                    this.state.set_toast(msg, ToastKind::Error);
+                }
+            }
+            spawn_refresh_bridge_status(this, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 fn parse_progress_fraction(msg: &str) -> f32 {
     if let Some((head, _)) = msg.split_once('·') {
         if let Some((cur, tot)) = head.trim().split_once('/') {
@@ -699,8 +807,8 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
     app.state.training_season_status = Some(
         l(
             lang,
-            "A ler ficheiros .fmf visíveis no diálogo de carga do FM27…",
-            "Reading visible .fmf files from FM27's Load dialog…",
+            "A procurar ficheiros .fmf na pasta schedules/ ou no diálogo de carga do FM27…",
+            "Scanning .fmf files from FM27's schedules/ folder or Load dialog…",
         )
         .to_string(),
     );
@@ -712,18 +820,25 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
         let job = cx.background_executor().spawn({
             let (progress, done) = (progress.clone(), done.clone());
             async move {
+                let disk_files = ta_backend::os::fm_schedules_dir()
+                    .and_then(|dir| ta_backend::os::list_fmf_schedule_files(&dir).ok())
+                    .unwrap_or_default();
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
-                let summary = client.batch_import_fmf_schedules(None, |msg| {
-                    if let Ok(mut guard) = progress.lock() {
-                        *guard = Some(msg.to_string());
-                    }
-                })?;
-                let schedules = client
-                    .context()
-                    .and_then(|c| client.read_fm_schedules(c))
-                    .ok();
+                let summary =
+                    client.batch_import_fmf_schedules_with_fallback(&disk_files, None, |msg| {
+                        if let Ok(mut guard) = progress.lock() {
+                            *guard = Some(msg.to_string());
+                        }
+                    })?;
+                let (schedules, scan) = match client.context() {
+                    Ok(c) => (
+                        client.read_fm_schedules(c).ok(),
+                        client.read_season_fixtures(c).ok(),
+                    ),
+                    Err(_) => (None, None),
+                };
                 done.store(true, Ordering::Release);
-                Ok::<_, BridgeError>((summary, schedules))
+                Ok::<_, BridgeError>((summary, schedules, scan))
             }
         });
 
@@ -751,13 +866,18 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
             this.state.clear_busy();
             let lang = this.state.lang;
             match res {
-                Ok((summary, schedules)) => {
+                Ok((summary, schedules, scan)) => {
                     if let Some(scheds) = schedules {
                         this.state.training_fm_schedules = scheds;
                         promote_default_rules_to_fm_schedules(
                             &mut this.state.season_schedule_rules,
                             &this.state.training_fm_schedules,
                         );
+                    }
+                    if let Some(s) = scan {
+                        if this.state.training_season_scan.is_none() || s.is_complete {
+                            this.state.training_season_scan = Some(s);
+                        }
                     }
                     let status = match lang {
                         Lang::Pt => format!(
@@ -931,9 +1051,10 @@ fn render_week_type_selector(
     let current_id = resolved
         .map(|t| t.id.clone())
         .unwrap_or_else(|| app.state.season_schedule_rules.get(mode).to_string());
-    let current_name = resolved
+    let full_name = resolved
         .map(|t| t.name.clone())
         .unwrap_or_else(|| current_id.clone());
+    let current_name = truncate_label(&full_name, 28);
 
     let (src_lbl, src_tone) = resolved
         .map(|t| source_badge(t.source, lang))
@@ -986,11 +1107,12 @@ fn render_week_type_selector(
     let picker_btn = Button::new(("season-rule-pick", cell_idx))
         .outline()
         .xsmall()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .justify_between()
         .dropdown_caret(true)
         .label(current_name)
+        .tooltip(full_name)
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.scrollable(true).max_h(px(360.0)).min_w(px(260.0));
             for (tpl_id, label, checked) in menu_items_rc.iter() {
@@ -1054,7 +1176,7 @@ fn render_week_type_selector(
                 .w_full()
                 .min_w_0()
                 .child(prev_btn)
-                .child(picker_btn)
+                .child(div().flex_1().min_w_0().child(picker_btn))
                 .child(next_btn),
         )
         .when(resolved.is_none(), |d| {
@@ -1117,8 +1239,8 @@ fn render_season_planner_card(
         l(lang, "Importar .fmf para o FM", "Import All .fmf to FM"),
         l(
             lang,
-            "Pré-requisito: no FM27, abra Treino › Horários › Personalizado › Carregar e deixe a janela aberta. Importa em lote todos os horários .fmf visíveis que ainda não estejam carregados (plugin 0.4.3+).",
-            "Prerequisite: in FM27, open Training › Schedules › Custom › Load and leave the popup open. Batch-imports all visible .fmf schedules not already loaded (plugin 0.4.3+).",
+            "Procura automaticamente ficheiros .fmf na pasta schedules/ do FM27 e importa em lote todos os horários ainda não carregados (se o carregador do FM27 ainda não estiver ativo, usa a janela aberta Treino › Horários › Personalizado › Carregar; plugin 0.4.3+).",
+            "Automatically scans FM27's schedules/ folder and batch-imports all .fmf schedules not yet loaded (falls back to the open Training › Schedules › Custom › Load popup if FM27's loader isn't active yet; plugin 0.4.3+).",
         ),
         any_busy,
         |this, cx| spawn_batch_import_fmf_schedules(this, cx),
@@ -1200,6 +1322,7 @@ fn render_season_planner_card(
     let muted_fg = cx.theme().muted_foreground;
     let border = cx.theme().border;
     let muted_bg = cx.theme().muted;
+    let warning = cx.theme().warning;
 
     let actions_row = div()
         .h_flex()
@@ -1331,19 +1454,18 @@ fn render_season_planner_card(
             ),
         };
 
-        let mut list = div()
-            .id("training-season-weeks-list")
+        let override_count = app.state.season_schedule_rules.week_overrides.len();
+
+        let mut table_box = div()
             .v_flex()
             .w_full()
             .min_w_0()
-            .max_h(px(170.0))
-            .overflow_y_scroll()
             .rounded(px(RADIUS))
             .border_1()
             .border_color(border);
 
         if season_plan.is_empty() {
-            list = list.child(
+            table_box = table_box.child(
                 div()
                     .p_2()
                     .text_xs()
@@ -1355,6 +1477,58 @@ fn render_season_planner_card(
                     )),
             );
         } else {
+            table_box = table_box.child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .pl_2()
+                    .pr(px(14.0))
+                    .py(px(5.0))
+                    .bg(with_alpha(muted_bg, 0.7))
+                    .border_b_1()
+                    .border_color(border)
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(muted_fg)
+                    .child(div().w(px(82.0)).flex_shrink_0().child(l(lang, "Semana", "Week")))
+                    .child(div().w(px(64.0)).flex_shrink_0().child(l(lang, "Tipo", "Type")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(l(lang, "Jogos", "Fixtures")),
+                    )
+                    .child(
+                        div()
+                            .w(px(210.0))
+                            .flex_shrink_0()
+                            .child(l(lang, "Horário da Semana", "Week Schedule")),
+                    )
+                    .child(div().w(px(62.0)).flex_shrink_0().child("")),
+            );
+
+            let mut rows = div().v_flex().w_full().min_w_0();
+            let row_menu_items: Rc<Vec<(String, String)>> = Rc::new(
+                templates
+                    .iter()
+                    .map(|tpl| {
+                        let (s_lbl, _) = source_badge(tpl.source, lang);
+                        (tpl.id.clone(), format!("[{s_lbl}] {}", tpl.name))
+                    })
+                    .collect(),
+            );
+            let entity = cx.entity();
+            let reset_lbl: SharedString = l(
+                lang,
+                "Repor regra predefinida",
+                "Reset to default rule",
+            )
+            .into();
+
             for (idx, wk) in season_plan.iter().enumerate() {
                 let (m_lbl, m_tone) = week_mode_short_badge(wk.mode, lang);
                 let match_summary = if wk.match_labels.is_empty() {
@@ -1362,24 +1536,155 @@ fn render_season_planner_card(
                 } else {
                     wk.match_labels.join(" · ")
                 };
-                list = list.child(
+
+                let is_overridden = wk.is_overridden;
+                let active_tpl_id = wk.template_id.clone();
+                let raw_btn_lbl = if is_overridden {
+                    format!("★ {}", wk.template_name)
+                } else {
+                    wk.template_name.clone()
+                };
+                let btn_lbl = truncate_label(&raw_btn_lbl, 22);
+                let picker_tip = if is_overridden {
+                    match lang {
+                        Lang::Pt => {
+                            format!("{} (exceção semanal — clique para alterar ou repor)", wk.template_name)
+                        }
+                        Lang::En => {
+                            format!("{} (week override — click to change or reset)", wk.template_name)
+                        }
+                    }
+                } else {
+                    wk.template_name.clone()
+                };
+
+                let menu_items_rc = row_menu_items.clone();
+                let entity_for_row = entity.clone();
+                let week_start_for_menu = wk.week_start.clone();
+                let reset_lbl_row = reset_lbl.clone();
+
+                let week_picker_btn = Button::new(("season-week-pick", idx))
+                    .outline()
+                    .xsmall()
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
+                    .dropdown_caret(true)
+                    .label(btn_lbl)
+                    .when(is_overridden, |b| {
+                        b.border_color(warning).bg(with_alpha(warning, 0.12))
+                    })
+                    .tooltip(picker_tip)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        menu = menu.scrollable(true).max_h(px(360.0)).min_w(px(260.0));
+                        if is_overridden {
+                            let entity_reset = entity_for_row.clone();
+                            let ws_reset = week_start_for_menu.clone();
+                            menu = menu
+                                .item(PopupMenuItem::new(reset_lbl_row.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let ws = ws_reset.clone();
+                                        entity_reset.update(cx, |this, cx| {
+                                            this.state
+                                                .season_schedule_rules
+                                                .clear_week_override(&ws);
+                                            this.state.persist();
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                                .separator();
+                        }
+                        for (tpl_id, label) in menu_items_rc.iter() {
+                            let entity_pick = entity_for_row.clone();
+                            let ws_pick = week_start_for_menu.clone();
+                            let id_owned = tpl_id.clone();
+                            let checked = *tpl_id == active_tpl_id;
+                            menu = menu.item(
+                                PopupMenuItem::new(label.clone())
+                                    .checked(checked)
+                                    .on_click(move |_, _, cx| {
+                                        let ws = ws_pick.clone();
+                                        let id_val = id_owned.clone();
+                                        entity_pick.update(cx, |this, cx| {
+                                            this.state
+                                                .season_schedule_rules
+                                                .set_week_override(ws, id_val);
+                                            this.state.persist();
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    });
+
+                let apply_week_tip = if !ready {
+                    bridge_off_reason(&app.state.bridge_status, lang).to_string()
+                } else {
+                    match lang {
+                        Lang::Pt => format!(
+                            "Aplicar {} apenas na semana {} no FM27.",
+                            wk.template_name, wk.week_start
+                        ),
+                        Lang::En => format!(
+                            "Apply {} to week {} only in FM27.",
+                            wk.template_name, wk.week_start
+                        ),
+                    }
+                };
+                let wk_for_apply = wk.clone();
+                let templates_for_apply = templates.clone();
+                let apply_week_btn = Button::new(("season-week-apply", idx))
+                    .xsmall()
+                    .w_full()
+                    .label(l(lang, "Aplicar", "Apply"))
+                    .toggle_style(ready)
+                    .disabled(any_busy)
+                    .tooltip(apply_week_tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !bridge_ready(&this.state.bridge_status) {
+                            this.section = NavSection::Settings;
+                            cx.notify();
+                            return;
+                        }
+                        spawn_apply_single_season_week(
+                            this,
+                            wk_for_apply.clone(),
+                            templates_for_apply.clone(),
+                            cx,
+                        );
+                    }));
+
+                rows = rows.child(
                     div()
                         .h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .h(px(32.0))
+                        .flex_shrink_0()
                         .items_center()
                         .gap_2()
-                        .px_2()
-                        .py(px(4.0))
+                        .pl_2()
+                        .pr(px(14.0))
                         .when(idx > 0, |d| d.border_t_1().border_color(border))
+                        .when(is_overridden, |d| d.bg(with_alpha(warning, 0.06)))
                         .child(
                             div()
-                                .w(px(78.0))
+                                .w(px(82.0))
                                 .flex_shrink_0()
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(fg)
                                 .child(wk.week_start.clone()),
                         )
-                        .child(div().flex_shrink_0().child(badge_pill(m_lbl, m_tone, cx)))
+                        .child(
+                            div()
+                                .w(px(64.0))
+                                .flex_shrink_0()
+                                .h_flex()
+                                .child(badge_pill(m_lbl, m_tone, cx)),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -1391,17 +1696,56 @@ fn render_season_planner_card(
                         )
                         .child(
                             div()
-                                .max_w(px(210.0))
-                                .min_w(px(100.0))
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(fg)
-                                .truncate()
-                                .child(wk.template_name.clone()),
+                                .w(px(210.0))
+                                .flex_shrink_0()
+                                .child(week_picker_btn),
+                        )
+                        .child(
+                            div()
+                                .w(px(62.0))
+                                .flex_shrink_0()
+                                .child(apply_week_btn),
                         ),
                 );
             }
+
+            let list_h = ((season_plan.len() as f32) * 32.0 + 4.0).clamp(44.0, 288.0);
+            table_box = table_box.child(
+                rows.h(px(list_h))
+                    .overflow_y_scrollbar()
+                    .id("training-season-weeks-list"),
+            );
         }
+
+        let apply_all_weeks_plan = season_plan.clone();
+        let apply_all_weeks_tpls = templates.clone();
+        let apply_all_weeks_btn = Button::new("training-apply-all-weeks-table")
+            .xsmall()
+            .label(match lang {
+                Lang::Pt => format!("Aplicar Todas ({})", season_plan.len()),
+                Lang::En => format!("Apply All ({})", season_plan.len()),
+            })
+            .toggle_style(can_apply_season)
+            .loading(app.state.training_season_busy)
+            .disabled(any_busy || (ready && season_plan.is_empty()))
+            .tooltip(l(
+                lang,
+                "Aplica os horários planeados (incluindo exceções semanais) a todas as semanas listadas no FM27.",
+                "Applies all listed weekly schedules (including per-week overrides) to FM27.",
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !bridge_ready(&this.state.bridge_status) {
+                    this.section = NavSection::Settings;
+                    cx.notify();
+                    return;
+                }
+                spawn_apply_season_schedules(
+                    this,
+                    apply_all_weeks_plan.clone(),
+                    apply_all_weeks_tpls.clone(),
+                    cx,
+                );
+            }));
 
         body = body
             .child(
@@ -1418,20 +1762,55 @@ fn render_season_planner_card(
                             .text_color(fg)
                             .child(summary_text),
                     )
-                    .when(!scan.is_complete, |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(l(
-                                    lang,
-                                    "Dica: abra Calendário / Jogos no FM27 uma vez e volte a analisar para a época completa.",
-                                    "Tip: open Schedule/Fixtures in FM27 once and rescan for full season.",
-                                )),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .when(override_count > 0, |d| {
+                                d.child(
+                                    Button::new("training-clear-week-overrides")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(match lang {
+                                            Lang::Pt => {
+                                                format!("Limpar exceções ({override_count})")
+                                            }
+                                            Lang::En => {
+                                                format!("Clear overrides ({override_count})")
+                                            }
+                                        })
+                                        .tooltip(l(
+                                            lang,
+                                            "Remove todas as exceções semanais e repõe as regras por tipo de semana.",
+                                            "Clears all per-week overrides and reverts every week to its default week-type rule.",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state
+                                                .season_schedule_rules
+                                                .clear_all_week_overrides();
+                                            this.state.persist();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(!season_plan.is_empty(), |d| d.child(apply_all_weeks_btn))
+                            .when(!scan.is_complete, |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child(l(
+                                            lang,
+                                            "Dica: abra Calendário / Jogos no FM27 uma vez e volte a analisar para a época completa.",
+                                            "Tip: open Schedule/Fixtures in FM27 once and rescan for full season.",
+                                        )),
+                                )
+                            }),
+                    ),
             )
-            .child(list);
+            .child(table_box);
     } else {
         body = body.child(
             div()
@@ -1444,8 +1823,8 @@ fn render_season_planner_card(
                 .text_color(muted_fg)
                 .child(l(
                     lang,
-                    "Clique em \"Analisar Horários e Jogos FM\" (com Calendário / Jogos aberto no FM27 para ler toda a época), \"Importar .fmf para o FM\" (com Treino › Horários › Personalizado › Carregar aberto) ou em \"Importar JSON\" para adicionar horários personalizados.",
-                    "Click \"Scan FM Schedules & Fixtures\" (with Schedule / Fixtures open in FM27 to scan the whole season), \"Import All .fmf to FM\" (with Training › Schedules › Custom › Load open) or \"Import JSON\" to add custom schedules.",
+                    "Clique em \"Analisar Horários e Jogos FM\" (com Calendário / Jogos aberto no FM27 para ler toda a época), \"Importar .fmf para o FM\" (procura automaticamente na pasta schedules/ do FM27 ou no diálogo Treino › Horários › Personalizado › Carregar aberto) ou em \"Importar JSON\" para adicionar horários personalizados.",
+                    "Click \"Scan FM Schedules & Fixtures\" (with Schedule / Fixtures open in FM27 to scan the whole season), \"Import All .fmf to FM\" (automatically scans FM27's schedules/ folder or the open Training › Schedules › Custom › Load popup) or \"Import JSON\" to add custom schedules.",
                 )),
         );
     }
@@ -2967,7 +3346,17 @@ fn render_mentoring_card(
 }
 
 /// Renders the Training view wired directly to `audit_tactic` & `optimize_training`.
-pub fn render_training(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
+pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
+    if !app.training_ui.season_auto_scanned
+        && !app.training_ui.bridge_running
+        && !app.state.training_season_busy
+        && app.state.training_season_scan.is_none()
+        && bridge_ready(&app.state.bridge_status)
+    {
+        app.training_ui.season_auto_scanned = true;
+        spawn_scan_season_schedules(app, cx);
+    }
+
     let lang = app.state.lang;
     let tactic = &app.state.tactic;
     let squad = &app.state.squad;
@@ -3265,6 +3654,12 @@ mod tests {
                             grid: Some([[300; 3]; 7]),
                             recommended_mode: Some(ScheduleMode::NoMatch),
                         }];
+                        app.state.season_schedule_rules.clear_all_week_overrides();
+                        if idx % 2 == 0 {
+                            app.state
+                                .season_schedule_rules
+                                .set_week_override("2026-07-13".into(), "json:imported-wk".into());
+                        }
                         app.state.training_season_scan = if idx % 2 == 0 {
                             Some(BridgeSeasonScan {
                                 current_date: "2026-07-13".into(),
