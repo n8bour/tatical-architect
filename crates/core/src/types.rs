@@ -2787,6 +2787,167 @@ pub struct BridgeTrainingApplySummary {
     pub notes: Vec<String>,
 }
 
+/// Live FM27 training schedule preset (built-in or custom) exposed by the bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeFmSchedule {
+    pub uid: i64,
+    pub name: String,
+    pub category: String,
+    pub is_custom: bool,
+    pub builtin_cat_id: i64,
+    pub match_variant: i64,
+    pub sub_variant: i64,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Single fixture read from the live FM27 season schedule/calendar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeSeasonFixture {
+    pub date: String,
+    pub comp_id: i64,
+    pub comp_name: String,
+    pub is_friendly: bool,
+    pub home_team_id: i64,
+    pub away_team_id: i64,
+}
+
+/// Live FM27 season scan snapshot with current date, months, and discovered fixtures.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BridgeSeasonScan {
+    pub current_date: String,
+    pub season_months: Vec<String>,
+    pub fixtures: Vec<BridgeSeasonFixture>,
+    pub is_complete: bool,
+}
+
+/// Origin of a `TrainingScheduleTemplate`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduleTemplateSource {
+    FmCustom,
+    FmBuiltin,
+    AppPreset,
+    ImportedJson,
+}
+
+/// Weekly training schedule template (FM native schedule, app meta preset, or imported JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrainingScheduleTemplate {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub source: ScheduleTemplateSource,
+    #[serde(default)]
+    pub fm_schedule: Option<BridgeFmSchedule>,
+    #[serde(default)]
+    pub grid: Option<[[i32; 3]; 7]>,
+    #[serde(default)]
+    pub recommended_mode: Option<ScheduleMode>,
+}
+
+/// Mapping from weekly fixture density mode to chosen schedule template ID, plus optional
+/// per-week overrides keyed by Monday `"YYYY-MM-DD"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeasonScheduleRules {
+    pub pre_season: String,
+    pub no_match: String,
+    pub one_match: String,
+    pub two_matches: String,
+    #[serde(default)]
+    pub week_overrides: BTreeMap<String, String>,
+}
+
+impl Default for SeasonScheduleRules {
+    fn default() -> Self {
+        Self {
+            pre_season: "preset:meta_preseason".to_string(),
+            no_match: "preset:meta_nomatch".to_string(),
+            one_match: "preset:meta_1match".to_string(),
+            two_matches: "preset:meta_2matches".to_string(),
+            week_overrides: BTreeMap::new(),
+        }
+    }
+}
+
+impl SeasonScheduleRules {
+    /// Return the configured schedule template ID for the given `ScheduleMode`.
+    pub fn get(&self, mode: ScheduleMode) -> &str {
+        match mode {
+            ScheduleMode::PreSeason => &self.pre_season,
+            ScheduleMode::NoMatch => &self.no_match,
+            ScheduleMode::OneMatch => &self.one_match,
+            ScheduleMode::TwoMatches => &self.two_matches,
+        }
+    }
+
+    /// Update the configured schedule template ID for the given `ScheduleMode`.
+    pub fn set(&mut self, mode: ScheduleMode, id: String) {
+        match mode {
+            ScheduleMode::PreSeason => self.pre_season = id,
+            ScheduleMode::NoMatch => self.no_match = id,
+            ScheduleMode::OneMatch => self.one_match = id,
+            ScheduleMode::TwoMatches => self.two_matches = id,
+        }
+    }
+
+    /// Return the per-week override template ID for `week_start` (`"YYYY-MM-DD"`), if set.
+    pub fn override_for_week(&self, week_start: &str) -> Option<&str> {
+        self.week_overrides.get(week_start).map(String::as_str)
+    }
+
+    /// Set a per-week template ID override for `week_start` (`"YYYY-MM-DD"`).
+    pub fn set_week_override(&mut self, week_start: String, template_id: String) {
+        self.week_overrides.insert(week_start, template_id);
+    }
+
+    /// Clear any per-week template ID override for `week_start`.
+    pub fn clear_week_override(&mut self, week_start: &str) {
+        self.week_overrides.remove(week_start);
+    }
+
+    /// Clear all per-week template ID overrides.
+    pub fn clear_all_week_overrides(&mut self) {
+        self.week_overrides.clear();
+    }
+}
+
+/// Planned schedule assignment for a single Monday-to-Sunday week of the season.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeasonWeekPlan {
+    pub week_start: String,
+    pub week_end: String,
+    pub mode: ScheduleMode,
+    pub match_dates: Vec<String>,
+    pub match_labels: Vec<String>,
+    pub template_id: String,
+    pub template_name: String,
+    pub uses_native_fm_schedule: bool,
+    #[serde(default)]
+    pub is_overridden: bool,
+}
+
+/// Summary of applying planned season schedules through the FM27 bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BridgeSeasonApplySummary {
+    pub weeks_planned: usize,
+    pub weeks_applied: usize,
+    pub weeks_skipped: usize,
+    pub slot_edits_applied: usize,
+    pub errors: Vec<String>,
+}
+
+/// Summary of batch-importing `.fmf` custom training schedules via FM27's Load dialog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeFmfImportSummary {
+    pub found_files: usize,
+    pub imported: usize,
+    pub skipped_existing: usize,
+    pub failed: usize,
+    pub imported_names: Vec<String>,
+    pub errors: Vec<String>,
+}
+
 // ============================================================================
 // Persistence & Legacy Backup Compatibility (`fm27tb.v1` / `.fm27tb.json`)
 // ============================================================================

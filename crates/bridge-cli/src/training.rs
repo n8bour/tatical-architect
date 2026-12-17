@@ -5,9 +5,11 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use clap::Subcommand;
 use ta_core::planning::optimize_coach_assignments;
+use ta_core::planning::training::{fm_schedule_to_template, plan_season_schedules};
 use ta_core::types::{
     CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang, RestConditionRule,
-    TrainingIntensity,
+    ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules, TrainingIntensity,
+    TrainingScheduleTemplate,
 };
 
 /// Training commands: read ones need no flag; write commands require `--yes`.
@@ -19,8 +21,12 @@ pub enum TrainingCmd {
     Rest,
     /// Print active mentoring group IDs.
     Mentoring,
-    /// Print live calendar days and 3 slots per day (`READAT auto`).
+    /// Print live calendar days and 3 slots per day (`READAT auto` with overview fallback).
     Calendar,
+    /// Print FM27 training schedule library (custom and built-in schedules).
+    Schedules,
+    /// Scan FM27 season months and fixtures and summarize week modes.
+    SeasonScan,
 
     /// Set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) (WRITES).
     RestSet {
@@ -104,6 +110,32 @@ pub enum TrainingCmd {
         #[arg(value_name = "NEW_SESSION_ID", allow_hyphen_values = true)]
         new_session_id: i32,
     },
+    /// Apply a built-in or custom FM27 schedule (by UID) to the week starting `YYYY-MM-DD` (WRITES).
+    WeekSchedule {
+        #[arg(value_name = "MONDAY")]
+        monday: String,
+        #[arg(value_name = "UID", allow_hyphen_values = true)]
+        uid: i64,
+    },
+    /// Plan and apply FM27 weekly schedules across the scanned season (WRITES).
+    SeasonApply {
+        #[arg(long, value_name = "UID", allow_hyphen_values = true)]
+        preseason: Option<i64>,
+        #[arg(long, value_name = "UID", allow_hyphen_values = true)]
+        no_match: Option<i64>,
+        #[arg(long, value_name = "UID", allow_hyphen_values = true)]
+        one_match: Option<i64>,
+        #[arg(long, value_name = "UID", allow_hyphen_values = true)]
+        two_matches: Option<i64>,
+    },
+    /// Batch-import `.fmf` custom training schedules from FM27's open Load dialog or disk folder (WRITES).
+    ImportFmf {
+        /// Optional folder containing `.fmf` files (defaults to FM27's `Documents/.../schedules` when available).
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
 }
 
 pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
@@ -112,6 +144,8 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
         TrainingCmd::Rest => rest(ctx),
         TrainingCmd::Mentoring => mentoring(ctx),
         TrainingCmd::Calendar => calendar(ctx),
+        TrainingCmd::Schedules => schedules(ctx),
+        TrainingCmd::SeasonScan => season_scan(ctx),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
         TrainingCmd::CoachAssign { internal_id, cat_id } => {
             coach_toggle(ctx, internal_id, cat_id, true)
@@ -146,6 +180,14 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             cur_session_id,
             new_session_id,
         } => calendar_set(ctx, &date, slot, cur_session_id, new_session_id),
+        TrainingCmd::WeekSchedule { monday, uid } => week_schedule(ctx, &monday, uid),
+        TrainingCmd::SeasonApply {
+            preseason,
+            no_match,
+            one_match,
+            two_matches,
+        } => season_apply(ctx, preseason, no_match, one_match, two_matches),
+        TrainingCmd::ImportFmf { dir, names } => import_fmf(ctx, dir.as_deref(), &names),
     }
 }
 
@@ -260,6 +302,81 @@ fn calendar(ctx: &mut Ctx) -> Result<()> {
             println!(
                 "  #{} [{}] id={} cat={} {}",
                 slot.slot_idx, edit, slot.session_id, slot.category_id, slot.session_name
+            );
+        }
+    }
+    Ok(())
+}
+
+fn mode_label(mode: ScheduleMode) -> &'static str {
+    match mode {
+        ScheduleMode::PreSeason => "preseason",
+        ScheduleMode::NoMatch => "no-match",
+        ScheduleMode::OneMatch => "1-match",
+        ScheduleMode::TwoMatches => "2-matches",
+    }
+}
+
+fn schedules(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let list = ctx.fmb.read_fm_schedules(c)?;
+    if list.is_empty() {
+        println!("(no FM training schedules reported)");
+        return Ok(());
+    }
+    for s in &list {
+        let kind = if s.is_custom { "custom" } else { "builtin" };
+        println!("uid={:<10} [{kind}] {:<24} {}", s.uid, s.category, s.name);
+    }
+    Ok(())
+}
+
+fn season_scan(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let scan = ctx.fmb.read_season_fixtures(c)?;
+    let months = if scan.season_months.is_empty() {
+        "(none)".to_string()
+    } else {
+        scan.season_months.join(", ")
+    };
+    let status = if scan.is_complete { "complete" } else { "partial" };
+    println!(
+        "current_date: {}",
+        if scan.current_date.is_empty() {
+            "(unknown)"
+        } else {
+            &scan.current_date
+        }
+    );
+    println!("season_months ({}): {months}", scan.season_months.len());
+    println!("fixtures: {} [{status}]", scan.fixtures.len());
+    for fx in &scan.fixtures {
+        let kind = if fx.is_friendly { "friendly" } else { "comp" };
+        println!(
+            "  {} [{kind}] {} (comp_id={} home={} away={})",
+            fx.date, fx.comp_name, fx.comp_id, fx.home_team_id, fx.away_team_id
+        );
+    }
+    let weeks = plan_season_schedules(
+        &scan.current_date,
+        "",
+        &scan.fixtures,
+        &SeasonScheduleRules::default(),
+        &[],
+    );
+    if !weeks.is_empty() {
+        println!("weeks ({}):", weeks.len());
+        for wk in &weeks {
+            let matches = if wk.match_labels.is_empty() {
+                "no matches".to_string()
+            } else {
+                wk.match_labels.join(" | ")
+            };
+            println!(
+                "  {}..={} [{}] ({matches})",
+                wk.week_start,
+                wk.week_end,
+                mode_label(wk.mode)
             );
         }
     }
@@ -420,5 +537,135 @@ fn calendar_set(
         "calendar-set: applied {} edit ({date} #{slot}: {cur_session_id} -> {new_session_id})",
         summary.applied
     );
+    Ok(())
+}
+
+fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64) -> Result<()> {
+    ctx.require_yes(&format!(
+        "apply FM training schedule {uid} to week {monday}"
+    ))?;
+    let c = ctx.context()?;
+    let schedules = ctx.fmb.read_fm_schedules(c)?;
+    let sched = schedules
+        .into_iter()
+        .find(|s| s.uid == uid)
+        .ok_or_else(|| {
+            CliError(format!(
+                "unknown FM training schedule uid {uid} (run `fmb training schedules` first)"
+            ))
+        })?;
+    ctx.fmb.apply_week_fm_schedule(c, monday, &sched)?;
+    println!(
+        "week-schedule: applied uid={} ({}) to week {monday}",
+        sched.uid, sched.name
+    );
+    Ok(())
+}
+
+fn pick_rule_template_id(
+    templates: &[TrainingScheduleTemplate],
+    mode: ScheduleMode,
+    explicit_uid: Option<i64>,
+) -> Result<String> {
+    if let Some(uid) = explicit_uid {
+        let tpl = templates
+            .iter()
+            .find(|t| t.fm_schedule.as_ref().is_some_and(|s| s.uid == uid))
+            .ok_or_else(|| {
+                CliError(format!(
+                    "unknown FM training schedule uid {uid} for mode {}",
+                    mode_label(mode)
+                ))
+            })?;
+        return Ok(tpl.id.clone());
+    }
+
+    let chosen = templates
+        .iter()
+        .find(|t| {
+            t.source == ScheduleTemplateSource::FmBuiltin && t.recommended_mode == Some(mode)
+        })
+        .or_else(|| templates.iter().find(|t| t.recommended_mode == Some(mode)))
+        .or_else(|| {
+            templates
+                .iter()
+                .find(|t| t.source == ScheduleTemplateSource::FmBuiltin)
+        })
+        .or_else(|| templates.first())
+        .ok_or_else(|| CliError("no FM training schedules available".to_string()))?;
+
+    Ok(chosen.id.clone())
+}
+
+fn season_apply(
+    ctx: &mut Ctx,
+    preseason: Option<i64>,
+    no_match: Option<i64>,
+    one_match: Option<i64>,
+    two_matches: Option<i64>,
+) -> Result<()> {
+    ctx.require_yes("plan and apply FM training schedules across the season")?;
+    let c = ctx.context()?;
+    let fm_schedules = ctx.fmb.read_fm_schedules(c)?;
+    let scan = ctx.fmb.read_season_fixtures(c)?;
+    let templates: Vec<TrainingScheduleTemplate> =
+        fm_schedules.iter().map(fm_schedule_to_template).collect();
+
+    let mut rules = SeasonScheduleRules::default();
+    for (mode, uid) in [
+        (ScheduleMode::PreSeason, preseason),
+        (ScheduleMode::NoMatch, no_match),
+        (ScheduleMode::OneMatch, one_match),
+        (ScheduleMode::TwoMatches, two_matches),
+    ] {
+        rules.set(mode, pick_rule_template_id(&templates, mode, uid)?);
+    }
+
+    let weeks = plan_season_schedules(&scan.current_date, "", &scan.fixtures, &rules, &templates);
+    if weeks.is_empty() {
+        println!("season-apply: no weeks to plan");
+        return Ok(());
+    }
+    let summary = ctx
+        .fmb
+        .apply_season_schedules(&weeks, &templates, |msg| println!("  {msg}"))?;
+    println!(
+        "season-apply: planned={} applied={} skipped={} slot_edits={} errors={}",
+        summary.weeks_planned,
+        summary.weeks_applied,
+        summary.weeks_skipped,
+        summary.slot_edits_applied,
+        summary.errors.len()
+    );
+    for err in &summary.errors {
+        println!("  error: {err}");
+    }
+    Ok(())
+}
+
+fn import_fmf(ctx: &mut Ctx, dir: Option<&std::path::Path>, names: &[String]) -> Result<()> {
+    ctx.require_yes("batch-import .fmf custom training schedules into FM27")?;
+    let disk_files = match dir {
+        Some(d) => ta_backend::os::list_fmf_schedule_files(d).map_err(CliError)?,
+        None => ta_backend::os::fm_schedules_dir()
+            .and_then(|d| ta_backend::os::list_fmf_schedule_files(&d).ok())
+            .unwrap_or_default(),
+    };
+    let filter = (!names.is_empty()).then_some(names);
+    let summary = ctx.fmb.batch_import_fmf_schedules_with_fallback(
+        &disk_files,
+        filter,
+        |msg| eprintln!("  {msg}"),
+    )?;
+    println!(
+        "import-fmf: found={} imported={} skipped_existing={} failed={}",
+        summary.found_files, summary.imported, summary.skipped_existing, summary.failed
+    );
+    for name in &summary.imported_names {
+        println!("  imported: {name}");
+    }
+    for err in &summary.errors {
+        println!("  error: {err}");
+    }
     Ok(())
 }

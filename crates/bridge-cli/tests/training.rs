@@ -1,8 +1,13 @@
 //! `fmb training …` integration tests against a fake TCP plugin (`FakePlugin`).
 
 mod common;
-use common::{FakePlugin, Output};
+use common::{base_reply, run_fmb, FakePlugin, Output};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use ta_core::live::fmbridge::{dyn_bool, dyn_entry, dyn_num, dyn_ref, dyn_str};
 use ta_core::live::FmbIds;
 use ta_core::types::BridgeContext;
@@ -89,7 +94,26 @@ fn coach_cat_entry(
 }
 
 fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
+    let slot0_sid = Arc::new(AtomicI32::new(300));
     move |cmd| {
+        if cmd.starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_CONFIRM_SESSION)) {
+            if let Some(idx) = cmd.find('{') {
+                if let Ok(v) = serde_json::from_str::<Value>(&cmd[idx..]) {
+                    if let Some(sid) = v
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.get(2))
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<i32>().ok())
+                    {
+                        slot0_sid.store(sid, Ordering::SeqCst);
+                    }
+                }
+            }
+            return "OK".into();
+        }
         if cmd.starts_with("SENDJ ") || cmd.starts_with("WRITE ") {
             return "OK".into();
         }
@@ -194,6 +218,7 @@ fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
                         "\"Coach Two\"".into()
                     }
                 } else if req.starts_with(FmbIds::REF_CALENDAR) && prop == FmbIds::CAL_PROP_DAYS {
+                    let s0 = slot0_sid.load(Ordering::SeqCst);
                     json!([
                         ["SI.Bindable.DynamicReference", dyn_ref(vec![
                             dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-07"),
@@ -202,8 +227,8 @@ fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
                                 ["SI.Bindable.DynamicReference", dyn_ref(vec![
                                     dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
                                     dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
-                                    dyn_num(FmbIds::CAL_KEY_SESSION_ID, 300),
-                                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Rest"),
+                                    dyn_num(FmbIds::CAL_KEY_SESSION_ID, s0),
+                                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, if s0 == 300 { "Rest" } else { "Passing" }),
                                     dyn_num(FmbIds::CAL_KEY_CAT_ID, 3),
                                 ])],
                                 ["SI.Bindable.DynamicReference", dyn_ref(vec![
@@ -236,6 +261,153 @@ fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
                         ])],
                     ])
                     .to_string()
+                } else if req.starts_with(FmbIds::REF_CALENDAR) && prop == FmbIds::CAL_PROP_MONTHS {
+                    json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::KEY_PAYLOAD, "July 2026"),
+                            dyn_num(FmbIds::KEY_NUMBER, 0),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::KEY_PAYLOAD, "August 2026"),
+                            dyn_num(FmbIds::KEY_NUMBER, 1),
+                        ])],
+                    ])
+                    .to_string()
+                } else if req.starts_with(FmbIds::REF_CALENDAR) && prop == FmbIds::CAL_PROP_WEEKS_OVERVIEW {
+                    json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::CAL_WEEK_KEY_START_DATE, "2026-07-13"),
+                            dyn_entry(FmbIds::CAL_WEEK_DAY_KEYS[0], "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_str(FmbIds::CAL_KEY_DATE, "2026-07-13"),
+                                dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+                                dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                                        dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                                        dyn_num(FmbIds::CAL_KEY_SESSION_ID, 300),
+                                        dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Rest"),
+                                    ])],
+                                ])),
+                            ])),
+                        ])]
+                    ])
+                    .to_string()
+                } else if req.starts_with(FmbIds::REF_CUSTOM_SCHEDULE) && prop == FmbIds::SCHED_PROP_ALL_LIST {
+                    let desc = |is_custom: bool, cat: i64, mv: i64, uid: i64, name: &str| {
+                        dyn_ref(vec![
+                            dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                            dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, is_custom),
+                            dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, cat),
+                            dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, mv),
+                            dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, 0),
+                            dyn_num(FmbIds::SCHED_KEY_UID, uid),
+                            dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+                            dyn_str(FmbIds::SCHED_KEY_NAME, name),
+                        ])
+                    };
+                    json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_str(FmbIds::KEY_PAYLOAD, "Custom Schedules"),
+                                dyn_num(FmbIds::KEY_NUMBER, 7),
+                            ])),
+                            dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_str(FmbIds::KEY_PAYLOAD, "Meta Custom"),
+                                    dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(true, 0, 1, 9001, "Meta Custom")),
+                                ])],
+                            ])),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_str(FmbIds::KEY_PAYLOAD, "Pre-Season"),
+                                dyn_num(FmbIds::KEY_NUMBER, 0),
+                            ])),
+                            dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_str(FmbIds::KEY_PAYLOAD, "Early Pre-Season"),
+                                        dyn_num(FmbIds::KEY_NUMBER, 1),
+                                    ])),
+                                    dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                            dyn_str(FmbIds::KEY_PAYLOAD, "No matches"),
+                                            dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(false, 0, 0, 1000, "No matches")),
+                                        ])],
+                                    ])),
+                                ])],
+                            ])),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_str(FmbIds::KEY_PAYLOAD, "General"),
+                                dyn_num(FmbIds::KEY_NUMBER, 1),
+                            ])),
+                            dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_str(FmbIds::KEY_PAYLOAD, "Balanced"),
+                                        dyn_num(FmbIds::KEY_NUMBER, 2),
+                                    ])),
+                                    dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                            dyn_str(FmbIds::KEY_PAYLOAD, "No matches"),
+                                            dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(false, 1, 0, 1001, "No matches")),
+                                        ])],
+                                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                            dyn_str(FmbIds::KEY_PAYLOAD, "1 match"),
+                                            dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(false, 1, 1, 1002, "1 match")),
+                                        ])],
+                                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                            dyn_str(FmbIds::KEY_PAYLOAD, "2 matches"),
+                                            dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(false, 1, 2, 1003, "2 matches")),
+                                        ])],
+                                    ])),
+                                ])],
+                            ])),
+                        ])],
+                    ])
+                    .to_string()
+                } else if req.starts_with(FmbIds::REF_TEAM) && prop == FmbIds::TEAM_FIXTURE_LIST {
+                    let fx_ref = |fid: i64, home: i64, away: i64| {
+                        json!([
+                            FmbIds::REF_FIXTURE,
+                            {
+                                "type": FmbIds::REF_FIXTURE,
+                                "pairs": [
+                                    [FmbIds::PAIR_TYPE_KEY, 35],
+                                    [FmbIds::PAIR_SESSION_KEY, 1],
+                                    [FmbIds::KEY_PERSON_ID, fid],
+                                    [FmbIds::FIXTURE_US, home],
+                                    [FmbIds::FIXTURE_OPP, away],
+                                ]
+                            }
+                        ])
+                    };
+                    json!([fx_ref(1, TEAM, 99), fx_ref(2, TEAM, 100)]).to_string()
+                } else if req.starts_with(FmbIds::REF_FIXTURE) {
+                    let is_first = req.contains(&format!("{}={}", FmbIds::KEY_PERSON_ID, 1));
+                    match prop {
+                        FmbIds::FIXTURE_PROP_DATE => {
+                            if is_first { "\"2026-07-18\"".into() } else { "\"2026-08-08\"".into() }
+                        }
+                        FmbIds::FIXTURE_PROP_COMP => json!({
+                            "type": FmbIds::REF_COMP,
+                            "pairs": [
+                                [FmbIds::PAIR_TYPE_KEY, FmbIds::PAIR_TYPE_PERSON_OR_TEAM],
+                                [FmbIds::PAIR_SESSION_KEY, FmbIds::PAIR_SESSION_DEFAULT],
+                                [FmbIds::KEY_PERSON_ID, if is_first { 51 } else { 50 }],
+                            ]
+                        })
+                        .to_string(),
+                        _ => "null".into(),
+                    }
+                } else if req.starts_with(FmbIds::REF_COMP) && prop == FmbIds::PROP_NAME {
+                    if req.contains("=51|") {
+                        "\"Club Friendly\"".into()
+                    } else {
+                        "\"Premier League\"".into()
+                    }
                 } else if req.starts_with(FmbIds::REF_PLAYER_TRAINING) {
                     match prop {
                         FmbIds::PT_PROP_FOCUS => dyn_ref(vec![
@@ -268,6 +440,26 @@ fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
                         .to_string(),
                         _ => "null".into(),
                     }
+                } else if req.starts_with(FmbIds::REF_APP) && prop == FmbIds::APP_PROP_FILE_LIST {
+                    json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, true),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Archive"),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Meta Custom"),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Gegenpress 4231"),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Low Block 541"),
+                        ])],
+                    ])
+                    .to_string()
                 } else {
                     "null".into()
                 }
@@ -291,6 +483,10 @@ fn every_write_subcommand_refuses_without_yes_and_sends_zero_lines() {
         ("mentoring-create", &["training", "mentoring-create", "Defenders", "501", "502", "503"]),
         ("mentoring-delete", &["training", "mentoring-delete", "1"]),
         ("calendar-set", &["training", "calendar-set", "2026-09-07", "0", "300", "1"]),
+        ("week-schedule", &["training", "week-schedule", "2026-09-07", "9001"]),
+        ("season-apply", &["training", "season-apply", "--preseason", "1000", "--one-match", "1002"]),
+        ("import-fmf", &["training", "import-fmf"]),
+        ("import-fmf-dir", &["training", "import-fmf", "--dir", "."]),
     ];
 
     for (name, args) in cases {
@@ -324,6 +520,17 @@ fn read_commands_work_without_yes_and_emit_no_writes() {
     assert!(r_cal.stdout.contains("2026-09-07 (Monday)"), "{}", r_cal.stdout);
     assert!(r_cal.stdout.contains("2026-09-08 (Tuesday) [MATCH]"), "{}", r_cal.stdout);
 
+    let r_sched = p.fmb(&["training", "schedules"]);
+    assert!(r_sched.ok, "{r_sched:?}");
+    assert!(r_sched.stdout.contains("uid=9001") && r_sched.stdout.contains("[custom]") && r_sched.stdout.contains("Meta Custom"), "{}", r_sched.stdout);
+    assert!(r_sched.stdout.contains("uid=1002") && r_sched.stdout.contains("[builtin]") && r_sched.stdout.contains("Balanced (1 match)"), "{}", r_sched.stdout);
+
+    let r_scan = p.fmb(&["training", "season-scan"]);
+    assert!(r_scan.ok, "{r_scan:?}");
+    assert!(r_scan.stdout.contains("July 2026, August 2026"), "{}", r_scan.stdout);
+    assert!(r_scan.stdout.contains("fixtures: 2 [partial]"), "{}", r_scan.stdout);
+    assert!(r_scan.stdout.contains("[preseason]") && r_scan.stdout.contains("[1-match]"), "{}", r_scan.stdout);
+
     assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
     assert!(p.received_verb("WRITE").is_empty(), "{:?}", p.received());
 }
@@ -339,9 +546,21 @@ fn write_commands_with_yes_send_expected_protocol_lines() {
         let r = p.fmb(&["--yes", "training", "rest-set", "0", "0", "1", "2", "3"]);
         assert!(r.ok, "{r:?}");
         let sends = p.received_verb("SENDJ");
-        assert_eq!(sends.len(), 5, "{sends:?}");
-        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference {tp} ", FmbIds::TR_EV_SET_REST_INTENSITY)));
-        assert!(sends[4].contains("\"Double Intensity\""));
+        // The fake already holds tier 0 / intensity 0 and tier 4 / intensity 3, so only tiers 1-3 are written.
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert!(sends[0].starts_with(&format!(
+            "SENDJ {} FM.UI.TeamTrainingReference {tp} ",
+            FmbIds::TR_EV_SET_REST_INTENSITY
+        )));
+        assert!(sends[0].contains(&format!(
+            "[{},\"SI.Core.DynamicNumber\",\"1\"]",
+            FmbIds::TR_KEY_REST_TIER
+        )));
+        assert!(sends[2].contains(&format!(
+            "[{},\"SI.Core.DynamicNumber\",\"3\"]",
+            FmbIds::TR_KEY_REST_TIER
+        )));
+        assert!(sends.iter().all(|s| !s.contains("\"Double Intensity\"")));
     }
 
     // 2. coach-assign & coach-unassign
@@ -452,4 +671,258 @@ fn write_commands_with_yes_send_expected_protocol_lines() {
         assert!(!r.ok, "{r:?}");
         assert!(p.received_verb("READ").is_empty() && p.received_verb("SENDJ").is_empty());
     }
+
+    // 8. week-schedule
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "week-schedule", "2026-09-07", "9001"]);
+        assert!(r.ok, "{r:?}");
+        assert!(r.stdout.contains("Meta Custom"), "{}", r.stdout);
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE)));
+        assert!(sends[0].contains("2026-09-07") && sends[0].contains("\"9001\""));
+    }
+
+    // 9. season-apply (defaulting unspecified modes to matching built-in FM schedules)
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "season-apply", "--preseason", "1000"]);
+        assert!(r.ok, "{r:?}");
+        assert!(r.stdout.contains("planned=4 applied=4 skipped=0"), "{}", r.stdout);
+        let sends = p.received_verb("SENDJ");
+        assert_eq!(sends.len(), 4, "{sends:?}");
+        assert!(sends.iter().all(|s| s.starts_with(&format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE))));
+        // Weeks 1..=3 before 2026-08-08 Premier League are preseason (uid=1000), week 4 (2026-08-03..09) has 1 match (uid=1002).
+        assert!(sends[0].contains("2026-07-13") && sends[0].contains("\"1000\""));
+        assert!(sends[3].contains("2026-08-03") && sends[3].contains("\"1002\""));
+    }
+}
+
+fn start_fake_v043() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let handler = Arc::new(training_fake());
+    let log = received.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (handler, log) = (handler.clone(), log.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let cmd = line.trim_end_matches(['\r', '\n']).to_string();
+                    log.lock().unwrap().push(cmd.clone());
+                    let reply = if cmd.trim() == "VERSION" {
+                        "OK 0.4.3 27.2.1".to_string()
+                    } else {
+                        base_reply(&cmd).unwrap_or_else(|| handler(&cmd))
+                    };
+                    if stream.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                        break;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    (port, received)
+}
+
+#[test]
+fn import_fmf_requires_043_and_batch_imports_non_existing_files() {
+    // Plugin 0.4.2 must refuse cleanly before sending any SENDJ.
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "import-fmf"]);
+        assert!(!r.ok, "{r:?}");
+        assert!(r.stderr.contains("0.4.3"), "{}", r.stderr);
+        assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
+    }
+
+    // Plugin 0.4.3 imports all non-existing .fmf files and skips directories + existing custom schedules.
+    {
+        let (port, log) = start_fake_v043();
+        let r = run_fmb(port, &["--yes", "training", "import-fmf"], "");
+        assert!(r.ok, "{r:?}");
+        assert!(
+            r.stdout.contains("import-fmf: found=3 imported=2 skipped_existing=1 failed=0"),
+            "{}",
+            r.stdout
+        );
+        assert!(r.stdout.contains("imported: Gegenpress 4231"), "{}", r.stdout);
+        assert!(r.stdout.contains("imported: Low Block 541"), "{}", r.stdout);
+
+        let sends: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("SENDJ "))
+            .cloned()
+            .collect();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends.iter().all(|s| {
+            s.starts_with(&format!(
+                "SENDJ {} {} {} ",
+                FmbIds::APP_EV_LOAD_ADDON,
+                FmbIds::REF_APP,
+                FmbIds::APP_PAIRS
+            ))
+        }));
+        assert!(sends[0].contains("Gegenpress 4231"));
+        assert!(sends[1].contains("Low Block 541"));
+    }
+
+    // Name filter imports only matching schedules.
+    {
+        let (port, log) = start_fake_v043();
+        let r = run_fmb(port, &["--yes", "training", "import-fmf", "gegen"], "");
+        assert!(r.ok, "{r:?}");
+        assert!(
+            r.stdout.contains("import-fmf: found=1 imported=1 skipped_existing=0 failed=0"),
+            "{}",
+            r.stdout
+        );
+        let sends: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("SENDJ "))
+            .cloned()
+            .collect();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].contains("Gegenpress 4231"));
+    }
+}
+
+#[test]
+fn import_fmf_disk_fallback_with_dir_primes_loader_and_verifies_readback() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ta_cli_fmf_fallback_{}_{unique}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Meta Custom.fmf"), b"existing").unwrap();
+    std::fs::write(dir.join("Gegenpress 4231.fmf"), b"gp").unwrap();
+    std::fs::write(dir.join("Low Block 541.fmf"), b"lb").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"ignore").unwrap();
+
+    let imported_count = Arc::new(AtomicI32::new(0));
+    let count_ref = imported_count.clone();
+    let base_handler = Arc::new(training_fake());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let log = received.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (base, log, cnt) = (base_handler.clone(), log.clone(), count_ref.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let cmd = line.trim_end_matches(['\r', '\n']).to_string();
+                    log.lock().unwrap().push(cmd.clone());
+                    let reply = if cmd.trim() == "VERSION" {
+                        "OK 0.4.3 27.2.1".to_string()
+                    } else if let Some(r) = base_reply(&cmd) {
+                        r
+                    } else if cmd.starts_with(&format!("SENDJ {} ", FmbIds::APP_EV_LOAD_ADDON)) {
+                        cnt.fetch_add(1, Ordering::SeqCst);
+                        "OK".to_string()
+                    } else if (cmd.starts_with("READ ") || cmd.starts_with("READAT "))
+                        && cmd.contains(&format!("|{}", FmbIds::APP_PROP_FILE_LIST))
+                    {
+                        // Simulate Load popup closed!
+                        "OK null".to_string()
+                    } else if (cmd.starts_with("READ ") || cmd.starts_with("READAT "))
+                        && cmd.contains(&format!("|{}", FmbIds::SCHED_PROP_ALL_LIST))
+                        && cnt.load(Ordering::SeqCst) > 0
+                    {
+                        let desc = |uid: i64, name: &str| {
+                            dyn_ref(vec![
+                                dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                                dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, true),
+                                dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, 0),
+                                dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, 1),
+                                dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, 0),
+                                dyn_num(FmbIds::SCHED_KEY_UID, uid),
+                                dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+                                dyn_str(FmbIds::SCHED_KEY_NAME, name),
+                            ])
+                        };
+                        let list = json!([[
+                            "SI.Bindable.DynamicReference",
+                            dyn_ref(vec![
+                                dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_str(FmbIds::KEY_PAYLOAD, "Custom Schedules"),
+                                    dyn_num(FmbIds::KEY_NUMBER, 7),
+                                ])),
+                                dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_str(FmbIds::KEY_PAYLOAD, "Meta Custom"),
+                                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(9001, "Meta Custom")),
+                                    ])],
+                                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_str(FmbIds::KEY_PAYLOAD, "Gegenpress 4231"),
+                                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(9002, "Gegenpress 4231")),
+                                    ])],
+                                ])),
+                            ])
+                        ]]);
+                        format!("OK {list}")
+                    } else {
+                        base(&cmd)
+                    };
+                    if stream.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                        break;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+
+    let dir_str = dir.to_string_lossy().into_owned();
+    let r = run_fmb(port, &["--yes", "training", "import-fmf", "--dir", &dir_str], "");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(r.ok, "{r:?}");
+    assert!(
+        r.stdout.contains("import-fmf: found=3 imported=2 skipped_existing=1 failed=0"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("imported: Gegenpress 4231"), "{}", r.stdout);
+    assert!(r.stdout.contains("imported: Low Block 541"), "{}", r.stdout);
+
+    let sends: Vec<String> = received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("SENDJ "))
+        .cloned()
+        .collect();
+    assert_eq!(sends.len(), 4, "{sends:?}");
+    assert!(sends[0].starts_with(&format!(
+        "SENDJ {} FM.UI.CustomTrainingScheduleReference ",
+        FmbIds::SCHED_EV_BEGIN_CUSTOM
+    )));
+    assert!(sends[1].starts_with(&format!(
+        "SENDJ {} FM.UI.CustomTrainingScheduleReference ",
+        FmbIds::CAL_EV_CONFIRM_SCHEDULE
+    )));
+    assert!(sends[2].starts_with(&format!(
+        "SENDJ {} {} {} ",
+        FmbIds::APP_EV_LOAD_ADDON,
+        FmbIds::REF_APP,
+        FmbIds::APP_PAIRS
+    )));
+    assert!(sends[2].contains("Gegenpress 4231"));
+    assert!(sends[3].contains("Low Block 541"));
 }

@@ -6,10 +6,12 @@ use crate::data::{attr_name, l, role_by_id, ti_val};
 use crate::engine::scoring::{slot_score, training_plan};
 use crate::types::{
     AdditionalFocusSpec, Attr, AttrLookup, AuditReport, BridgeCalendarDay, BridgeCoachAssignments,
-    BridgeCoachEntry, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange,
-    IndividualTrainingRec, Lang, MentoringGroupRec, MentoringMember, OptimizedTrainingPlan,
-    Player, PosGroup, RestConditionRule, Role, ScheduleMode, SlotAssignment, Tactic,
-    TrainingAreaPriority, TrainingIntensity, TrainingSessionSpec, WeeklyDayPlan,
+    BridgeCoachEntry, BridgeFmSchedule, BridgeSeasonFixture, CalendarSlotEdit,
+    CoachAssignmentPlan, CoachCategoryChange, IndividualTrainingRec, Lang, MentoringGroupRec,
+    MentoringMember, OptimizedTrainingPlan, Player, PosGroup, RestConditionRule, Role, ScheduleMode,
+    ScheduleTemplateSource, SeasonScheduleRules, SeasonWeekPlan, SlotAssignment, Tactic,
+    TrainingAreaPriority, TrainingIntensity, TrainingScheduleTemplate, TrainingSessionSpec,
+    WeeklyDayPlan,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -465,54 +467,68 @@ fn top_tactical_session(areas: &[TrainingAreaPriority], idx: usize) -> i32 {
     }
 }
 
-fn build_week_plan(
+fn build_week_grid(
     areas: &[TrainingAreaPriority],
     cohesion_needed: bool,
     mode: ScheduleMode,
-) -> Vec<WeeklyDayPlan> {
+) -> [[i32; 3]; 7] {
     let top = |i: usize| top_tactical_session(areas, i);
     let bond = if cohesion_needed { 400 } else { 300 };
 
-    let days: [[i32; 3]; 7] = match mode {
+    match mode {
+        // Pre-Season: high physical foundation (304/303) paired with Recovery (301),
+        // Tactical Shape (top(0..3)), Ball Work (200..203), Team Bonding (400), and Rest (300).
         ScheduleMode::PreSeason => [
-            [303, top(0), 200],
-            [top(1), 203, 302],
-            [303, top(2), if cohesion_needed { 400 } else { 201 }],
-            [top(3), 202, 301],
-            [top(0), 109, 106],
-            [top(1), 200, 301],
-            [bond, 300, 300],
+            [304, top(0), 301],
+            [top(1), 203, 300],
+            [303, top(2), 200],
+            [top(3), 201, 301],
+            [303, 202, bond],
+            [top(0), 109, 300],
+            [301, 400, 300],
         ],
+        // No Match: maximum growth week — Morning Tactical (top(0..4)), Afternoon Development,
+        // Evening Rest / Team Bonding / Light Conditioning, plus Sunday full Rest.
+        ScheduleMode::NoMatch => [
+            [top(0), 200, 302],
+            [top(1), 203, 300],
+            [top(2), 201, 400],
+            [top(3), 202, 302],
+            [top(4), 200, 300],
+            [top(0), 203, bond],
+            [300, 300, 300],
+        ],
+        // One Match (Sat/Sun rhythm): Mon-Thu tactical + development, Fri Match Prep + Corners,
+        // Sat Match Day / Match Prep, Sun Recovery.
         ScheduleMode::OneMatch => [
             [top(0), 200, bond],
-            [top(1), 203, 302],
-            [top(2), 201, 300],
+            [top(1), 203, 300],
+            [top(2), 201, 302],
             [top(3), 202, 300],
             [109, 106, 300],
             [109, 300, 300],
             [301, 300, 300],
         ],
+        // Two Matches (Wed + Sat/Sun rhythm): Recovery after matches, Match Prep + set pieces before matches.
         ScheduleMode::TwoMatches => [
-            [top(0), 200, bond],
+            [301, 300, 300],
             [109, 106, 300],
             [109, 300, 300],
             [301, 300, 300],
-            [109, top(1), 300],
+            [109, 107, 300],
             [109, 300, 300],
             [301, 300, 300],
         ],
-        ScheduleMode::NoMatch => [
-            [top(0), 200, 302],
-            [top(1), 203, 200],
-            [top(2), 201, bond],
-            [top(3), 202, 302],
-            [top(4), 106, 200],
-            [303, 107, 301],
-            [300, 300, 300],
-        ],
-    };
+    }
+}
 
-    days.into_iter()
+fn build_week_plan(
+    areas: &[TrainingAreaPriority],
+    cohesion_needed: bool,
+    mode: ScheduleMode,
+) -> Vec<WeeklyDayPlan> {
+    build_week_grid(areas, cohesion_needed, mode)
+        .into_iter()
         .enumerate()
         .map(|(day_idx, sessions)| WeeklyDayPlan { day_idx, sessions })
         .collect()
@@ -1105,6 +1121,32 @@ fn build_mentoring(
     (groups, unsafe_mentors)
 }
 
+fn push_day_slot_edits(
+    day: &BridgeCalendarDay,
+    target: [i32; 3],
+    edits: &mut Vec<CalendarSlotEdit>,
+) {
+    for slot in &day.slots {
+        if !slot.can_edit {
+            continue;
+        }
+        let Ok(idx) = usize::try_from(slot.slot_idx) else {
+            continue;
+        };
+        let Some(&new_session_id) = target.get(idx) else {
+            continue;
+        };
+        if slot.session_id != new_session_id {
+            edits.push(CalendarSlotEdit {
+                date: day.date.clone(),
+                slot_idx: slot.slot_idx,
+                current_session_id: slot.session_id,
+                new_session_id,
+            });
+        }
+    }
+}
+
 /// Adapt an `OptimizedTrainingPlan` to a live 7-day FM27 calendar slice, emitting edits
 /// only for editable slots whose current session differs from the recommended session.
 pub fn build_calendar_week_edits(
@@ -1145,27 +1187,34 @@ pub fn build_calendar_week_edits(
             [t0, dev, extra]
         };
 
-        for slot in &day.slots {
-            if !slot.can_edit {
-                continue;
-            }
-            let Ok(idx) = usize::try_from(slot.slot_idx) else {
-                continue;
-            };
-            let Some(&new_session_id) = target.get(idx) else {
-                continue;
-            };
-            if slot.session_id != new_session_id {
-                edits.push(CalendarSlotEdit {
-                    date: day.date.clone(),
-                    slot_idx: slot.slot_idx,
-                    current_session_id: slot.session_id,
-                    new_session_id,
-                });
-            }
-        }
+        push_day_slot_edits(day, target, &mut edits);
     }
 
+    edits
+}
+
+/// Map a 7-day (Mon..Sun) schedule template grid onto live `BridgeCalendarDay`s by weekday,
+/// skipping match days and non-editable slots while preserving post-match Recovery `[301, 300, 300]`.
+pub fn build_calendar_grid_edits(
+    days: &[BridgeCalendarDay],
+    grid: &[[i32; 3]; 7],
+) -> Vec<CalendarSlotEdit> {
+    let mut edits = Vec::new();
+    for (i, day) in days.iter().enumerate() {
+        if day.is_match_day {
+            continue;
+        }
+        let prev_is_match = i > 0 && days[i - 1].is_match_day;
+        let target = if prev_is_match {
+            [301, 300, 300]
+        } else {
+            let wd = parse_ymd(&day.date)
+                .map(|(y, m, d)| weekday_mon0(y, m, d))
+                .unwrap_or(i % 7);
+            grid[wd]
+        };
+        push_day_slot_edits(day, target, &mut edits);
+    }
     edits
 }
 
@@ -1333,6 +1382,632 @@ pub fn optimize_coach_assignments(
         total_categories,
         notes,
     }
+}
+
+/// Convert a Gregorian date `(year, month, day)` to days since `1970-01-01`.
+pub fn ymd_to_days(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = m as i64;
+    let d = d as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Convert days since `1970-01-01` back to Gregorian `(year, month, day)`.
+pub fn days_to_ymd(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y as i32, m as u32, d as u32)
+}
+
+fn is_leap_year(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(y) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Parse an ISO `"YYYY-MM-DD"` date string into `(year, month, day)`.
+pub fn parse_ymd(s: &str) -> Option<(i32, u32, u32)> {
+    let mut parts = s.trim().split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) {
+        return None;
+    }
+    let dim = days_in_month(y, m);
+    if d == 0 || d > dim {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn weekday_mon0_from_days(days: i64) -> usize {
+    // 1970-01-01 was a Thursday (index 3 in Mon=0..Sun=6).
+    (days + 3).rem_euclid(7) as usize
+}
+
+/// Return weekday index (`Mon = 0 .. Sun = 6`) for a Gregorian `(year, month, day)`.
+pub fn weekday_mon0(y: i32, m: u32, d: u32) -> usize {
+    weekday_mon0_from_days(ymd_to_days(y, m, d))
+}
+
+fn format_ymd(y: i32, m: u32, d: u32) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Return the Monday (`"YYYY-MM-DD"`) of the week containing `date`.
+pub fn monday_of_week(date: &str) -> Option<String> {
+    let (y, m, d) = parse_ymd(date)?;
+    let days = ymd_to_days(y, m, d);
+    let mon_days = days - weekday_mon0_from_days(days) as i64;
+    let (my, mm, md) = days_to_ymd(mon_days);
+    Some(format_ymd(my, mm, md))
+}
+
+/// Return the 4 built-in App Meta weekly schedule templates derived from `plan`.
+pub fn builtin_app_schedule_templates(plan: &OptimizedTrainingPlan) -> Vec<TrainingScheduleTemplate> {
+    const SPECS: [(&str, &str, ScheduleMode); 4] = [
+        ("preset:meta_preseason", "Meta Pre-Season", ScheduleMode::PreSeason),
+        ("preset:meta_nomatch", "Meta No Match (Max Growth)", ScheduleMode::NoMatch),
+        ("preset:meta_1match", "Meta 1 Match", ScheduleMode::OneMatch),
+        ("preset:meta_2matches", "Meta 2 Matches", ScheduleMode::TwoMatches),
+    ];
+
+    SPECS
+        .into_iter()
+        .map(|(id, name, mode)| TrainingScheduleTemplate {
+            id: id.to_string(),
+            name: name.to_string(),
+            category: "App Meta".to_string(),
+            source: ScheduleTemplateSource::AppPreset,
+            fm_schedule: None,
+            grid: Some(build_week_grid(&plan.areas, plan.cohesion_needed, mode)),
+            recommended_mode: Some(mode),
+        })
+        .collect()
+}
+
+/// Convert a live FM27 `BridgeFmSchedule` into a `TrainingScheduleTemplate` with inferred mode.
+pub fn fm_schedule_to_template(s: &BridgeFmSchedule) -> TrainingScheduleTemplate {
+    let id = if s.is_custom {
+        format!("fm:custom:{}", s.uid)
+    } else {
+        format!("fm:builtin:{}", s.uid)
+    };
+    let source = if s.is_custom {
+        ScheduleTemplateSource::FmCustom
+    } else {
+        ScheduleTemplateSource::FmBuiltin
+    };
+
+    let cat_low = s.category.to_lowercase();
+    let name_low = s.name.to_lowercase();
+    let desc_low = s.description.as_deref().unwrap_or("").to_lowercase();
+    let has_any = |needles: &[&str]| {
+        needles
+            .iter()
+            .any(|n| cat_low.contains(n) || name_low.contains(n) || desc_low.contains(n))
+    };
+
+    let recommended_mode = if has_any(&[
+        "pre-season",
+        "preseason",
+        "pre season",
+        "pré-época",
+        "pre-epoca",
+        "pre epoca",
+    ]) {
+        Some(ScheduleMode::PreSeason)
+    } else if has_any(&["no match", "0 match", "sem jogo", "free week"]) {
+        Some(ScheduleMode::NoMatch)
+    } else if has_any(&[
+        "2 match",
+        "two match",
+        "2 jogos",
+        "wed sat",
+        "wed & sat",
+        "wed/sat",
+        "midweek",
+    ]) {
+        Some(ScheduleMode::TwoMatches)
+    } else if has_any(&["1 match", "one match", "1 jogo", "sat match", "sun match"]) {
+        Some(ScheduleMode::OneMatch)
+    } else {
+        match s.match_variant {
+            0 => Some(ScheduleMode::NoMatch),
+            1 => Some(ScheduleMode::OneMatch),
+            v if v >= 2 => Some(ScheduleMode::TwoMatches),
+            _ => None,
+        }
+    };
+
+    TrainingScheduleTemplate {
+        id,
+        name: s.name.clone(),
+        category: s.category.clone(),
+        source,
+        fm_schedule: Some(s.clone()),
+        grid: None,
+        recommended_mode,
+    }
+}
+
+fn normalize_session_token(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.trim().chars() {
+        let mapped = match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            c if c.is_ascii_alphanumeric() => c.to_ascii_lowercase(),
+            _ => ' ',
+        };
+        if mapped == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Resolve a JSON integer ID or English/Portuguese session name (with aliases) to an FM27 session ID.
+pub fn resolve_session_id_by_name_or_id(v: &serde_json::Value) -> Result<i32, String> {
+    if let Some(n) = v.as_i64() {
+        let id = i32::try_from(n).map_err(|_| format!("training session id out of range: {n}"))?;
+        return training_session(id)
+            .map(|s| s.id)
+            .ok_or_else(|| format!("unknown training session id: {id}"));
+    }
+    let raw = v.as_str().ok_or_else(|| {
+        format!("expected training session integer ID or string name, found {v}")
+    })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty training session name".to_string());
+    }
+    if let Ok(id) = trimmed.parse::<i32>() {
+        return training_session(id)
+            .map(|s| s.id)
+            .ok_or_else(|| format!("unknown training session id: {id}"));
+    }
+
+    let norm = normalize_session_token(trimmed);
+    for spec in TRAINING_SESSIONS {
+        if normalize_session_token(spec.en) == norm || normalize_session_token(spec.pt) == norm {
+            return Ok(spec.id);
+        }
+    }
+
+    const ALIASES: &[(&str, i32)] = &[
+        ("passing", 0),
+        ("buildup", 1),
+        ("chances", 2),
+        ("ip shape", 3),
+        ("in possession", 3),
+        ("loe", 4),
+        ("pressing", 5),
+        ("trap", 6),
+        ("oop shape", 7),
+        ("out of possession", 7),
+        ("match prep", 109),
+        ("match preparation", 109),
+        ("matchday", 109),
+        ("match day", 109),
+        ("individual", 200),
+        ("individual dev", 200),
+        ("attacking ball", 201),
+        ("defensive ball", 202),
+        ("possession ball", 203),
+        ("off", 300),
+        ("day off", 300),
+        ("rest", 300),
+        ("recover", 301),
+        ("recovery", 301),
+        ("light fitness", 302),
+        ("fitness", 303),
+        ("physical", 303),
+        ("bonding", 400),
+        ("coesao", 400),
+        ("community", 401),
+    ];
+
+    for &(alias, id) in ALIASES {
+        if norm == alias {
+            return Ok(id);
+        }
+    }
+
+    Err(format!("unknown training session: '{trimmed}'"))
+}
+
+fn parse_recommended_mode_json(v: Option<&serde_json::Value>) -> Result<Option<ScheduleMode>, String> {
+    let Some(val) = v else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if let Ok(mode) = serde_json::from_value::<ScheduleMode>(val.clone()) {
+        return Ok(Some(mode));
+    }
+    let s = val
+        .as_str()
+        .ok_or_else(|| format!("recommended_mode must be a string, found {val}"))?;
+    match normalize_session_token(s).as_str() {
+        "preseason" | "pre season" => Ok(Some(ScheduleMode::PreSeason)),
+        "nomatch" | "no match" | "0 match" | "0 matches" => Ok(Some(ScheduleMode::NoMatch)),
+        "onematch" | "one match" | "1 match" => Ok(Some(ScheduleMode::OneMatch)),
+        "twomatches" | "two matches" | "2 matches" | "2 match" => Ok(Some(ScheduleMode::TwoMatches)),
+        _ => Err(format!("unknown recommended_mode: '{s}'")),
+    }
+}
+
+fn slugify_template_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    if slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "schedule".to_string()
+    } else {
+        slug
+    }
+}
+
+fn parse_single_schedule_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    used_ids: &mut HashSet<String>,
+) -> Result<TrainingScheduleTemplate, String> {
+    let name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "schedule object is missing a non-empty 'name' string".to_string())?
+        .to_string();
+
+    let category = obj
+        .get("category")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Imported")
+        .to_string();
+
+    let recommended_mode = parse_recommended_mode_json(
+        obj.get("recommended_mode")
+            .or_else(|| obj.get("recommendedMode"))
+            .or_else(|| obj.get("mode")),
+    )?;
+
+    let grid_val = obj
+        .get("grid")
+        .or_else(|| obj.get("days"))
+        .or_else(|| obj.get("sessions"))
+        .ok_or_else(|| format!("schedule '{name}' is missing 'grid' (or 'days'/'sessions')"))?;
+
+    let day_arr = grid_val
+        .as_array()
+        .ok_or_else(|| format!("schedule '{name}': grid must be a 7-element array"))?;
+    if day_arr.len() != 7 {
+        return Err(format!(
+            "schedule '{name}': expected 7 days in grid, found {}",
+            day_arr.len()
+        ));
+    }
+
+    let mut grid = [[300_i32; 3]; 7];
+    for (d_idx, day_val) in day_arr.iter().enumerate() {
+        let slots = if let Some(arr) = day_val.as_array() {
+            arr
+        } else if let Some(arr) = day_val.get("sessions").and_then(|v| v.as_array()) {
+            arr
+        } else {
+            return Err(format!(
+                "schedule '{name}' day {}: expected a 3-slot array",
+                d_idx + 1
+            ));
+        };
+        if slots.len() != 3 {
+            return Err(format!(
+                "schedule '{name}' day {}: expected 3 slots, found {}",
+                d_idx + 1,
+                slots.len()
+            ));
+        }
+        for (s_idx, slot_val) in slots.iter().enumerate() {
+            grid[d_idx][s_idx] = resolve_session_id_by_name_or_id(slot_val).map_err(|e| {
+                format!("schedule '{name}' day {} slot {}: {e}", d_idx + 1, s_idx + 1)
+            })?;
+        }
+    }
+
+    let base_id = format!("json:{}", slugify_template_name(&name));
+    let mut id = base_id.clone();
+    let mut suffix = 2_usize;
+    while !used_ids.insert(id.clone()) {
+        id = format!("{base_id}-{suffix}");
+        suffix += 1;
+    }
+
+    Ok(TrainingScheduleTemplate {
+        id,
+        name,
+        category,
+        source: ScheduleTemplateSource::ImportedJson,
+        fm_schedule: None,
+        grid: Some(grid),
+        recommended_mode,
+    })
+}
+
+/// Parse one or more weekly schedule templates from a JSON string (single object, array, or `{ "schedules": [...] }`).
+pub fn parse_schedule_templates_json(json_str: &str) -> Result<Vec<TrainingScheduleTemplate>, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|e| format!("invalid JSON: {e}"))?;
+
+    let items: Vec<&serde_json::Value> = match &root {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(map) => {
+            let has_grid_key = map.contains_key("grid")
+                || map.contains_key("days")
+                || map.contains_key("sessions");
+            if let Some(scheds) = map.get("schedules").filter(|_| !has_grid_key) {
+                scheds
+                    .as_array()
+                    .ok_or_else(|| "'schedules' field must be a JSON array".to_string())?
+                    .iter()
+                    .collect()
+            } else {
+                vec![&root]
+            }
+        }
+        _ => {
+            return Err(
+                "expected a schedule JSON object, array, or { \"schedules\": [...] } wrapper"
+                    .to_string(),
+            );
+        }
+    };
+
+    if items.is_empty() {
+        return Err("JSON contains no schedule templates".to_string());
+    }
+
+    let mut used_ids = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("schedule entry #{}: expected a JSON object", idx + 1))?;
+        out.push(parse_single_schedule_object(obj, &mut used_ids)?);
+    }
+    Ok(out)
+}
+
+/// Export templates that have a 7×3 weekly grid as pretty JSON `{ "schedules": [...] }`.
+pub fn export_schedule_templates_json(
+    templates: &[TrainingScheduleTemplate],
+) -> Result<String, String> {
+    let schedules: Vec<serde_json::Value> = templates
+        .iter()
+        .filter_map(|tpl| {
+            let grid = tpl.grid?;
+            Some(serde_json::json!({
+                "name": tpl.name,
+                "category": tpl.category,
+                "recommended_mode": tpl.recommended_mode,
+                "grid": grid,
+            }))
+        })
+        .collect();
+
+    if schedules.is_empty() {
+        return Err("no templates with a weekly grid to export".to_string());
+    }
+
+    serde_json::to_string_pretty(&serde_json::json!({ "schedules": schedules }))
+        .map_err(|e| format!("failed to serialize schedule JSON: {e}"))
+}
+
+fn format_fixture_label(date: &str, f: &BridgeSeasonFixture) -> String {
+    const WD: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const MON: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let comp = if f.comp_name.trim().is_empty() {
+        if f.is_friendly {
+            "Friendly"
+        } else {
+            "Match"
+        }
+    } else {
+        f.comp_name.trim()
+    };
+    if let Some((y, m, d)) = parse_ymd(date) {
+        let wd = WD[weekday_mon0(y, m, d)];
+        let mon = MON[(m as usize).saturating_sub(1).min(11)];
+        format!("{wd} {d} {mon} · {comp}")
+    } else {
+        format!("{date} · {comp}")
+    }
+}
+
+/// Plan weekly training templates across a season (`start_date..=end_date`, capped at 52 weeks)
+/// from live fixtures and user `SeasonScheduleRules`.
+pub fn plan_season_schedules(
+    start_date: &str,
+    end_date: &str,
+    fixtures: &[BridgeSeasonFixture],
+    rules: &SeasonScheduleRules,
+    templates: &[TrainingScheduleTemplate],
+) -> Vec<SeasonWeekPlan> {
+    let parsed_fixtures: Vec<(i64, &BridgeSeasonFixture)> = fixtures
+        .iter()
+        .filter_map(|f| parse_ymd(&f.date).map(|(y, m, d)| (ymd_to_days(y, m, d), f)))
+        .collect();
+
+    let start_days = parse_ymd(start_date)
+        .map(|(y, m, d)| ymd_to_days(y, m, d))
+        .or_else(|| parsed_fixtures.iter().map(|&(d, _)| d).min());
+    let Some(start_days) = start_days else {
+        return Vec::new();
+    };
+    let start_mon_days = start_days - weekday_mon0_from_days(start_days) as i64;
+
+    let latest_fix_days = parsed_fixtures.iter().map(|&(d, _)| d).max();
+    let end_opt = parse_ymd(end_date).map(|(y, m, d)| ymd_to_days(y, m, d));
+    let raw_end_days = match (end_opt, latest_fix_days) {
+        (Some(e), Some(f)) => e.max(f),
+        (Some(e), None) => e,
+        (None, Some(f)) => f,
+        (None, None) => return Vec::new(),
+    };
+    let end_mon_days = raw_end_days - weekday_mon0_from_days(raw_end_days) as i64;
+    if end_mon_days < start_mon_days {
+        return Vec::new();
+    }
+
+    let first_comp_days = parsed_fixtures
+        .iter()
+        .filter(|&&(_, f)| !f.is_friendly)
+        .map(|&(d, _)| d)
+        .min();
+
+    let mut weeks = Vec::new();
+    let mut w_days = start_mon_days;
+    while w_days <= end_mon_days && weeks.len() < 52 {
+        let w_end_days = w_days + 6;
+        let (sy, sm, sd) = days_to_ymd(w_days);
+        let (ey, em, ed) = days_to_ymd(w_end_days);
+        let week_start = format_ymd(sy, sm, sd);
+        let week_end = format_ymd(ey, em, ed);
+
+        let mut week_fixtures: Vec<(i64, &BridgeSeasonFixture)> = parsed_fixtures
+            .iter()
+            .copied()
+            .filter(|&(d, _)| d >= w_days && d <= w_end_days)
+            .collect();
+        week_fixtures.sort_by_key(|&(d, _)| d);
+
+        let all_friendly = !week_fixtures.is_empty() && week_fixtures.iter().all(|(_, f)| f.is_friendly);
+        let is_preseason = match first_comp_days {
+            Some(first_comp) => {
+                w_end_days < first_comp || (all_friendly && w_days < first_comp)
+            }
+            None => all_friendly,
+        };
+
+        let mode = if is_preseason {
+            ScheduleMode::PreSeason
+        } else {
+            match week_fixtures.len() {
+                0 => ScheduleMode::NoMatch,
+                1 => ScheduleMode::OneMatch,
+                _ => ScheduleMode::TwoMatches,
+            }
+        };
+
+        let override_tpl = rules
+            .override_for_week(&week_start)
+            .and_then(|oid| templates.iter().find(|t| t.id == oid));
+        let (chosen, is_overridden) = match override_tpl {
+            Some(tpl) => (Some(tpl), true),
+            None => {
+                let target_id = rules.get(mode);
+                let found = templates
+                    .iter()
+                    .find(|t| t.id == target_id)
+                    .or_else(|| templates.iter().find(|t| t.recommended_mode == Some(mode)))
+                    .or_else(|| templates.first());
+                (found, false)
+            }
+        };
+
+        let (template_id, template_name, uses_native_fm_schedule) = match chosen {
+            Some(tpl) => (
+                tpl.id.clone(),
+                tpl.name.clone(),
+                tpl.fm_schedule.is_some(),
+            ),
+            None => {
+                let target_id = rules.get(mode);
+                (target_id.to_string(), target_id.to_string(), false)
+            }
+        };
+
+        let match_dates = week_fixtures
+            .iter()
+            .map(|(_, f)| f.date.clone())
+            .collect();
+        let match_labels = week_fixtures
+            .iter()
+            .map(|(_, f)| format_fixture_label(&f.date, f))
+            .collect();
+
+        weeks.push(SeasonWeekPlan {
+            week_start,
+            week_end,
+            mode,
+            match_dates,
+            match_labels,
+            template_id,
+            template_name,
+            uses_native_fm_schedule,
+            is_overridden,
+        });
+
+        w_days += 7;
+    }
+
+    weeks
 }
 
 #[allow(dead_code)]
@@ -1723,5 +2398,317 @@ mod tests {
         }
         let rerun = optimize_coach_assignments(&updated, Lang::En);
         assert!(rerun.changes.is_empty());
+    }
+
+    #[test]
+    fn civil_date_helpers_handle_leap_years_weekdays_and_mondays() {
+        assert_eq!(parse_ymd("2026-07-13"), Some((2026, 7, 13)));
+        assert_eq!(parse_ymd("2024-02-29"), Some((2024, 2, 29)));
+        assert_eq!(parse_ymd("2025-02-29"), None);
+        assert_eq!(parse_ymd("2026-13-01"), None);
+
+        assert_eq!(ymd_to_days(1970, 1, 1), 0);
+        assert_eq!(days_to_ymd(0), (1970, 1, 1));
+        assert_eq!(weekday_mon0(1970, 1, 1), 3); // Thursday
+        assert_eq!(weekday_mon0(2026, 7, 13), 0); // Monday
+        assert_eq!(weekday_mon0(2026, 8, 16), 6); // Sunday
+        assert_eq!(monday_of_week("2026-08-16").as_deref(), Some("2026-08-10"));
+        assert_eq!(monday_of_week("2026-07-13").as_deref(), Some("2026-07-13"));
+    }
+
+    #[test]
+    fn build_calendar_grid_edits_aligns_weekdays_skips_matches_and_keeps_recovery() {
+        let mk_day = |date: &str, is_match_day: bool, slots: [(i32, bool, i32); 3]| BridgeCalendarDay {
+            date: date.into(),
+            day_name: date.into(),
+            is_match_day,
+            slots: slots
+                .into_iter()
+                .map(|(slot_idx, can_edit, session_id)| BridgeCalendarSlot {
+                    slot_idx,
+                    can_edit,
+                    session_id,
+                    session_name: String::new(),
+                    category_id: 0,
+                })
+                .collect(),
+        };
+
+        let grid: [[i32; 3]; 7] = [
+            [0, 200, 300],   // Mon
+            [1, 203, 300],   // Tue
+            [2, 201, 302],   // Wed
+            [3, 202, 300],   // Thu
+            [109, 106, 300], // Fri
+            [109, 300, 300], // Sat
+            [301, 300, 300], // Sun
+        ];
+
+        // Start on Wednesday 2026-09-09 (match day), Thursday 2026-09-10 (post-match recovery),
+        // Friday 2026-09-11 (grid[4] = [109, 106, 300] with slot 0 locked).
+        let days = vec![
+            mk_day("2026-09-09", true, [(0, false, 999), (1, false, 999), (2, true, 300)]),
+            mk_day("2026-09-10", false, [(0, true, 3), (1, true, 202), (2, true, 302)]),
+            mk_day("2026-09-11", false, [(0, false, 300), (1, true, 300), (2, true, 300)]),
+        ];
+
+        let edits = build_calendar_grid_edits(&days, &grid);
+        assert!(edits.iter().all(|e| e.date != "2026-09-09"));
+        // Post-match day overrides Thursday grid with [301, 300, 300]
+        assert!(edits.iter().any(|e| e.date == "2026-09-10" && e.slot_idx == 0 && e.new_session_id == 301));
+        assert!(edits.iter().any(|e| e.date == "2026-09-10" && e.slot_idx == 1 && e.new_session_id == 300));
+        assert!(edits.iter().any(|e| e.date == "2026-09-10" && e.slot_idx == 2 && e.new_session_id == 300));
+        // Friday uses grid[4], skips locked slot 0, changes slot 1 to 106, skips slot 2 already 300
+        assert!(!edits.iter().any(|e| e.date == "2026-09-11" && e.slot_idx == 0));
+        assert!(edits.iter().any(|e| e.date == "2026-09-11" && e.slot_idx == 1 && e.new_session_id == 106));
+        assert!(!edits.iter().any(|e| e.date == "2026-09-11" && e.slot_idx == 2));
+    }
+
+    #[test]
+    fn fm_schedule_to_template_infers_modes_for_custom_and_builtin() {
+        let mk = |uid: i64, name: &str, category: &str, is_custom: bool, match_variant: i64| BridgeFmSchedule {
+            uid,
+            name: name.into(),
+            category: category.into(),
+            is_custom,
+            builtin_cat_id: 1,
+            match_variant,
+            sub_variant: 0,
+            description: None,
+        };
+
+        let pre = fm_schedule_to_template(&mk(10, "Preseason Fitness", "Pre-Season", false, 0));
+        assert_eq!(pre.id, "fm:builtin:10");
+        assert_eq!(pre.source, ScheduleTemplateSource::FmBuiltin);
+        assert_eq!(pre.recommended_mode, Some(ScheduleMode::PreSeason));
+
+        let no_m = fm_schedule_to_template(&mk(11, "Gegenpress", "Tactical", false, 0));
+        assert_eq!(no_m.recommended_mode, Some(ScheduleMode::NoMatch));
+
+        let one_m = fm_schedule_to_template(&mk(12, "Sat Match Balanced", "General", true, 1));
+        assert_eq!(one_m.id, "fm:custom:12");
+        assert_eq!(one_m.source, ScheduleTemplateSource::FmCustom);
+        assert_eq!(one_m.recommended_mode, Some(ScheduleMode::OneMatch));
+
+        let two_m = fm_schedule_to_template(&mk(13, "Congested Wed Sat", "Custom", true, 0));
+        assert_eq!(two_m.recommended_mode, Some(ScheduleMode::TwoMatches));
+
+        let two_v = fm_schedule_to_template(&mk(14, "Balanced", "General", false, 2));
+        assert_eq!(two_v.recommended_mode, Some(ScheduleMode::TwoMatches));
+    }
+
+    #[test]
+    fn json_schedule_import_export_supports_all_shapes_and_roundtrips() {
+        // Single object with mixed IDs and EN/PT names/aliases
+        let single = r#"{
+            "name": "Meta Attacking",
+            "category": "Custom",
+            "recommended_mode": "OneMatch",
+            "days": [
+                ["Passing Style", 200, "Team Bonding"],
+                ["Build Up", "Possession Ball Work", "Rest"],
+                ["Chance Creation", 201, "Light Conditioning"],
+                ["In Possession Shape", 202, 300],
+                ["Match Prep", "Corners", "Descanso"],
+                [109, "Rest", "Rest"],
+                ["Recovery", 300, 300]
+            ]
+        }"#;
+        let parsed_single = parse_schedule_templates_json(single).unwrap();
+        assert_eq!(parsed_single.len(), 1);
+        assert_eq!(parsed_single[0].id, "json:meta-attacking");
+        assert_eq!(parsed_single[0].source, ScheduleTemplateSource::ImportedJson);
+        assert_eq!(parsed_single[0].recommended_mode, Some(ScheduleMode::OneMatch));
+        let g = parsed_single[0].grid.unwrap();
+        assert_eq!(g[0], [0, 200, 400]);
+        assert_eq!(g[4], [109, 106, 300]);
+        assert_eq!(g[6], [301, 300, 300]);
+
+        // Array with duplicate names -> deduplicated IDs
+        let arr = r#"[
+            {
+                "name": "Weekend Prep",
+                "grid": [[0,200,300],[1,201,300],[2,202,300],[3,203,300],[109,106,300],[109,300,300],[301,300,300]]
+            },
+            {
+                "name": "Weekend Prep",
+                "recommended_mode": "NoMatch",
+                "grid": [[0,200,302],[1,203,300],[2,201,400],[3,202,302],[4,200,300],[0,203,300],[300,300,300]]
+            }
+        ]"#;
+        let parsed_arr = parse_schedule_templates_json(arr).unwrap();
+        assert_eq!(parsed_arr.len(), 2);
+        assert_eq!(parsed_arr[0].id, "json:weekend-prep");
+        assert_eq!(parsed_arr[1].id, "json:weekend-prep-2");
+        assert_eq!(parsed_arr[1].recommended_mode, Some(ScheduleMode::NoMatch));
+
+        // Round-trip export of built-in templates -> wrapper { "schedules": [...] }
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let builtins = builtin_app_schedule_templates(&plan);
+        assert_eq!(builtins.len(), 4);
+
+        let exported = export_schedule_templates_json(&builtins).unwrap();
+        let reimported = parse_schedule_templates_json(&exported).unwrap();
+        assert_eq!(reimported.len(), 4);
+        for (orig, imp) in builtins.iter().zip(reimported.iter()) {
+            assert_eq!(orig.name, imp.name);
+            assert_eq!(orig.category, imp.category);
+            assert_eq!(orig.recommended_mode, imp.recommended_mode);
+            assert_eq!(orig.grid, imp.grid);
+        }
+
+        // Error cases: invalid session name, invalid session ID, wrong day count
+        assert!(parse_schedule_templates_json(
+            r#"{"name":"Bad","grid":[["NoSuchSession",300,300],[300,300,300],[300,300,300],[300,300,300],[300,300,300],[300,300,300],[300,300,300]]}"#
+        ).is_err());
+        assert!(parse_schedule_templates_json(
+            r#"{"name":"BadId","grid":[[999,300,300],[300,300,300],[300,300,300],[300,300,300],[300,300,300],[300,300,300],[300,300,300]]}"#
+        ).is_err());
+        assert!(parse_schedule_templates_json(
+            r#"{"name":"Short","grid":[[300,300,300]]}"#
+        ).is_err());
+    }
+
+    #[test]
+    fn plan_season_schedules_classifies_weeks_formats_labels_and_caps_at_52() {
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let mut templates = builtin_app_schedule_templates(&plan);
+        templates.push(fm_schedule_to_template(&BridgeFmSchedule {
+            uid: 777,
+            name: "Custom Double Week".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 2,
+            sub_variant: 0,
+            description: None,
+        }));
+
+        let mut rules = SeasonScheduleRules::default();
+        rules.set(ScheduleMode::TwoMatches, "fm:custom:777".into());
+
+        let fix = |date: &str, comp_name: &str, is_friendly: bool| BridgeSeasonFixture {
+            date: date.into(),
+            comp_id: if is_friendly { 0 } else { 10 },
+            comp_name: comp_name.into(),
+            is_friendly,
+            home_team_id: 1,
+            away_team_id: 2,
+        };
+
+        let fixtures = vec![
+            fix("2026-07-13", "Friendly", true),               // Week 1 (Mon Jul 13): PreSeason
+            fix("2026-07-25", "Friendly", true),               // Week 2 (Mon Jul 20): PreSeason
+            // Week 3 (Mon Jul 27): no matches, still before first competitive match -> PreSeason
+            fix("2026-08-16", "Liga Portugal Betclic", false), // Week 5 (Mon Aug 10): OneMatch
+            // Week 6 (Mon Aug 17): 0 matches -> NoMatch
+            fix("2026-08-26", "Champions League", false),      // Week 7 (Mon Aug 24): TwoMatches
+            fix("2026-08-30", "Liga Portugal Betclic", false),
+        ];
+
+        // end_date earlier than last fixture -> derives end from 2026-08-30
+        let weeks = plan_season_schedules("2026-07-15", "2026-08-01", &fixtures, &rules, &templates);
+        assert_eq!(weeks.len(), 7);
+
+        assert_eq!(weeks[0].week_start, "2026-07-13");
+        assert_eq!(weeks[0].week_end, "2026-07-19");
+        assert_eq!(weeks[0].mode, ScheduleMode::PreSeason);
+        assert_eq!(weeks[0].match_labels, vec!["Mon 13 Jul · Friendly"]);
+        assert_eq!(weeks[0].template_id, "preset:meta_preseason");
+        assert!(!weeks[0].uses_native_fm_schedule);
+
+        assert_eq!(weeks[2].mode, ScheduleMode::PreSeason);
+        assert!(weeks[2].match_dates.is_empty());
+
+        // Week starting 2026-08-10 has first competitive match on Sun 16 Aug -> OneMatch
+        assert_eq!(weeks[4].week_start, "2026-08-10");
+        assert_eq!(weeks[4].mode, ScheduleMode::OneMatch);
+        assert_eq!(weeks[4].match_labels, vec!["Sun 16 Aug · Liga Portugal Betclic"]);
+        assert_eq!(weeks[4].template_id, "preset:meta_1match");
+
+        // Week starting 2026-08-17 -> NoMatch
+        assert_eq!(weeks[5].mode, ScheduleMode::NoMatch);
+        assert_eq!(weeks[5].template_id, "preset:meta_nomatch");
+
+        // Week starting 2026-08-24 -> TwoMatches using native FM schedule
+        assert_eq!(weeks[6].mode, ScheduleMode::TwoMatches);
+        assert_eq!(weeks[6].match_dates.len(), 2);
+        assert_eq!(weeks[6].template_id, "fm:custom:777");
+        assert!(weeks[6].uses_native_fm_schedule);
+
+        // Empty fixtures -> all NoMatch
+        let empty_weeks = plan_season_schedules("2026-08-10", "2026-08-30", &[], &rules, &templates);
+        assert_eq!(empty_weeks.len(), 3);
+        assert!(empty_weeks.iter().all(|w| w.mode == ScheduleMode::NoMatch));
+
+        // 52-week cap
+        let capped = plan_season_schedules("2026-07-06", "2028-07-06", &[], &rules, &templates);
+        assert_eq!(capped.len(), 52);
+    }
+
+    #[test]
+    fn plan_season_schedules_applies_week_overrides_and_falls_back_when_missing() {
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let mut templates = builtin_app_schedule_templates(&plan);
+        templates.push(fm_schedule_to_template(&BridgeFmSchedule {
+            uid: 888,
+            name: "Recovery Week Override".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 0,
+            sub_variant: 0,
+            description: None,
+        }));
+
+        let mut rules = SeasonScheduleRules::default();
+        rules.set_week_override("2026-08-10".into(), "fm:custom:888".into());
+        rules.set_week_override("2026-08-17".into(), "fm:custom:999999".into());
+        assert_eq!(rules.override_for_week("2026-08-10"), Some("fm:custom:888"));
+        assert_eq!(rules.override_for_week("2026-08-24"), None);
+
+        let fixtures = vec![BridgeSeasonFixture {
+            date: "2026-08-15".into(),
+            comp_id: 10,
+            comp_name: "Liga".into(),
+            is_friendly: false,
+            home_team_id: 1,
+            away_team_id: 2,
+        }];
+
+        let weeks = plan_season_schedules("2026-08-10", "2026-08-30", &fixtures, &rules, &templates);
+        assert_eq!(weeks.len(), 3);
+
+        // Week 1 (2026-08-10) has valid override -> takes precedence over OneMatch rule
+        assert_eq!(weeks[0].week_start, "2026-08-10");
+        assert_eq!(weeks[0].mode, ScheduleMode::OneMatch);
+        assert_eq!(weeks[0].template_id, "fm:custom:888");
+        assert_eq!(weeks[0].template_name, "Recovery Week Override");
+        assert!(weeks[0].uses_native_fm_schedule);
+        assert!(weeks[0].is_overridden);
+
+        // Week 2 (2026-08-17) has missing override ID -> falls back cleanly to NoMatch rule
+        assert_eq!(weeks[1].week_start, "2026-08-17");
+        assert_eq!(weeks[1].mode, ScheduleMode::NoMatch);
+        assert_eq!(weeks[1].template_id, "preset:meta_nomatch");
+        assert!(!weeks[1].is_overridden);
+
+        // Week 3 (2026-08-24) has no override -> uses NoMatch rule
+        assert_eq!(weeks[2].week_start, "2026-08-24");
+        assert_eq!(weeks[2].template_id, "preset:meta_nomatch");
+        assert!(!weeks[2].is_overridden);
+
+        // Clear single and clear all
+        rules.clear_week_override("2026-08-10");
+        assert_eq!(rules.override_for_week("2026-08-10"), None);
+        assert_eq!(rules.override_for_week("2026-08-17"), Some("fm:custom:999999"));
+        rules.clear_all_week_overrides();
+        assert!(rules.week_overrides.is_empty());
     }
 }

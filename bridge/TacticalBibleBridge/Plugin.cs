@@ -49,7 +49,7 @@ namespace TacticalBibleBridge
     public class Plugin : BasePlugin
     {
         public const string Guid = "fm27.tacticalbible.bridge";
-        public const string Version = "0.4.2";
+        public const string Version = "0.4.3";
         public const int Port = 27029;
         const uint KeySession = 1198877028;
 
@@ -451,6 +451,21 @@ namespace TacticalBibleBridge
                     var dt = FM.GamePlugin.GameDate.ToDateTime(v.Get<FM.GamePlugin.GameDate>());
                     return "\"" + dt.Year.ToString("0000") + "-" + dt.Month.ToString("00") + "-" + dt.Day.ToString("00") + "\"";
                 }
+                if (v.DataType?.FullName == "SI.Core.DateTime" && o is Il2CppSystem.Object dtObj)
+                {
+                    var siDt = dtObj.TryCast<SI.Core.DateTime>();
+                    if (siDt != null) return "\"" + siDt.Data1.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\"";
+                }
+                if (v.DataType?.FullName == "SI.Core.SmallMessage" && o is Il2CppSystem.Object smObj)
+                {
+                    var sm = smObj.TryCast<SI.Core.SmallMessage>();
+                    if (sm != null)
+                    {
+                        var buf = sm.GetBuffer();
+                        byte[] bytes = buf != null ? (byte[])buf : Array.Empty<byte>();
+                        return "\"b64:" + Convert.ToBase64String(bytes) + "\"";
+                    }
+                }
             }
             catch { }
             return "\"" + Esc(v.AsString()) + "\"";
@@ -516,6 +531,30 @@ namespace TacticalBibleBridge
                 case "FM.GamePlugin.GameDate":
                     var d = DateTime.Parse(s, inv);
                     return TypedValue.CreateValueType<FM.GamePlugin.GameDate>(new FM.GamePlugin.GameDate(new Il2CppSystem.DateTime(d.Year, d.Month, d.Day)));
+                case "SI.Core.DateTime":
+                {
+                    long data1 = long.TryParse(s, System.Globalization.NumberStyles.Integer, inv, out var parsedData1)
+                        ? parsedData1
+                        : DateTime.Parse(s, inv, System.Globalization.DateTimeStyles.RoundtripKind).Ticks / 10_000L;
+                    byte[] raw = new byte[16];
+                    Buffer.BlockCopy(BitConverter.GetBytes(data1), 0, raw, 0, 8);
+                    var ilArr = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<byte>(raw);
+                    var ms = new Il2CppSystem.IO.MemoryStream(ilArr);
+                    var br = new Il2CppSystem.IO.BinaryReader(ms);
+                    var siDt = new SI.Core.DateTime(br);
+                    siDt._Data1_k__BackingField = data1;
+                    return TypedValue.Create<SI.Core.DateTime>(siDt);
+                }
+                case "SI.Core.SmallMessage":
+                {
+                    string b64 = s.StartsWith("b64:", StringComparison.Ordinal) ? s.Substring(4) : s;
+                    byte[] raw = string.IsNullOrEmpty(b64) ? Array.Empty<byte>() : Convert.FromBase64String(b64);
+                    var ilArr = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<byte>(raw);
+                    var sm = new SI.Core.SmallMessage(ilArr);
+                    sm.m_isLocal = true;
+                    sm.m_byteOrdering = SI.Core.ByteOrdering.LittleEndianOrdering;
+                    return TypedValue.Create<SI.Core.SmallMessage>(sm);
+                }
                 default: throw new Exception("unsupported value type: " + t);
             }
         }
@@ -668,6 +707,13 @@ namespace TacticalBibleBridge
                     var wp = parts[1].Split(' ', 2);
                     var wq = wp[0].Split('|');
                     return RunOnMain(() => WriteChannel(wq[0], wq[1], wq[2], wp[1]));
+                case "ECHO":
+                    return RunOnMain(() =>
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(parts[1]);
+                        var tv = FromJson(doc.RootElement);
+                        return "OK " + (tv == null || tv.IsNull ? "null" : (tv.DataType?.FullName ?? "?")) + " | " + DescribeValue(tv, 0);
+                    });
                 default: return "ERR unknown command";
             }
         }

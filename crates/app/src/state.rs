@@ -12,9 +12,11 @@ use ta_backend::{
     SaveInfo, StateStore,
 };
 use ta_core::engine::{new_tactic, set_fit_mode, FitMode};
+use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
-    AppBackup, AutoSavePrefs, BridgeError, BridgeStatus, BridgeTransport, Lang, PersistedState,
-    Player, ScoutDb, ShortlistEntry, SquadPack, Tactic,
+    AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
+    BridgeTransport, Lang, OptimizedTrainingPlan, PersistedState, Player, ScoutDb,
+    SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic, TrainingScheduleTemplate,
 };
 
 /// `FmbClient` transport over the backend's TCP bridge (`127.0.0.1:27029`).
@@ -226,6 +228,10 @@ pub struct StoredAppData {
     pub fit_mode: FitMode,
     /// The Set Pieces "set it up in FM27" popup was closed once (it no longer opens by itself).
     pub setpiece_guide_seen: bool,
+    #[serde(default)]
+    pub imported_schedules: Vec<TrainingScheduleTemplate>,
+    #[serde(default)]
+    pub season_schedule_rules: SeasonScheduleRules,
 }
 
 /// The browser build's starting tactic (`newTactic()`): 4-3-3 DM Wide → 4-1-4-1 DM Wide,
@@ -275,6 +281,14 @@ pub struct AppState {
     pub bridge_status: BridgeStatus,
     /// Session-only cache mapping `fmsave` `unique_id` -> FM runtime `person_id`.
     pub bridge_person_ids: HashMap<String, i64>,
+
+    // Training schedule library & season planner (persisted + live session)
+    pub imported_schedules: Vec<TrainingScheduleTemplate>,
+    pub season_schedule_rules: SeasonScheduleRules,
+    pub training_fm_schedules: Vec<BridgeFmSchedule>,
+    pub training_season_scan: Option<BridgeSeasonScan>,
+    pub training_season_status: Option<String>,
+    pub training_season_busy: bool,
 
     // Activity & transient feedback
     pub busy: Option<BusyState>,
@@ -340,6 +354,12 @@ impl AppState {
             },
             bridge_status: BridgeStatus::default(),
             bridge_person_ids: HashMap::new(),
+            imported_schedules: Vec::new(),
+            season_schedule_rules: SeasonScheduleRules::default(),
+            training_fm_schedules: Vec::new(),
+            training_season_scan: None,
+            training_season_status: None,
+            training_season_busy: false,
             busy: None,
             toast: None,
             last_dropped_files: Vec::new(),
@@ -363,6 +383,8 @@ impl AppState {
         self.fit_mode = stored.fit_mode;
         set_fit_mode(self.fit_mode);
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
+        self.imported_schedules = stored.imported_schedules;
+        self.season_schedule_rules = stored.season_schedule_rules;
         self.tactic = default_tactic(self.lang);
         self.saved_tactics = p.saved;
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
@@ -386,6 +408,8 @@ impl AppState {
         self.fit_mode = stored.fit_mode;
         set_fit_mode(self.fit_mode);
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
+        self.imported_schedules = stored.imported_schedules;
+        self.season_schedule_rules = stored.season_schedule_rules;
 
         if !p.tactic.slots.is_empty() {
             self.tactic = p.tactic;
@@ -466,6 +490,8 @@ impl AppState {
             shortlist_uids,
             fit_mode: self.fit_mode,
             setpiece_guide_seen: self.setpiece_guide_seen,
+            imported_schedules: self.imported_schedules.clone(),
+            season_schedule_rules: self.season_schedule_rules.clone(),
         }
     }
 
@@ -634,6 +660,8 @@ impl AppState {
                     shortlist_uids: uids,
                     fit_mode: self.fit_mode,
                     setpiece_guide_seen: self.setpiece_guide_seen,
+                    imported_schedules: self.imported_schedules.clone(),
+                    season_schedule_rules: self.season_schedule_rules.clone(),
                 });
                 self.persist();
                 Ok(self
@@ -664,6 +692,42 @@ impl AppState {
 
     pub fn store_path_display(&self) -> String {
         self.store.path().display().to_string()
+    }
+
+    /// Returns all selectable weekly schedule templates ordered by source:
+    /// 1) Live FM27 custom schedules, 2) Live FM27 built-in schedules,
+    /// 3) Imported JSON schedules, 4) Built-in App Meta presets.
+    pub fn combined_schedule_templates(
+        &self,
+        plan: &OptimizedTrainingPlan,
+    ) -> Vec<TrainingScheduleTemplate> {
+        let mut out = Vec::new();
+        for sched in self.training_fm_schedules.iter().filter(|s| s.is_custom) {
+            out.push(fm_schedule_to_template(sched));
+        }
+        for sched in self.training_fm_schedules.iter().filter(|s| !s.is_custom) {
+            out.push(fm_schedule_to_template(sched));
+        }
+        out.extend(self.imported_schedules.iter().cloned());
+        out.extend(builtin_app_schedule_templates(plan));
+        out
+    }
+
+    /// Merges imported JSON schedule templates into `imported_schedules`, replacing duplicate IDs.
+    pub fn merge_imported_schedules(&mut self, incoming: Vec<TrainingScheduleTemplate>) -> usize {
+        let count = incoming.len();
+        for tpl in incoming {
+            if let Some(existing) = self
+                .imported_schedules
+                .iter_mut()
+                .find(|cur| cur.id == tpl.id)
+            {
+                *existing = tpl;
+            } else {
+                self.imported_schedules.push(tpl);
+            }
+        }
+        count
     }
 }
 
@@ -744,6 +808,86 @@ mod tests {
         let msg = st2.import_backup_path(&backup_path).unwrap();
         assert!(!msg.is_empty());
         assert_eq!(st2.my_club, "SL Benfica");
+
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn training_schedules_and_rules_persist_and_order_cleanly() {
+        use ta_core::planning::optimize_training;
+        use ta_core::types::{
+            BridgeFmSchedule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
+            TrainingScheduleTemplate,
+        };
+
+        let store = temp_store("training_sched");
+        let mut st = AppState::load_from(store.clone());
+        assert!(st.imported_schedules.is_empty());
+        assert_eq!(st.season_schedule_rules, SeasonScheduleRules::default());
+
+        let tpl = TrainingScheduleTemplate {
+            id: "json:high-press".into(),
+            name: "High Press".into(),
+            category: "Imported".into(),
+            source: ScheduleTemplateSource::ImportedJson,
+            fm_schedule: None,
+            grid: Some([[300; 3]; 7]),
+            recommended_mode: Some(ScheduleMode::OneMatch),
+        };
+        assert_eq!(st.merge_imported_schedules(vec![tpl.clone()]), 1);
+        let mut updated = tpl.clone();
+        updated.name = "High Press v2".into();
+        assert_eq!(st.merge_imported_schedules(vec![updated]), 1);
+        assert_eq!(st.imported_schedules.len(), 1);
+        assert_eq!(st.imported_schedules[0].name, "High Press v2");
+
+        st.season_schedule_rules.set(ScheduleMode::OneMatch, "json:high-press".into());
+        st.persist();
+
+        let reloaded = AppState::load_from(store.clone());
+        assert_eq!(reloaded.imported_schedules.len(), 1);
+        assert_eq!(reloaded.imported_schedules[0].name, "High Press v2");
+        assert_eq!(
+            reloaded.season_schedule_rules.get(ScheduleMode::OneMatch),
+            "json:high-press"
+        );
+
+        // Old StoredAppData JSON lacking the new fields still deserializes cleanly.
+        let legacy: super::StoredAppData = serde_json::from_str(r#"{"darkMode":true}"#).unwrap();
+        assert!(legacy.imported_schedules.is_empty());
+        assert_eq!(legacy.season_schedule_rules, SeasonScheduleRules::default());
+
+        // Ordering: FM Custom -> FM Built-in -> Imported JSON -> App Meta Presets.
+        let mut st_order = reloaded;
+        st_order.training_fm_schedules = vec![
+            BridgeFmSchedule {
+                uid: 2,
+                name: "Builtin".into(),
+                category: "General".into(),
+                is_custom: false,
+                builtin_cat_id: 0,
+                match_variant: 1,
+                sub_variant: 0,
+                description: None,
+            },
+            BridgeFmSchedule {
+                uid: 1,
+                name: "Custom".into(),
+                category: "Custom".into(),
+                is_custom: true,
+                builtin_cat_id: 7,
+                match_variant: 1,
+                sub_variant: 0,
+                description: None,
+            },
+        ];
+        let audit = ta_core::engine::audit::audit_tactic(&st_order.tactic, &st_order.squad, Lang::En);
+        let plan = optimize_training(&st_order.tactic, &st_order.squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let combined = st_order.combined_schedule_templates(&plan);
+        assert_eq!(combined[0].source, ScheduleTemplateSource::FmCustom);
+        assert_eq!(combined[1].source, ScheduleTemplateSource::FmBuiltin);
+        assert_eq!(combined[2].source, ScheduleTemplateSource::ImportedJson);
+        assert_eq!(combined[3].source, ScheduleTemplateSource::AppPreset);
 
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
