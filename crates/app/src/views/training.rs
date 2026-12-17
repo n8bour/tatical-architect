@@ -3,7 +3,7 @@
 //! development, and mentoring groups with off-thread "Apply in FM" actions.
 
 use crate::state::{BackendBridgeTransport, NavSection, TeamTab, ToastKind};
-use crate::views::fm_bridge_ui::{fm_button, spawn_refresh_bridge_status};
+use crate::views::fm_bridge_ui::{bridge_off_reason, bridge_ready, fm_button, spawn_refresh_bridge_status};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
     attr_chip, badge_pill, collapsible_card, page_title, with_alpha, BadgeTone, ToggleStyle,
@@ -11,21 +11,34 @@ use crate::widgets::common::{
 };
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::Disableable;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::Duration;
+use ta_backend::os::{pick_open_file, pick_save_file};
 use ta_core::data::{attr_name, l, pt_terms, role_by_id, role_name, t_name, training_area};
 use ta_core::engine::audit::audit_tactic;
 use ta_core::engine::hungarian::auto_pick_xi;
 use ta_core::live::FmbClient;
+use ta_core::planning::training::{
+    export_schedule_templates_json, parse_schedule_templates_json, plan_season_schedules,
+};
 use ta_core::planning::{
     build_calendar_week_edits, optimize_coach_assignments, optimize_training, training_session,
 };
 use ta_core::types::{
-    BridgeCalendarDay, BridgeCoachAssignments, BridgeError, BridgeTrainingApplySummary,
-    CoachAssignmentPlan, IndividualTrainingRec, Lang, OptimizedTrainingPlan, Player,
-    RestConditionRule, ScheduleMode, TrainingIntensity,
+    BridgeCalendarDay, BridgeCoachAssignments, BridgeError, BridgeSeasonScan,
+    BridgeTrainingApplySummary, CoachAssignmentPlan, IndividualTrainingRec, Lang,
+    OptimizedTrainingPlan, Player, RestConditionRule, ScheduleMode, ScheduleTemplateSource,
+    SeasonScheduleRules, SeasonWeekPlan, TrainingIntensity, TrainingScheduleTemplate,
 };
 
 /// Persistent UI state for the Training screen.
@@ -54,6 +67,173 @@ fn mode_label(mode: ScheduleMode, lang: Lang) -> &'static str {
         ScheduleMode::TwoMatches => l(lang, "2 Jogos", "2 Matches"),
         ScheduleMode::NoMatch => l(lang, "Sem Jogo", "No Match"),
     }
+}
+
+fn week_type_label(mode: ScheduleMode, lang: Lang) -> &'static str {
+    match mode {
+        ScheduleMode::PreSeason => l(lang, "Pré-Época", "Pre-Season"),
+        ScheduleMode::NoMatch => l(lang, "Sem Jogo", "No Match"),
+        ScheduleMode::OneMatch => l(lang, "1 Jogo", "1 Match"),
+        ScheduleMode::TwoMatches => l(lang, "2+ Jogos", "2+ Matches"),
+    }
+}
+
+fn week_mode_short_badge(mode: ScheduleMode, lang: Lang) -> (&'static str, BadgeTone) {
+    match mode {
+        ScheduleMode::PreSeason => (l(lang, "Pré-Época", "Pre-Season"), BadgeTone::Info),
+        ScheduleMode::NoMatch => (l(lang, "0J", "0M"), BadgeTone::Muted),
+        ScheduleMode::OneMatch => (l(lang, "1J", "1M"), BadgeTone::Good),
+        ScheduleMode::TwoMatches => (l(lang, "2J+", "2M+"), BadgeTone::Warn),
+    }
+}
+
+fn source_badge(source: ScheduleTemplateSource, lang: Lang) -> (&'static str, BadgeTone) {
+    match source {
+        ScheduleTemplateSource::FmCustom => (l(lang, "FM Pers.", "FM Custom"), BadgeTone::Good),
+        ScheduleTemplateSource::FmBuiltin => (l(lang, "FM Pred.", "FM Built-in"), BadgeTone::Info),
+        ScheduleTemplateSource::ImportedJson => ("JSON", BadgeTone::Warn),
+        ScheduleTemplateSource::AppPreset => ("App Meta", BadgeTone::Muted),
+    }
+}
+
+fn scope_badge(tpl: &TrainingScheduleTemplate, lang: Lang) -> (&'static str, BadgeTone) {
+    if tpl.fm_schedule.is_some() {
+        (l(lang, "Época Completa", "Full Season"), BadgeTone::Good)
+    } else {
+        (
+            l(lang, "Janela Calendário", "Calendar Window"),
+            BadgeTone::Muted,
+        )
+    }
+}
+
+fn parse_season_month_end_ymd(label: &str) -> Option<String> {
+    let parts: Vec<&str> = label.split_whitespace().collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let year: i32 = parts.last()?.parse().ok()?;
+    if !(1900..=2200).contains(&year) {
+        return None;
+    }
+    let mon_tok = parts[..parts.len() - 1].join(" ").to_lowercase();
+    let month: u32 = match mon_tok.as_str() {
+        "jan" | "january" | "janeiro" => 1,
+        "feb" | "fev" | "february" | "fevereiro" => 2,
+        "mar" | "march" | "março" | "marco" => 3,
+        "apr" | "abr" | "april" | "abril" => 4,
+        "may" | "mai" | "maio" => 5,
+        "jun" | "june" | "junho" => 6,
+        "jul" | "july" | "julho" => 7,
+        "aug" | "ago" | "august" | "agosto" => 8,
+        "sep" | "set" | "sept" | "september" | "setembro" => 9,
+        "oct" | "out" | "october" | "outubro" => 10,
+        "nov" | "november" | "novembro" => 11,
+        "dec" | "dez" | "december" | "dezembro" => 12,
+        _ => return None,
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if leap { 29 } else { 28 },
+        _ => 30,
+    };
+    Some(format!("{year:04}-{month:02}-{last_day:02}"))
+}
+
+fn derive_season_end_date(scan: &BridgeSeasonScan) -> String {
+    let from_months = scan
+        .season_months
+        .last()
+        .and_then(|m| parse_season_month_end_ymd(m));
+    let from_fixtures = scan
+        .fixtures
+        .iter()
+        .map(|f| f.date.as_str())
+        .filter(|d| d.len() == 10)
+        .max()
+        .map(str::to_string);
+    match (from_months, from_fixtures) {
+        (Some(m), Some(f)) => m.max(f),
+        (Some(m), None) => m,
+        (None, Some(f)) => f,
+        (None, None) => String::new(),
+    }
+}
+
+fn resolve_template_for_mode<'a>(
+    templates: &'a [TrainingScheduleTemplate],
+    rules: &SeasonScheduleRules,
+    mode: ScheduleMode,
+) -> Option<&'a TrainingScheduleTemplate> {
+    let target_id = rules.get(mode);
+    templates
+        .iter()
+        .find(|t| t.id == target_id)
+        .or_else(|| templates.iter().find(|t| t.recommended_mode == Some(mode)))
+        .or_else(|| templates.first())
+}
+
+fn cycle_ordered_templates<'a>(
+    templates: &'a [TrainingScheduleTemplate],
+    mode: ScheduleMode,
+) -> Vec<&'a TrainingScheduleTemplate> {
+    let mut ordered = Vec::with_capacity(templates.len());
+    let is_user_source = |s: ScheduleTemplateSource| {
+        matches!(
+            s,
+            ScheduleTemplateSource::FmCustom | ScheduleTemplateSource::ImportedJson
+        )
+    };
+    for t in templates {
+        if is_user_source(t.source)
+            && (t.recommended_mode == Some(mode) || t.recommended_mode.is_none())
+        {
+            ordered.push(t);
+        }
+    }
+    for t in templates {
+        if !is_user_source(t.source) && t.recommended_mode == Some(mode) {
+            ordered.push(t);
+        }
+    }
+    for t in templates {
+        if is_user_source(t.source)
+            && !(t.recommended_mode == Some(mode) || t.recommended_mode.is_none())
+        {
+            ordered.push(t);
+        }
+    }
+    for t in templates {
+        if !is_user_source(t.source) && t.recommended_mode != Some(mode) {
+            ordered.push(t);
+        }
+    }
+    ordered
+}
+
+fn step_template_for_mode(
+    templates: &[TrainingScheduleTemplate],
+    current_id: &str,
+    mode: ScheduleMode,
+    forward: bool,
+) -> Option<String> {
+    let ordered = cycle_ordered_templates(templates, mode);
+    if ordered.is_empty() {
+        return None;
+    }
+    let idx = ordered
+        .iter()
+        .position(|t| t.id == current_id)
+        .unwrap_or(0);
+    let len = ordered.len();
+    let next_idx = if forward {
+        (idx + 1) % len
+    } else {
+        (idx + len - 1) % len
+    };
+    Some(ordered[next_idx].id.clone())
 }
 
 fn day_short_label(day_idx: usize, lang: Lang) -> &'static str {
@@ -129,7 +309,7 @@ fn spawn_training_job<T, F, D>(
     F: FnOnce(Lang) -> Result<T, BridgeError> + Send + 'static,
     D: FnOnce(&mut ArchitectApp, T, &mut Context<ArchitectApp>) + 'static,
 {
-    if app.training_ui.bridge_running {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
         return;
     }
     let lang = app.state.lang;
@@ -206,6 +386,918 @@ fn merge_summary(
             total.notes.push(format!("{label}: {err}"));
         }
     }
+}
+
+/// When a rule is still on its untouched default App Meta preset, promote it to the best matching
+/// native FM27 schedule (custom schedule matching the mode first, then preferred built-in UID, then
+/// any native FM schedule matching the mode) so one-click "Apply All Season in FM" covers the full season.
+fn promote_default_rules_to_fm_schedules(
+    rules: &mut SeasonScheduleRules,
+    fm_schedules: &[ta_core::types::BridgeFmSchedule],
+) {
+    if fm_schedules.is_empty() {
+        return;
+    }
+    let defaults = SeasonScheduleRules::default();
+    let templates: Vec<TrainingScheduleTemplate> = fm_schedules
+        .iter()
+        .map(ta_core::planning::training::fm_schedule_to_template)
+        .collect();
+
+    let preferred_builtins: [(ScheduleMode, &[i64]); 4] = [
+        (ScheduleMode::PreSeason, &[100_050, 100_051, 50]),
+        (ScheduleMode::NoMatch, &[4, 0, 5]),
+        (ScheduleMode::OneMatch, &[100_004, 100_007, 100_000]),
+        (ScheduleMode::TwoMatches, &[200_007, 200_004, 200_003, 200_000]),
+    ];
+
+    for (mode, pref_uids) in preferred_builtins {
+        if rules.get(mode) != defaults.get(mode) {
+            continue;
+        }
+        let chosen = templates
+            .iter()
+            .find(|t| {
+                t.source == ScheduleTemplateSource::FmCustom
+                    && t.recommended_mode == Some(mode)
+            })
+            .or_else(|| {
+                pref_uids.iter().find_map(|&uid| {
+                    templates.iter().find(|t| {
+                        t.fm_schedule
+                            .as_ref()
+                            .is_some_and(|s| !s.is_custom && s.uid == uid)
+                    })
+                })
+            })
+            .or_else(|| {
+                templates
+                    .iter()
+                    .find(|t| t.recommended_mode == Some(mode))
+            });
+        if let Some(tpl) = chosen {
+            rules.set(mode, tpl.id.clone());
+        }
+    }
+}
+
+fn spawn_scan_season_schedules(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
+        return;
+    }
+    let lang = app.state.lang;
+    app.training_ui.bridge_running = true;
+    app.state.training_season_busy = true;
+    app.state.set_busy(
+        l(
+            lang,
+            "A ler horários e jogos da época no FM27…",
+            "Scanning FM27 schedules and season fixtures…",
+        ),
+        None,
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let c = client.context()?;
+                let schedules = client.read_fm_schedules(c)?;
+                let scan = client.read_season_fixtures(c)?;
+                Ok::<_, BridgeError>((schedules, scan))
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.training_ui.bridge_running = false;
+            this.state.training_season_busy = false;
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok((schedules, scan)) => {
+                    let custom_cnt = schedules.iter().filter(|s| s.is_custom).count();
+                    let builtin_cnt = schedules.len().saturating_sub(custom_cnt);
+                    let fix_cnt = scan.fixtures.len();
+                    let is_complete = scan.is_complete;
+                    let mut status = match lang {
+                        Lang::Pt => format!(
+                            "Carregados {custom_cnt} personalizados + {builtin_cnt} predefinidos do FM · {fix_cnt} jogos da época"
+                        ),
+                        Lang::En => format!(
+                            "Loaded {custom_cnt} custom + {builtin_cnt} built-in FM schedules · {fix_cnt} season fixtures"
+                        ),
+                    };
+                    if !is_complete {
+                        status.push_str(l(
+                            lang,
+                            " · Abra Calendário/Jogos no FM27 uma vez e volte a analisar para a época completa",
+                            " · Open Schedule/Fixtures in FM27 once and rescan for full season",
+                        ));
+                    }
+                    this.state.training_fm_schedules = schedules;
+                    promote_default_rules_to_fm_schedules(
+                        &mut this.state.season_schedule_rules,
+                        &this.state.training_fm_schedules,
+                    );
+                    this.state.training_season_scan = Some(scan);
+                    this.state.training_season_status = Some(status.clone());
+                    this.state.set_toast(
+                        status,
+                        if is_complete {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Info
+                        },
+                    );
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    this.state.training_season_status = Some(msg.clone());
+                    this.state.set_toast(msg, ToastKind::Error);
+                }
+            }
+            spawn_refresh_bridge_status(this, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn spawn_apply_season_schedules(
+    app: &mut ArchitectApp,
+    season_plan: Vec<SeasonWeekPlan>,
+    templates: Vec<TrainingScheduleTemplate>,
+    cx: &mut Context<ArchitectApp>,
+) {
+    if app.training_ui.bridge_running
+        || app.state.training_season_busy
+        || season_plan.is_empty()
+    {
+        return;
+    }
+    let lang = app.state.lang;
+    let total_weeks = season_plan.len().max(1);
+    app.training_ui.bridge_running = true;
+    app.state.training_season_busy = true;
+    app.state.set_busy(
+        l(
+            lang,
+            "A aplicar horários da época no FM27…",
+            "Applying season schedules in FM27…",
+        ),
+        Some(0.05),
+    );
+    app.state.training_season_status = Some(
+        l(
+            lang,
+            "A aplicar horários semana a semana no FM27…",
+            "Applying season schedules week by week in FM27…",
+        )
+        .to_string(),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let progress: Arc<Mutex<Option<(String, usize)>>> = Arc::new(Mutex::new(None));
+        let done = Arc::new(AtomicBool::new(false));
+        let job = cx.background_executor().spawn({
+            let (progress, done) = (progress.clone(), done.clone());
+            async move {
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut step_idx = 0usize;
+                let res = client.apply_season_schedules(&season_plan, &templates, |msg| {
+                    step_idx += 1;
+                    if let Ok(mut guard) = progress.lock() {
+                        *guard = Some((msg.to_string(), step_idx));
+                    }
+                });
+                done.store(true, Ordering::Release);
+                res
+            }
+        });
+
+        while !done.load(Ordering::Acquire) {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let snap = progress.lock().ok().and_then(|g| g.clone());
+            if let Some((msg, step_idx)) = snap {
+                let pct = (step_idx as f32 / total_weeks as f32).clamp(0.05, 0.98);
+                let _ = this.update(cx, |this, cx| {
+                    if this.state.training_season_status.as_deref() != Some(msg.as_str()) {
+                        this.state.training_season_status = Some(msg.clone());
+                        this.state.set_busy(msg, Some(pct));
+                        cx.notify();
+                    }
+                });
+            }
+        }
+
+        let res = job.await;
+        let _ = this.update(cx, |this, cx| {
+            this.training_ui.bridge_running = false;
+            this.state.training_season_busy = false;
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok(summary) => {
+                    let err_cnt = summary.errors.len();
+                    let status = match lang {
+                        Lang::Pt => format!(
+                            "Época aplicada: {} semanas aplicadas · {} ignoradas · {} sessões editadas · {} erros",
+                            summary.weeks_applied,
+                            summary.weeks_skipped,
+                            summary.slot_edits_applied,
+                            err_cnt
+                        ),
+                        Lang::En => format!(
+                            "Season apply complete: {} weeks applied · {} skipped · {} slot edits · {} errors",
+                            summary.weeks_applied,
+                            summary.weeks_skipped,
+                            summary.slot_edits_applied,
+                            err_cnt
+                        ),
+                    };
+                    let mut notes = vec![match lang {
+                        Lang::Pt => format!(
+                            "{} semanas planeadas · {} edições de sessão aplicadas",
+                            summary.weeks_planned, summary.slot_edits_applied
+                        ),
+                        Lang::En => format!(
+                            "{} weeks planned · {} slot edits applied",
+                            summary.weeks_planned, summary.slot_edits_applied
+                        ),
+                    }];
+                    notes.extend(summary.errors.iter().take(3).cloned());
+
+                    let banner = BridgeTrainingApplySummary {
+                        section: l(
+                            lang,
+                            "Planeamento da Época",
+                            "Season Schedule Planner",
+                        )
+                        .to_string(),
+                        applied: summary.weeks_applied,
+                        skipped: summary.weeks_skipped,
+                        failed: err_cnt,
+                        notes,
+                    };
+                    let kind = if err_cnt > 0 && summary.weeks_applied == 0 {
+                        ToastKind::Error
+                    } else if err_cnt > 0 {
+                        ToastKind::Warn
+                    } else {
+                        ToastKind::Success
+                    };
+                    this.training_ui.last_result = Some(banner);
+                    this.state.training_season_status = Some(status.clone());
+                    this.state.set_toast(status, kind);
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    this.state.training_season_status = Some(msg.clone());
+                    this.state.set_toast(msg, ToastKind::Error);
+                }
+            }
+            spawn_refresh_bridge_status(this, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn import_schedules_from_json(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    let Some(path) = pick_open_file(
+        l(
+            lang,
+            "Importar horários de treino (JSON)",
+            "Import training schedules (JSON)",
+        ),
+        &[("JSON Schedules", &["json"])],
+    ) else {
+        return;
+    };
+
+    match std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| parse_schedule_templates_json(&text))
+    {
+        Ok(parsed) => {
+            let count = app.state.merge_imported_schedules(parsed);
+            app.state.persist();
+            let total = app.state.imported_schedules.len();
+            let msg = match lang {
+                Lang::Pt => format!(
+                    "Importados {count} horários JSON ({total} na biblioteca)."
+                ),
+                Lang::En => format!(
+                    "Imported {count} JSON schedules ({total} in library)."
+                ),
+            };
+            app.state.training_season_status = Some(msg.clone());
+            app.state.set_toast(msg, ToastKind::Success);
+        }
+        Err(err) => {
+            let msg = format!(
+                "{}: {err}",
+                l(lang, "Erro ao importar JSON", "Failed to import JSON")
+            );
+            app.state.training_season_status = Some(msg.clone());
+            app.state.set_toast(msg, ToastKind::Error);
+        }
+    }
+    cx.notify();
+}
+
+fn export_schedules_to_json(
+    app: &mut ArchitectApp,
+    plan: &OptimizedTrainingPlan,
+    cx: &mut Context<ArchitectApp>,
+) {
+    let lang = app.state.lang;
+    let templates = app.state.combined_schedule_templates(plan);
+    let json = match export_schedule_templates_json(&templates) {
+        Ok(j) => j,
+        Err(err) => {
+            app.state.set_toast(err, ToastKind::Error);
+            cx.notify();
+            return;
+        }
+    };
+    let Some(path) = pick_save_file(
+        l(
+            lang,
+            "Exportar horários de treino (JSON)",
+            "Export training schedules (JSON)",
+        ),
+        "training-schedules.json",
+        &[("JSON", &["json"])],
+    ) else {
+        return;
+    };
+    match std::fs::write(&path, json) {
+        Ok(()) => {
+            let msg = format!(
+                "{}: {}",
+                l(lang, "Horários exportados", "Schedules exported"),
+                path.display()
+            );
+            app.state.training_season_status = Some(msg.clone());
+            app.state.set_toast(msg, ToastKind::Success);
+        }
+        Err(err) => {
+            let msg = format!(
+                "{}: {err}",
+                l(lang, "Erro ao exportar JSON", "Failed to export JSON")
+            );
+            app.state.training_season_status = Some(msg.clone());
+            app.state.set_toast(msg, ToastKind::Error);
+        }
+    }
+    cx.notify();
+}
+
+fn render_week_type_selector(
+    app: &ArchitectApp,
+    templates: &[TrainingScheduleTemplate],
+    mode: ScheduleMode,
+    cell_idx: usize,
+    lang: Lang,
+    cx: &mut Context<ArchitectApp>,
+) -> AnyElement {
+    let fg = cx.theme().foreground;
+    let muted_fg = cx.theme().muted_foreground;
+    let border = cx.theme().border;
+    let muted_bg = cx.theme().muted;
+
+    let resolved = resolve_template_for_mode(templates, &app.state.season_schedule_rules, mode);
+    let current_id = resolved
+        .map(|t| t.id.clone())
+        .unwrap_or_else(|| app.state.season_schedule_rules.get(mode).to_string());
+    let current_name = resolved
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| current_id.clone());
+
+    let (src_lbl, src_tone) = resolved
+        .map(|t| source_badge(t.source, lang))
+        .unwrap_or((l(lang, "Predef.", "Preset"), BadgeTone::Muted));
+    let (scp_lbl, scp_tone) = resolved
+        .map(|t| scope_badge(t, lang))
+        .unwrap_or((l(lang, "Janela Calendário", "Calendar Window"), BadgeTone::Muted));
+
+    let tpls_prev = templates.to_vec();
+    let cur_prev = current_id.clone();
+    let prev_btn = Button::new(("season-rule-prev", cell_idx))
+        .outline()
+        .xsmall()
+        .label("‹")
+        .tooltip(l(lang, "Horário anterior", "Previous schedule"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(next_id) = step_template_for_mode(&tpls_prev, &cur_prev, mode, false) {
+                this.state.season_schedule_rules.set(mode, next_id);
+                this.state.persist();
+                cx.notify();
+            }
+        }));
+
+    let tpls_next = templates.to_vec();
+    let cur_next = current_id.clone();
+    let next_btn = Button::new(("season-rule-next", cell_idx))
+        .outline()
+        .xsmall()
+        .label("›")
+        .tooltip(l(lang, "Horário seguinte", "Next schedule"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(next_id) = step_template_for_mode(&tpls_next, &cur_next, mode, true) {
+                this.state.season_schedule_rules.set(mode, next_id);
+                this.state.persist();
+                cx.notify();
+            }
+        }));
+
+    let menu_items: Vec<(String, String, bool)> = templates
+        .iter()
+        .map(|tpl| {
+            let (s_lbl, _) = source_badge(tpl.source, lang);
+            let label = format!("[{s_lbl}] {}", tpl.name);
+            (tpl.id.clone(), label, tpl.id == current_id)
+        })
+        .collect();
+    let menu_items_rc = Rc::new(menu_items);
+    let entity = cx.entity();
+
+    let picker_btn = Button::new(("season-rule-pick", cell_idx))
+        .outline()
+        .xsmall()
+        .flex_1()
+        .min_w_0()
+        .justify_between()
+        .dropdown_caret(true)
+        .label(current_name)
+        .dropdown_menu(move |mut menu, _, _| {
+            menu = menu.scrollable(true).max_h(px(360.0)).min_w(px(260.0));
+            for (tpl_id, label, checked) in menu_items_rc.iter() {
+                let entity = entity.clone();
+                let id_owned = tpl_id.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(*checked)
+                        .on_click(move |_, _, cx| {
+                            let id_val = id_owned.clone();
+                            entity.update(cx, |this, cx| {
+                                this.state.season_schedule_rules.set(mode, id_val);
+                                this.state.persist();
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    div()
+        .v_flex()
+        .flex_1()
+        .min_w(px(280.0))
+        .gap(px(6.0))
+        .p_2()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(border)
+        .bg(with_alpha(muted_bg, 0.55))
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(fg)
+                        .child(week_type_label(mode, lang)),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(badge_pill(src_lbl, src_tone, cx))
+                        .child(badge_pill(scp_lbl, scp_tone, cx)),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .min_w_0()
+                .child(prev_btn)
+                .child(picker_btn)
+                .child(next_btn),
+        )
+        .when(resolved.is_none(), |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(l(lang, "Sem modelos disponíveis", "No templates available")),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_season_planner_card(
+    app: &ArchitectApp,
+    plan: &OptimizedTrainingPlan,
+    lang: Lang,
+    cx: &mut Context<ArchitectApp>,
+) -> AnyElement {
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
+    let templates = app.state.combined_schedule_templates(plan);
+
+    let season_plan: Vec<SeasonWeekPlan> = app
+        .state
+        .training_season_scan
+        .as_ref()
+        .map(|scan| {
+            let end_date = derive_season_end_date(scan);
+            plan_season_schedules(
+                &scan.current_date,
+                &end_date,
+                &scan.fixtures,
+                &app.state.season_schedule_rules,
+                &templates,
+            )
+        })
+        .unwrap_or_default();
+
+    let scan_btn = fm_button(
+        app,
+        "training-scan-season",
+        l(
+            lang,
+            "Analisar Horários e Jogos FM",
+            "Scan FM Schedules & Fixtures",
+        ),
+        l(
+            lang,
+            "Lê os horários do FM27 (personalizados e predefinidos) e os jogos da época.",
+            "Reads FM27's custom & built-in training schedules and season fixtures.",
+        ),
+        any_busy,
+        |this, cx| spawn_scan_season_schedules(this, cx),
+        cx,
+    );
+
+    let import_btn = Button::new("training-import-json")
+        .outline()
+        .small()
+        .label(l(lang, "Importar JSON", "Import JSON"))
+        .tooltip(l(
+            lang,
+            "Importa modelos de horários semanais (7×3) de um ficheiro JSON.",
+            "Import weekly training schedule templates (7×3 grid) from a JSON file.",
+        ))
+        .on_click(cx.listener(|this, _, _, cx| import_schedules_from_json(this, cx)));
+
+    let plan_for_export = plan.clone();
+    let export_btn = Button::new("training-export-json")
+        .outline()
+        .small()
+        .label(l(lang, "Exportar JSON", "Export JSON"))
+        .tooltip(l(
+            lang,
+            "Exporta horários em grelha (importados e predefinições App Meta) para JSON.",
+            "Export grid-backed schedules (imported and App Meta presets) to JSON.",
+        ))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            export_schedules_to_json(this, &plan_for_export, cx);
+        }));
+
+    let ready = bridge_ready(&app.state.bridge_status);
+    let can_apply_season = ready && !season_plan.is_empty();
+    let season_plan_for_btn = season_plan.clone();
+    let templates_for_btn = templates.clone();
+    let apply_season_tip = if !ready {
+        bridge_off_reason(&app.state.bridge_status, lang).to_string()
+    } else if season_plan.is_empty() {
+        l(
+            lang,
+            "Analise primeiro os horários e jogos do FM27 para gerar as semanas da época.",
+            "Scan FM27 schedules and fixtures first to generate the season weeks.",
+        )
+        .to_string()
+    } else {
+        l(
+            lang,
+            "Aplica o horário escolhido a cada semana da época no FM27.",
+            "Applies the chosen schedule to each planned week of the season in FM27.",
+        )
+        .to_string()
+    };
+
+    let apply_season_btn = Button::new("training-apply-season")
+        .small()
+        .label(format!(
+            "● {}",
+            l(lang, "Aplicar Época no FM", "Apply All Season in FM")
+        ))
+        .toggle_style(can_apply_season)
+        .loading(app.state.training_season_busy)
+        .disabled(any_busy || (ready && season_plan.is_empty()))
+        .tooltip(apply_season_tip)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !bridge_ready(&this.state.bridge_status) {
+                this.section = NavSection::Settings;
+                cx.notify();
+                return;
+            }
+            spawn_apply_season_schedules(
+                this,
+                season_plan_for_btn.clone(),
+                templates_for_btn.clone(),
+                cx,
+            );
+        }));
+
+    let fg = cx.theme().foreground;
+    let muted_fg = cx.theme().muted_foreground;
+    let border = cx.theme().border;
+    let muted_bg = cx.theme().muted;
+
+    let actions_row = div()
+        .h_flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .w_full()
+        .min_w_0()
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(scan_btn)
+                .child(import_btn)
+                .child(export_btn),
+        )
+        .child(apply_season_btn);
+
+    let rules_grid = div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_stretch()
+                .gap_2()
+                .child(render_week_type_selector(
+                    app,
+                    &templates,
+                    ScheduleMode::PreSeason,
+                    0,
+                    lang,
+                    cx,
+                ))
+                .child(render_week_type_selector(
+                    app,
+                    &templates,
+                    ScheduleMode::NoMatch,
+                    1,
+                    lang,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_stretch()
+                .gap_2()
+                .child(render_week_type_selector(
+                    app,
+                    &templates,
+                    ScheduleMode::OneMatch,
+                    2,
+                    lang,
+                    cx,
+                ))
+                .child(render_week_type_selector(
+                    app,
+                    &templates,
+                    ScheduleMode::TwoMatches,
+                    3,
+                    lang,
+                    cx,
+                )),
+        );
+
+    let mut body = div()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .child(actions_row)
+        .when_some(app.state.training_season_status.as_ref(), |d, status| {
+            d.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(border)
+                    .bg(muted_bg)
+                    .text_xs()
+                    .text_color(fg)
+                    .child(status.clone()),
+            )
+        })
+        .child(rules_grid);
+
+    if let Some(scan) = app.state.training_season_scan.as_ref() {
+        let mut pre_cnt = 0usize;
+        let mut no_cnt = 0usize;
+        let mut one_cnt = 0usize;
+        let mut two_cnt = 0usize;
+        for wk in &season_plan {
+            match wk.mode {
+                ScheduleMode::PreSeason => pre_cnt += 1,
+                ScheduleMode::NoMatch => no_cnt += 1,
+                ScheduleMode::OneMatch => one_cnt += 1,
+                ScheduleMode::TwoMatches => two_cnt += 1,
+            }
+        }
+
+        let summary_text = match lang {
+            Lang::Pt => format!(
+                "{} semanas: {} Pré-Época · {} Sem Jogo · {} 1 Jogo · {} 2+ Jogos",
+                season_plan.len(),
+                pre_cnt,
+                no_cnt,
+                one_cnt,
+                two_cnt
+            ),
+            Lang::En => format!(
+                "{} weeks: {} Pre-Season · {} No Match · {} 1-Match · {} 2-Match",
+                season_plan.len(),
+                pre_cnt,
+                no_cnt,
+                one_cnt,
+                two_cnt
+            ),
+        };
+
+        let mut list = div()
+            .id("training-season-weeks-list")
+            .v_flex()
+            .w_full()
+            .min_w_0()
+            .max_h(px(170.0))
+            .overflow_y_scroll()
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(border);
+
+        if season_plan.is_empty() {
+            list = list.child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(l(
+                        lang,
+                        "Nenhuma semana planeada: abra Calendário/Jogos no FM27 e volte a analisar.",
+                        "No weeks planned yet: open Schedule/Fixtures in FM27 and rescan.",
+                    )),
+            );
+        } else {
+            for (idx, wk) in season_plan.iter().enumerate() {
+                let (m_lbl, m_tone) = week_mode_short_badge(wk.mode, lang);
+                let match_summary = if wk.match_labels.is_empty() {
+                    "—".to_string()
+                } else {
+                    wk.match_labels.join(" · ")
+                };
+                list = list.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py(px(4.0))
+                        .when(idx > 0, |d| d.border_t_1().border_color(border))
+                        .child(
+                            div()
+                                .w(px(78.0))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(wk.week_start.clone()),
+                        )
+                        .child(div().flex_shrink_0().child(badge_pill(m_lbl, m_tone, cx)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .truncate()
+                                .child(match_summary),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(210.0))
+                                .min_w(px(100.0))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(fg)
+                                .truncate()
+                                .child(wk.template_name.clone()),
+                        ),
+                );
+            }
+        }
+
+        body = body
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(summary_text),
+                    )
+                    .when(!scan.is_complete, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(l(
+                                    lang,
+                                    "Dica: abra Calendário / Jogos no FM27 uma vez e volte a analisar para a época completa.",
+                                    "Tip: open Schedule/Fixtures in FM27 once and rescan for full season.",
+                                )),
+                        )
+                    }),
+            )
+            .child(list);
+    } else {
+        body = body.child(
+            div()
+                .p_2()
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(border)
+                .bg(with_alpha(muted_bg, 0.4))
+                .text_xs()
+                .text_color(muted_fg)
+                .child(l(
+                    lang,
+                    "Clique em \"Analisar Horários e Jogos FM\" (com Calendário / Jogos aberto no FM27 para ler toda a época) ou em \"Importar JSON\" para adicionar horários personalizados.",
+                    "Click \"Scan FM Schedules & Fixtures\" (with Schedule / Fixtures open in FM27 to scan the whole season) or \"Import JSON\" to add custom schedules.",
+                )),
+        );
+    }
+
+    collapsible_card(
+        "training-card-season",
+        l(
+            lang,
+            "Planeamento da Época e Biblioteca de Horários",
+            "Season Schedule Planner & Library",
+        ),
+        None,
+        app.state.is_panel_collapsed("training-season"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("training-season");
+            cx.notify();
+        }),
+        body,
+        cx,
+    )
+    .into_any_element()
 }
 
 fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
@@ -329,8 +1421,8 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                     total.notes.push(
                         l(
                             lang,
-                            "Calendário: abra Treino › Calendário no FM27 para aplicar a semana.",
-                            "Calendar: open Training › Calendar in FM27 to apply the weekly schedule.",
+                            "Calendário: calendário semanal indisponível no FM27 (abra Treino › Calendário uma vez se necessário).",
+                            "Calendar: weekly calendar unavailable in FM27 (open Training › Calendar once if needed).",
                         )
                         .to_string(),
                     );
@@ -790,16 +1882,17 @@ fn render_week_card(
         );
     }
 
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let apply_week_btn = fm_button(
         app,
         "training-apply-week",
         l(lang, "Aplicar Semana no FM", "Apply Week in FM"),
         l(
             lang,
-            "Lê o calendário do FM27 (Treino › Calendário) e aplica a próxima semana editável.",
-            "Reads FM27's calendar (Training › Calendar) and applies the next editable week.",
+            "Lê o calendário do FM27 (com alternativa da vista geral de 2 semanas) e aplica a próxima semana editável com confirmação.",
+            "Reads FM27's live calendar (with 2-week overview fallback) and applies the next editable week with read-back confirmation.",
         ),
-        app.training_ui.bridge_running,
+        any_busy,
         |this, cx| spawn_apply_week(this, cx),
         cx,
     );
@@ -921,6 +2014,7 @@ fn render_rest_card(
     cx: &mut Context<ArchitectApp>,
 ) -> AnyElement {
     let rules_for_btn = plan.rest_rules.clone();
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let apply_rest_btn = fm_button(
         app,
         "training-apply-rest",
@@ -930,7 +2024,7 @@ fn render_rest_card(
             "Define os 5 escalões de intensidade de descanso no FM27.",
             "Applies all 5 rest/condition intensity tiers in FM27.",
         ),
-        app.training_ui.bridge_running,
+        any_busy,
         move |this, cx| spawn_apply_rest(this, rules_for_btn.clone(), cx),
         cx,
     );
@@ -1011,6 +2105,7 @@ fn render_coaches_card(
     lang: Lang,
     cx: &mut Context<ArchitectApp>,
 ) -> AnyElement {
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let scan_btn = fm_button(
         app,
         "training-scan-coaches",
@@ -1024,7 +2119,7 @@ fn render_coaches_card(
             "Lê a equipa técnica no FM27 e calcula a distribuição ideal pelas 9 categorias.",
             "Reads your live coaching staff from FM27 and optimizes all 9 categories.",
         ),
-        app.training_ui.bridge_running,
+        any_busy,
         |this, cx| spawn_scan_coaches(this, cx),
         cx,
     );
@@ -1040,7 +2135,7 @@ fn render_coaches_card(
                 "Aplica no FM27 apenas as alterações propostas para equilibrar as categorias.",
                 "Applies the proposed coach assignment diff in FM27.",
             ),
-            app.training_ui.bridge_running,
+            any_busy,
             |this, cx| spawn_apply_coaches(this, cx),
             cx,
         )
@@ -1232,6 +2327,7 @@ fn render_indiv_card(
             this.training_ui.full_squad = true;
             cx.notify();
         }));
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let apply_indiv_btn = (!visible_owned.is_empty()).then(|| {
         fm_button(
             app,
@@ -1242,7 +2338,7 @@ fn render_indiv_card(
                 "Aplica papel, foco adicional e intensidade nos jogadores visíveis no FM27.",
                 "Applies role training, additional focus, and intensity for the visible players in FM27.",
             ),
-            app.training_ui.bridge_running,
+            any_busy,
             move |this, cx| {
                 spawn_apply_individual(this, visible_owned.clone(), squad_owned.clone(), cx);
             },
@@ -1500,6 +2596,7 @@ fn render_mentoring_card(
     lang: Lang,
     cx: &mut Context<ArchitectApp>,
 ) -> AnyElement {
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let apply_mentoring_btn = fm_button(
         app,
         "training-apply-mentoring",
@@ -1509,7 +2606,7 @@ fn render_mentoring_card(
             "Substitui os grupos de mentoria ativos no FM27 pelos grupos recomendados.",
             "Replaces active mentoring groups in FM27 with the recommended groups.",
         ),
-        app.training_ui.bridge_running,
+        any_busy,
         |this, cx| spawn_apply_mentoring(this, cx),
         cx,
     );
@@ -1709,16 +2806,17 @@ pub fn render_training(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
     let audit = audit_tactic(tactic, squad, lang);
     let plan = optimize_training(tactic, squad, &audit, app.training_ui.mode, lang);
 
+    let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let apply_all_btn = fm_button(
         app,
         "training-apply-all",
         l(lang, "Aplicar Tudo no FM", "Apply All in FM"),
         l(
             lang,
-            "Aplica descanso, treino individual, mentoria, treinadores e calendário semanal (se aberto) no FM27.",
-            "Applies rest rules, individual training, mentoring, live coach optimization, and weekly calendar (if open) in FM27.",
+            "Aplica descanso, treino individual, mentoria, treinadores e calendário semanal (se disponível) no FM27.",
+            "Applies rest rules, individual training, mentoring, live coach optimization, and weekly calendar (if available) in FM27.",
         ),
-        app.training_ui.bridge_running,
+        any_busy,
         |this, cx| spawn_apply_all(this, cx),
         cx,
     );
@@ -1784,6 +2882,7 @@ pub fn render_training(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
         .when_some(app.training_ui.last_result.as_ref(), |d, res| {
             d.child(render_result_banner(res, lang, cx))
         })
+        .child(render_season_planner_card(app, &plan, lang, cx))
         .child(row1)
         .child(row2)
         .child(render_indiv_card(app, &plan, lang, cx))
@@ -1792,7 +2891,10 @@ pub fn render_training(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
 
 #[cfg(test)]
 mod tests {
-    use super::{next_editable_week, visible_individual_recs};
+    use super::{
+        derive_season_end_date, next_editable_week, parse_season_month_end_ymd,
+        step_template_for_mode, visible_individual_recs,
+    };
     use crate::state::{AppState, NavSection};
     use crate::ArchitectApp;
     use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions};
@@ -1804,8 +2906,9 @@ mod tests {
     use ta_core::planning::optimize_training;
     use ta_core::types::{
         BridgeCalendarDay, BridgeCalendarSlot, BridgeCoachAssignments, BridgeCoachCategory,
-        BridgeCoachEntry, BridgeTrainingApplySummary, CoachAssignmentPlan, CoachCategoryChange,
-        Lang, ScheduleMode,
+        BridgeCoachEntry, BridgeFmSchedule, BridgeSeasonFixture, BridgeSeasonScan,
+        BridgeTrainingApplySummary, CoachAssignmentPlan, CoachCategoryChange, Lang, ScheduleMode,
+        ScheduleTemplateSource, TrainingScheduleTemplate,
     };
 
     #[test]
@@ -1847,6 +2950,76 @@ mod tests {
         assert_eq!(xi.len(), 11);
         assert!(xi.iter().all(|r| r.is_starter));
         assert_eq!(all.len(), squad.len());
+    }
+
+    #[test]
+    fn season_month_end_and_cycle_helpers_behave_cleanly() {
+        assert_eq!(
+            parse_season_month_end_ymd("May 2027").as_deref(),
+            Some("2027-05-31")
+        );
+        assert_eq!(
+            parse_season_month_end_ymd("Fevereiro 2028").as_deref(),
+            Some("2028-02-29")
+        );
+        assert_eq!(
+            parse_season_month_end_ymd("Fevereiro 2027").as_deref(),
+            Some("2027-02-28")
+        );
+
+        let scan = BridgeSeasonScan {
+            current_date: "2026-07-10".into(),
+            season_months: vec!["July 2026".into(), "May 2027".into()],
+            fixtures: vec![BridgeSeasonFixture {
+                date: "2027-06-05".into(),
+                comp_id: 1,
+                comp_name: "Cup Final".into(),
+                is_friendly: false,
+                home_team_id: 10,
+                away_team_id: 20,
+            }],
+            is_complete: true,
+        };
+        assert_eq!(derive_season_end_date(&scan), "2027-06-05");
+
+        let tpls = vec![
+            TrainingScheduleTemplate {
+                id: "fm:builtin:1".into(),
+                name: "Builtin 1M".into(),
+                category: "General".into(),
+                source: ScheduleTemplateSource::FmBuiltin,
+                fm_schedule: None,
+                grid: None,
+                recommended_mode: Some(ScheduleMode::OneMatch),
+            },
+            TrainingScheduleTemplate {
+                id: "fm:custom:2".into(),
+                name: "Custom 1M".into(),
+                category: "Custom".into(),
+                source: ScheduleTemplateSource::FmCustom,
+                fm_schedule: None,
+                grid: None,
+                recommended_mode: Some(ScheduleMode::OneMatch),
+            },
+            TrainingScheduleTemplate {
+                id: "preset:meta_1match".into(),
+                name: "Meta 1 Match".into(),
+                category: "App Meta".into(),
+                source: ScheduleTemplateSource::AppPreset,
+                fm_schedule: None,
+                grid: Some([[300; 3]; 7]),
+                recommended_mode: Some(ScheduleMode::OneMatch),
+            },
+        ];
+        // Custom matching mode comes first in cycle order; stepping forward & back wraps cleanly.
+        assert_eq!(
+            step_template_for_mode(&tpls, "fm:custom:2", ScheduleMode::OneMatch, true).as_deref(),
+            Some("fm:builtin:1")
+        );
+        assert_eq!(
+            step_template_for_mode(&tpls, "fm:custom:2", ScheduleMode::OneMatch, false).as_deref(),
+            Some("preset:meta_1match")
+        );
     }
 
     #[gpui_kit::test]
@@ -1892,6 +3065,67 @@ mod tests {
                         app.section = NavSection::Training;
                         app.training_ui.mode = mode;
                         app.training_ui.full_squad = idx % 2 == 1;
+                        app.state.training_fm_schedules = vec![
+                            BridgeFmSchedule {
+                                uid: 901,
+                                name: "Custom Gegenpress".into(),
+                                category: "Custom".into(),
+                                is_custom: true,
+                                builtin_cat_id: 7,
+                                match_variant: 1,
+                                sub_variant: 0,
+                                description: None,
+                            },
+                            BridgeFmSchedule {
+                                uid: 101,
+                                name: "Attacking (1 Match)".into(),
+                                category: "Attacking".into(),
+                                is_custom: false,
+                                builtin_cat_id: 1,
+                                match_variant: 1,
+                                sub_variant: 0,
+                                description: None,
+                            },
+                        ];
+                        app.state.imported_schedules = vec![TrainingScheduleTemplate {
+                            id: "json:imported-wk".into(),
+                            name: "Imported JSON Week".into(),
+                            category: "Imported".into(),
+                            source: ScheduleTemplateSource::ImportedJson,
+                            fm_schedule: None,
+                            grid: Some([[300; 3]; 7]),
+                            recommended_mode: Some(ScheduleMode::NoMatch),
+                        }];
+                        app.state.training_season_scan = if idx % 2 == 0 {
+                            Some(BridgeSeasonScan {
+                                current_date: "2026-07-13".into(),
+                                season_months: vec!["July 2026".into(), "August 2026".into()],
+                                fixtures: vec![
+                                    BridgeSeasonFixture {
+                                        date: "2026-07-18".into(),
+                                        comp_id: 1,
+                                        comp_name: "Friendly".into(),
+                                        is_friendly: true,
+                                        home_team_id: 10,
+                                        away_team_id: 20,
+                                    },
+                                    BridgeSeasonFixture {
+                                        date: "2026-08-08".into(),
+                                        comp_id: 2,
+                                        comp_name: "Premier League".into(),
+                                        is_friendly: false,
+                                        home_team_id: 10,
+                                        away_team_id: 30,
+                                    },
+                                ],
+                                is_complete: idx == 0,
+                            })
+                        } else {
+                            None
+                        };
+                        app.state.training_season_status = Some(
+                            "Loaded 1 custom + 1 built-in FM schedules · 2 season fixtures".into(),
+                        );
                         app.training_ui.last_result = Some(BridgeTrainingApplySummary {
                             section: "Training".into(),
                             applied: 5,

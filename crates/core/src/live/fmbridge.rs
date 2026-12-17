@@ -7,15 +7,16 @@
 
 use crate::types::{
     Attr, AttrLookup, BridgeCalendarDay, BridgeCalendarSlot, BridgeCoachAssignments,
-    BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFocusArea,
-    BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest, BridgeLivePerson,
+    BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFmSchedule,
+    BridgeFocusArea, BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest, BridgeLivePerson,
     BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption, BridgeRoutineSlot,
-    BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeShortlistResult,
-    BridgeSlot, BridgeSquadResult, BridgeStatus, BridgeTacticSlotInfo, BridgeTacticState,
-    BridgeTrainingApplySummary, BridgeTransport, BridgeXiResult, CalendarSlotEdit,
-    CoachAssignmentPlan, Foot, IndividualTrainingRec, Lang, MentoringGroupRec, Player, PlayerMeta,
-    PosGroup, RestConditionRule, SetPiecePlan, ShortlistEntry, SlotAssignment, Tactic,
-    TrainingIntensity,
+    BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeSeasonApplySummary,
+    BridgeSeasonFixture, BridgeSeasonScan, BridgeShortlistResult, BridgeSlot, BridgeSquadResult,
+    BridgeStatus, BridgeTacticSlotInfo, BridgeTacticState, BridgeTrainingApplySummary,
+    BridgeTransport, BridgeXiResult, CalendarSlotEdit, CoachAssignmentPlan, Foot,
+    IndividualTrainingRec, Lang, MentoringGroupRec, Player, PlayerMeta, PosGroup,
+    RestConditionRule, SeasonWeekPlan, SetPiecePlan, ShortlistEntry, SlotAssignment, Tactic,
+    TrainingIntensity, TrainingScheduleTemplate,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -88,11 +89,13 @@ impl FmbIds {
     pub const PAIR_TYPE_PLAYER_TRAINING: i64 = 77;
     pub const PAIR_TYPE_MENTORING_GROUP: i64 = 65;
     pub const PAIR_TYPE_CALENDAR: i64 = 9;
+    pub const PAIR_TYPE_CUSTOM_SCHEDULE: i64 = 26;
     pub const PAIR_PT_PLAYER_KEY: i64 = 1_348_825_715;
     pub const PAIR_PT_FLAG_KEY: i64 = 1_416_196_963;
     pub const PAIR_PT_FLAG_VAL: i64 = 1;
     pub const PAIR_MG_GROUP_KEY: i64 = 1_835_493_732;
     pub const PAIR_CAL_MODE_KEY: i64 = 825_241_632;
+    pub const PAIR_CAL_MODE_GENERAL: i64 = 0;
     pub const PAIR_CAL_MODE_TRAINING: i64 = 1;
 
     // ---- Top-level properties & events ----
@@ -119,8 +122,11 @@ impl FmbIds {
     pub const REF_MENTORING_GROUP: &'static str = "FM.UI.MentoringGroupReference";
     pub const REF_TACTIC: &'static str = "FM.UI.TeamTacticReference";
     pub const REF_CALENDAR: &'static str = "FM.UI.CalendarReference";
+    pub const REF_CUSTOM_SCHEDULE: &'static str = "FM.UI.CustomTrainingScheduleReference";
     pub const REF_PERSON: &'static str = "FM.UI.PersonReference";
     pub const REF_TEAM: &'static str = "FM.UI.TeamReference";
+    pub const REF_COMP: &'static str = "FM.UI.CompReference";
+    pub const REF_FIXTURE: &'static str = "FM.UI.FixtureReference";
     pub const REF_SCOUTING_INFO: &'static str = "FM.UI.ScoutingInfoReference";
 
     pub const REF_TEAM_TRAINING_MANAGER: i64 = 1_348_620_377;
@@ -402,12 +408,15 @@ impl FmbIds {
 
     // ---- Team & Fixture ----
     pub const TEAM_NEXT_FIXTURE: i64 = 1_852_130_921;
+    pub const TEAM_FIXTURE_LIST: i64 = 1_413_904_460;
     pub const TEAM_PLAYERS: i64 = 926_359_584;
     pub const TEAM_NAME: i64 = 1_851_878_757;
 
     pub const FIXTURE_OPP: i64 = 1_717_663_572;
     pub const FIXTURE_US: i64 = 1_718_119_764;
     pub const FIXTURE_DATE: i64 = 1_717_859_429;
+    pub const FIXTURE_PROP_DATE: i64 = 1_717_859_429;
+    pub const FIXTURE_PROP_COMP: i64 = 1_668_246_896;
 
     // ---- Person / Live Squad ----
     pub const PERSON_NAME: i64 = 1_851_878_757;
@@ -677,8 +686,24 @@ impl FmbIds {
     pub const MG_EV_RENAME: i64 = 74;
     pub const MG_EV_CLEAR_CACHE: i64 = 1_886_810_230;
 
-    // ---- Training: Weekly Calendar (`CalendarReference` + `TeamTrainingReference`) ----
+    // ---- Training: Weekly Calendar & Schedule Library (`CalendarReference` + `CustomTrainingScheduleReference`) ----
     pub const CAL_PROP_DAYS: i64 = 1_129_607_749;
+    pub const CAL_PROP_MONTHS: i64 = 1_769_027_937;
+    pub const CAL_PROP_WEEKS_OVERVIEW: i64 = 1_769_563_753;
+    pub const CAL_PROP_MONTH_WEEKS: i64 = 1_665_751_128;
+    pub const CAL_WEEK_DAY_KEYS: [i64; 7] = [
+        1_634_156_874,
+        1_647_863_621,
+        1_145_392_971,
+        894_134_647,
+        896_222_262,
+        1_467_305_014,
+        927_363_683,
+    ];
+    pub const CAL_WEEK_KEY_START_DATE: i64 = 1_415_080_048;
+    pub const CAL_WEEK_KEY_SCHED_NAME: i64 = 1_265_135_697;
+    pub const CAL_GENERAL_KIND_FIRST_TEAM_MATCH: i32 = 0;
+
     pub const TR_PROP_CURRENT_WEEK_STRINGS: i64 = 1_715_882_822;
     pub const TR_PROP_PHASE: i64 = 911_159_367;
     pub const TR_PROP_RATING: i64 = 863_266_631;
@@ -703,6 +728,26 @@ impl FmbIds {
     pub const CAL_EV_CONFIRM_SESSION: i64 = 3_824_478_846;
     pub const CAL_EV_COMMIT_WEEK: i64 = 4_108_082_463;
     pub const CAL_EV_CANCEL_WEEK: i64 = 4_108_082_471;
+    pub const CAL_EV_CONFIRM_SCHEDULE: i64 = 1_632_595_570;
+
+    pub const CAL_SCHED_KEY_CONTROL: i64 = 1_832_409_396;
+    pub const CAL_SCHED_KEY_MANAGER_CTRL: i64 = 1_986_096_245;
+    pub const CAL_SCHED_KEY_STAFF_REF: i64 = 1_313_885_274;
+    pub const CAL_SCHED_KEY_NULL_SLOT: i64 = 1_698_255_955;
+    pub const CAL_SCHED_KEY_DESCRIPTOR: i64 = 1_702_257_780;
+    pub const CAL_SCHED_NO_STAFF_ID: i64 = -8_388_609;
+
+    pub const SCHED_PROP_ALL_LIST: i64 = 2_004_448_103;
+    pub const SCHED_KEY_HEADER: i64 = 1_383_036_740;
+    pub const SCHED_KEY_CHILDREN: i64 = 876_950_356;
+    pub const SCHED_KEY_TYPE: i64 = 1_954_115_685;
+    pub const SCHED_KEY_IS_CUSTOM: i64 = 1_886_745_411;
+    pub const SCHED_KEY_BUILTIN_CAT: i64 = 1_953_723_504;
+    pub const SCHED_KEY_MATCH_COUNT: i64 = 1_953_713_495;
+    pub const SCHED_KEY_SUB_VARIANT: i64 = 1_953_715_785;
+    pub const SCHED_KEY_UID: i64 = 1_970_170_212;
+    pub const SCHED_KEY_DESC: i64 = 1_953_719_397;
+    pub const SCHED_KEY_NAME: i64 = 1_851_878_757;
 
     // ---- Pair-string builders (no raw IDs outside `FmbIds`) ----
 
@@ -778,6 +823,40 @@ impl FmbIds {
             Self::REF_CALENDAR_TEAM,
             c.team
         )
+    }
+
+    pub fn calendar_general_pairs(c: BridgeContext) -> String {
+        format!(
+            "{}={};{}={};{}={};{}={};{}={}",
+            Self::PAIR_CAL_MODE_KEY,
+            Self::PAIR_CAL_MODE_GENERAL,
+            Self::PAIR_TYPE_KEY,
+            Self::PAIR_TYPE_CALENDAR,
+            Self::PAIR_SESSION_KEY,
+            Self::PAIR_SESSION_DEFAULT,
+            Self::REF_CALENDAR_MANAGER,
+            c.manager,
+            Self::REF_CALENDAR_TEAM,
+            c.team
+        )
+    }
+
+    pub fn custom_schedule_pairs(c: BridgeContext) -> String {
+        format!(
+            "{}={};{}={};{}={};{}={}",
+            Self::PAIR_TYPE_KEY,
+            Self::PAIR_TYPE_CUSTOM_SCHEDULE,
+            Self::PAIR_SESSION_KEY,
+            Self::PAIR_SESSION_DEFAULT,
+            Self::REF_CALENDAR_MANAGER,
+            c.manager,
+            Self::REF_CALENDAR_TEAM,
+            c.team
+        )
+    }
+
+    pub fn comp_pairs(comp_id: i64) -> String {
+        Self::team_pairs(comp_id)
     }
 
     pub fn sp_pairs(c: BridgeContext) -> String {
@@ -3728,7 +3807,78 @@ impl<T: BridgeTransport> FmbClient<T> {
         out
     }
 
-    /// Read FM27's live weekly training calendar (`READAT auto FM.UI.CalendarReference|<pairs>|1129607749`).
+    fn parse_calendar_day(d: &Value) -> Option<BridgeCalendarDay> {
+        if d.is_null() {
+            return None;
+        }
+        let date = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DATE));
+        let day_name = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DAY_NAME));
+        let flag_match =
+            Self::bool_val(Self::field(Some(d), FmbIds::CAL_KEY_IS_MATCH)).unwrap_or(false);
+
+        let mut any_match_slot = false;
+        let mut slots = Vec::new();
+        for (idx, s) in Self::items(Self::field(Some(d), FmbIds::CAL_KEY_SLOTS))
+            .into_iter()
+            .enumerate()
+        {
+            let slot_idx = Self::num_i32(
+                Self::field(Some(s), FmbIds::CAL_KEY_SLOT_IDX),
+                idx as i32,
+            );
+            let can_edit = Self::bool_val(Self::field(Some(s), FmbIds::CAL_KEY_SLOT_CAN_EDIT))
+                .unwrap_or(false);
+            let session_id_opt = Self::num_i64(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_ID))
+                .and_then(|n| i32::try_from(n).ok());
+            let session_name = Self::text(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_NAME));
+            let category_id = Self::num_i32(Self::field(Some(s), FmbIds::CAL_KEY_CAT_ID), -1);
+
+            let match_team = Self::field(Some(s), FmbIds::CAL_KEY_MATCH_TEAM);
+            let has_match_team = match match_team {
+                Some(v) if !v.is_null() => {
+                    if v.get("pairs").is_some() {
+                        Self::pair_opt(Some(v), FmbIds::KEY_PERSON_ID).unwrap_or(1) != 0
+                    } else {
+                        true
+                    }
+                }
+                _ => false,
+            };
+            let slot_kind = Self::num_i32(Self::field(Some(s), FmbIds::CAL_KEY_SLOT_KIND), 0);
+            let has_opponent = Self::field(Some(s), FmbIds::CAL_KEY_SLOT_OPPONENT)
+                .is_some_and(|v| !v.is_null());
+            let locked_match = !can_edit && session_id_opt.is_none() && !session_name.is_empty();
+            if has_match_team
+                || slot_kind == FmbIds::CAL_SLOT_KIND_MATCH
+                || has_opponent
+                || locked_match
+            {
+                any_match_slot = true;
+            }
+
+            slots.push(BridgeCalendarSlot {
+                slot_idx,
+                can_edit,
+                session_id: session_id_opt.unwrap_or(-1),
+                session_name,
+                category_id,
+            });
+        }
+
+        if date.is_empty() && slots.is_empty() {
+            return None;
+        }
+
+        Some(BridgeCalendarDay {
+            date,
+            day_name,
+            is_match_day: flag_match || any_match_slot,
+            slots,
+        })
+    }
+
+    /// Read FM27's live weekly training calendar (`READAT auto CalendarReference|1129607749`,
+    /// falling back to plain `READ CalendarReference|1769563753` when Training › Calendar is closed).
     pub fn read_training_calendar(
         &mut self,
         c: BridgeContext,
@@ -3741,86 +3891,47 @@ impl<T: BridgeTransport> FmbClient<T> {
             )
             .to_string();
         let calendar_err = || BridgeError::State(calendar_err_msg.clone());
-        let res = match self.read_at(
+
+        let mut days = Vec::new();
+        match self.read_at(
             &[("CalendarReference", &pairs, FmbIds::CAL_PROP_DAYS)],
             Some("auto"),
         ) {
-            Ok(v) => v,
-            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
-            Err(_) => return Err(calendar_err()),
-        };
-        let Some(raw_days) = res.first().and_then(|v| v.as_ref()) else {
-            return Err(calendar_err());
-        };
-        let mut days = Vec::new();
-        for d in Self::items(Some(raw_days)) {
-            let date = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DATE));
-            let day_name = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DAY_NAME));
-            let flag_match =
-                Self::bool_val(Self::field(Some(d), FmbIds::CAL_KEY_IS_MATCH)).unwrap_or(false);
-
-            let mut any_match_slot = false;
-            let mut slots = Vec::new();
-            for (idx, s) in Self::items(Self::field(Some(d), FmbIds::CAL_KEY_SLOTS))
-                .into_iter()
-                .enumerate()
-            {
-                let slot_idx = Self::num_i32(
-                    Self::field(Some(s), FmbIds::CAL_KEY_SLOT_IDX),
-                    idx as i32,
-                );
-                let can_edit =
-                    Self::bool_val(Self::field(Some(s), FmbIds::CAL_KEY_SLOT_CAN_EDIT))
-                        .unwrap_or(false);
-                let session_id_opt = Self::num_i64(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_ID))
-                    .and_then(|n| i32::try_from(n).ok());
-                let session_name = Self::text(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_NAME));
-                let category_id =
-                    Self::num_i32(Self::field(Some(s), FmbIds::CAL_KEY_CAT_ID), -1);
-
-                let match_team = Self::field(Some(s), FmbIds::CAL_KEY_MATCH_TEAM);
-                let has_match_team = match match_team {
-                    Some(v) if !v.is_null() => {
-                        if v.get("pairs").is_some() {
-                            Self::pair_opt(Some(v), FmbIds::KEY_PERSON_ID).unwrap_or(1) != 0
-                        } else {
-                            true
+            Ok(res) => {
+                if let Some(raw_days) = res.first().and_then(|v| v.as_ref()) {
+                    for d in Self::items(Some(raw_days)) {
+                        if let Some(day) = Self::parse_calendar_day(d) {
+                            days.push(day);
                         }
                     }
-                    _ => false,
-                };
-                let slot_kind = Self::num_i32(Self::field(Some(s), FmbIds::CAL_KEY_SLOT_KIND), 0);
-                let has_opponent = Self::field(Some(s), FmbIds::CAL_KEY_SLOT_OPPONENT)
-                    .is_some_and(|v| !v.is_null());
-                let has_match_name = session_name.contains("Match")
-                    || session_name.contains("vs")
-                    || session_name.to_ascii_lowercase().contains("match");
-                let locked_match =
-                    !can_edit && session_id_opt.is_none() && (has_match_name || !session_name.is_empty());
-                if has_match_team
-                    || slot_kind == FmbIds::CAL_SLOT_KIND_MATCH
-                    || has_opponent
-                    || has_match_name
-                    || locked_match
-                {
-                    any_match_slot = true;
                 }
-
-                slots.push(BridgeCalendarSlot {
-                    slot_idx,
-                    can_edit,
-                    session_id: session_id_opt.unwrap_or(-1),
-                    session_name,
-                    category_id,
-                });
             }
+            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+            Err(_) => {}
+        }
 
-            days.push(BridgeCalendarDay {
-                date,
-                day_name,
-                is_match_day: flag_match || any_match_slot,
-                slots,
-            });
+        if days.is_empty() || days.iter().all(|d| d.slots.is_empty()) {
+            days.clear();
+            let res = match self.read(&[(
+                "CalendarReference",
+                &pairs,
+                FmbIds::CAL_PROP_WEEKS_OVERVIEW,
+            )]) {
+                Ok(v) => v,
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(_) => return Err(calendar_err()),
+            };
+            if let Some(raw_weeks) = res.first().and_then(|v| v.as_ref()) {
+                for w in Self::items(Some(raw_weeks)) {
+                    for &day_key in &FmbIds::CAL_WEEK_DAY_KEYS {
+                        if let Some(day_val) = Self::field(Some(w), day_key) {
+                            if let Some(day) = Self::parse_calendar_day(day_val) {
+                                days.push(day);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if days.is_empty() || days.iter().all(|d| d.slots.is_empty()) {
@@ -4469,7 +4580,63 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(summary)
     }
 
-    /// Apply weekly calendar slot edits, grouped by calendar week (`Begin` -> `Select` + `Confirm` -> `Commit`).
+    fn send_single_slot_edit(
+        &mut self,
+        cal_pairs: &str,
+        null_ref: &Value,
+        date: &str,
+        slot_idx: i32,
+        current_session_id: i32,
+        new_session_id: i32,
+    ) -> Result<(), BridgeError> {
+        let sel_rec = calendar_slot_record(date, slot_idx, current_session_id);
+        if let Err(e) = self.send(
+            FmbIds::CAL_EV_SELECT_SESSION,
+            "CalendarReference",
+            cal_pairs,
+            &sel_rec,
+        ) {
+            let _ = self.send(
+                FmbIds::CAL_EV_CANCEL_WEEK,
+                "CalendarReference",
+                cal_pairs,
+                null_ref,
+            );
+            return Err(e);
+        }
+        self.transport.sleep_ms(100);
+
+        let confirm_rec = dyn_ref(vec![dyn_num(FmbIds::CAL_KEY_SESSION_ID, new_session_id)]);
+        if let Err(e) = self.send(
+            FmbIds::CAL_EV_CONFIRM_SESSION,
+            "CalendarReference",
+            cal_pairs,
+            &confirm_rec,
+        ) {
+            let _ = self.send(
+                FmbIds::CAL_EV_CANCEL_WEEK,
+                "CalendarReference",
+                cal_pairs,
+                null_ref,
+            );
+            return Err(e);
+        }
+        self.transport.sleep_ms(100);
+        Ok(())
+    }
+
+    fn find_calendar_slot<'a>(
+        days: &'a [BridgeCalendarDay],
+        date: &str,
+        slot_idx: i32,
+    ) -> Option<&'a BridgeCalendarSlot> {
+        days.iter()
+            .find(|d| d.date == date)
+            .and_then(|d| d.slots.iter().find(|s| s.slot_idx == slot_idx))
+    }
+
+    /// Apply weekly calendar slot edits, grouped by calendar week (`Begin` -> `Select` + `Confirm` -> `Commit`),
+    /// with best-effort read-back verification and one single-slot retry per unconfirmed slot.
     pub fn apply_calendar_edits(
         &mut self,
         edits: &[CalendarSlotEdit],
@@ -4504,7 +4671,8 @@ impl<T: BridgeTransport> FmbClient<T> {
             let Some(first) = batch.first() else {
                 continue;
             };
-            let begin_rec = calendar_slot_record(&first.date, first.slot_idx, first.current_session_id);
+            let begin_rec =
+                calendar_slot_record(&first.date, first.slot_idx, first.current_session_id);
             self.send(
                 FmbIds::CAL_EV_BEGIN_WEEK_EDIT,
                 "CalendarReference",
@@ -4513,50 +4681,20 @@ impl<T: BridgeTransport> FmbClient<T> {
             )?;
             self.transport.sleep_ms(150);
 
-            for edit in batch {
+            for edit in &batch {
                 done += 1;
                 say(&format!(
                     "{}/{} · {} #{}",
                     done, total, edit.date, edit.slot_idx
                 ));
-                let sel_rec =
-                    calendar_slot_record(&edit.date, edit.slot_idx, edit.current_session_id);
-                if let Err(e) = self.send(
-                    FmbIds::CAL_EV_SELECT_SESSION,
-                    "CalendarReference",
+                self.send_single_slot_edit(
                     &cal_pairs,
-                    &sel_rec,
-                ) {
-                    let _ = self.send(
-                        FmbIds::CAL_EV_CANCEL_WEEK,
-                        "CalendarReference",
-                        &cal_pairs,
-                        &null_ref,
-                    );
-                    return Err(e);
-                }
-                self.transport.sleep_ms(100);
-
-                let confirm_rec = dyn_ref(vec![dyn_num(
-                    FmbIds::CAL_KEY_SESSION_ID,
+                    &null_ref,
+                    &edit.date,
+                    edit.slot_idx,
+                    edit.current_session_id,
                     edit.new_session_id,
-                )]);
-                if let Err(e) = self.send(
-                    FmbIds::CAL_EV_CONFIRM_SESSION,
-                    "CalendarReference",
-                    &cal_pairs,
-                    &confirm_rec,
-                ) {
-                    let _ = self.send(
-                        FmbIds::CAL_EV_CANCEL_WEEK,
-                        "CalendarReference",
-                        &cal_pairs,
-                        &null_ref,
-                    );
-                    return Err(e);
-                }
-                self.transport.sleep_ms(100);
-                summary.applied += 1;
+                )?;
             }
 
             self.send(
@@ -4565,7 +4703,556 @@ impl<T: BridgeTransport> FmbClient<T> {
                 &cal_pairs,
                 &null_ref,
             )?;
-            self.transport.sleep_ms(200);
+            self.transport.sleep_ms(250);
+
+            let Ok(readback) = self.read_training_calendar(c) else {
+                summary.applied += batch.len();
+                continue;
+            };
+
+            let mut retried: Vec<&CalendarSlotEdit> = Vec::new();
+            for edit in &batch {
+                match Self::find_calendar_slot(&readback, &edit.date, edit.slot_idx) {
+                    Some(slot) if slot.session_id != edit.new_session_id => {
+                        let observed = slot.session_id;
+                        let retry_begin =
+                            calendar_slot_record(&edit.date, edit.slot_idx, observed);
+                        self.send(
+                            FmbIds::CAL_EV_BEGIN_WEEK_EDIT,
+                            "CalendarReference",
+                            &cal_pairs,
+                            &retry_begin,
+                        )?;
+                        self.transport.sleep_ms(150);
+                        self.send_single_slot_edit(
+                            &cal_pairs,
+                            &null_ref,
+                            &edit.date,
+                            edit.slot_idx,
+                            observed,
+                            edit.new_session_id,
+                        )?;
+                        self.send(
+                            FmbIds::CAL_EV_COMMIT_WEEK,
+                            "CalendarReference",
+                            &cal_pairs,
+                            &null_ref,
+                        )?;
+                        self.transport.sleep_ms(200);
+                        retried.push(edit);
+                    }
+                    _ => summary.applied += 1,
+                }
+            }
+
+            if !retried.is_empty() {
+                if let Ok(recheck) = self.read_training_calendar(c) {
+                    for edit in retried {
+                        match Self::find_calendar_slot(&recheck, &edit.date, edit.slot_idx) {
+                            Some(slot) if slot.session_id != edit.new_session_id => {
+                                summary.failed += 1;
+                                summary.notes.push(format!(
+                                    "{} #{}: expected {}, observed {}",
+                                    edit.date, edit.slot_idx, edit.new_session_id, slot.session_id
+                                ));
+                            }
+                            _ => summary.applied += 1,
+                        }
+                    }
+                } else {
+                    summary.applied += retried.len();
+                }
+            }
+        }
+
+        Ok(summary)
+    }
+
+    fn parse_fm_schedule_descriptor(
+        desc: Option<&Value>,
+        name: String,
+        category: String,
+        require_is_custom_flag: bool,
+    ) -> Option<BridgeFmSchedule> {
+        let uid = Self::num_i64(Self::field(desc, FmbIds::SCHED_KEY_UID))?;
+        let is_custom_opt = Self::bool_val(Self::field(desc, FmbIds::SCHED_KEY_IS_CUSTOM));
+        if require_is_custom_flag && is_custom_opt.is_none() {
+            return None;
+        }
+        let is_custom = is_custom_opt.unwrap_or(false);
+        let builtin_cat_id =
+            Self::num_i64(Self::field(desc, FmbIds::SCHED_KEY_BUILTIN_CAT)).unwrap_or(0);
+        let match_variant =
+            Self::num_i64(Self::field(desc, FmbIds::SCHED_KEY_MATCH_COUNT)).unwrap_or(0);
+        let sub_variant =
+            Self::num_i64(Self::field(desc, FmbIds::SCHED_KEY_SUB_VARIANT)).unwrap_or(0);
+        let description = Self::field(desc, FmbIds::SCHED_KEY_DESC)
+            .filter(|v| !v.is_null())
+            .map(|v| Self::text(Some(v)))
+            .filter(|s| !s.is_empty());
+        let resolved_name = if name.is_empty() {
+            Self::text(Self::field(desc, FmbIds::SCHED_KEY_NAME))
+        } else {
+            name
+        };
+
+        Some(BridgeFmSchedule {
+            uid,
+            name: resolved_name,
+            category,
+            is_custom,
+            builtin_cat_id,
+            match_variant,
+            sub_variant,
+            description,
+        })
+    }
+
+    /// Read all FM27 training schedules (Custom schedules first, then Built-in schedules)
+    /// from `CustomTrainingScheduleReference|2004448103`.
+    pub fn read_fm_schedules(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<Vec<BridgeFmSchedule>, BridgeError> {
+        let pairs = FmbIds::custom_schedule_pairs(c);
+        let res = self.read(&[(
+            "CustomTrainingScheduleReference",
+            &pairs,
+            FmbIds::SCHED_PROP_ALL_LIST,
+        )])?;
+        let raw = res.first().and_then(|v| v.as_ref());
+
+        let mut custom = Vec::new();
+        let mut builtin = Vec::new();
+
+        for cat in Self::items(raw) {
+            let header = Self::field(Some(cat), FmbIds::SCHED_KEY_HEADER);
+            let category_name = Self::text(Self::field(header, FmbIds::KEY_PAYLOAD));
+            if category_name == "Delete Schedule" || category_name == "New Schedule" {
+                continue;
+            }
+            let Some(cat_num) = Self::num_i64(Self::field(header, FmbIds::KEY_NUMBER)) else {
+                continue;
+            };
+            let Some(children) = Self::field(Some(cat), FmbIds::SCHED_KEY_CHILDREN) else {
+                continue;
+            };
+
+            if cat_num == 7 {
+                for leaf in Self::items(Some(children)) {
+                    if Self::field(Some(leaf), FmbIds::SCHED_KEY_HEADER).is_some() {
+                        continue;
+                    }
+                    let name = Self::text(Self::field(Some(leaf), FmbIds::KEY_PAYLOAD));
+                    let desc = Self::field(Some(leaf), FmbIds::KEY_NUMBER);
+                    if let Some(sched) = Self::parse_fm_schedule_descriptor(
+                        desc,
+                        name,
+                        category_name.clone(),
+                        true,
+                    ) {
+                        custom.push(sched);
+                    }
+                }
+            } else {
+                for group in Self::items(Some(children)) {
+                    let grp_header = Self::field(Some(group), FmbIds::SCHED_KEY_HEADER);
+                    let group_name = Self::text(Self::field(grp_header, FmbIds::KEY_PAYLOAD));
+                    let variants = Self::field(Some(group), FmbIds::SCHED_KEY_CHILDREN);
+                    for leaf in Self::items(variants) {
+                        let variant_label =
+                            Self::text(Self::field(Some(leaf), FmbIds::KEY_PAYLOAD));
+                        let desc = Self::field(Some(leaf), FmbIds::KEY_NUMBER);
+                        let name = match (group_name.is_empty(), variant_label.is_empty()) {
+                            (false, false) => format!("{group_name} ({variant_label})"),
+                            (false, true) => group_name.clone(),
+                            (true, false) => variant_label,
+                            (true, true) => String::new(),
+                        };
+                        if let Some(sched) = Self::parse_fm_schedule_descriptor(
+                            desc,
+                            name,
+                            category_name.clone(),
+                            false,
+                        ) {
+                            builtin.push(sched);
+                        }
+                    }
+                }
+            }
+        }
+
+        custom.extend(builtin);
+        Ok(custom)
+    }
+
+    fn ref_pairs_string(val: &Value) -> Option<String> {
+        let pairs = val.get("pairs")?.as_array()?;
+        let parts: Vec<String> = pairs
+            .iter()
+            .filter_map(|p| {
+                let arr = p.as_array()?;
+                if arr.len() < 2 {
+                    return None;
+                }
+                let k = Self::num_i64(arr.first())?;
+                let v = Self::num_i64(arr.get(1))?;
+                Some(format!("{k}={v}"))
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(";"))
+    }
+
+    fn is_friendly_comp_name(name: &str) -> bool {
+        let lower = name.to_lowercase();
+        lower.contains("friendly") || lower.contains("amig") || lower.contains("amistoso")
+    }
+
+    /// Scan FM27 season months, current calendar date, and upcoming/season fixtures.
+    pub fn read_season_fixtures(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<BridgeSeasonScan, BridgeError> {
+        self.validate_team_ctx(c)?;
+        let gen_pairs = FmbIds::calendar_general_pairs(c);
+        let train_pairs = FmbIds::calendar_training_pairs(c);
+
+        let mut season_months = Vec::new();
+        let mut first_editable_date: Option<String> = None;
+        let mut first_week_start: Option<String> = None;
+        let mut first_any_date: Option<String> = None;
+
+        match self.read(&[
+            ("CalendarReference", &gen_pairs, FmbIds::CAL_PROP_MONTHS),
+            (
+                "CalendarReference",
+                &train_pairs,
+                FmbIds::CAL_PROP_WEEKS_OVERVIEW,
+            ),
+        ]) {
+            Ok(cal_res) => {
+                if let Some(months_val) = cal_res.first().and_then(|v| v.as_ref()) {
+                    for m in Self::items(Some(months_val)) {
+                        let label = Self::text(Self::field(Some(m), FmbIds::KEY_PAYLOAD));
+                        if !label.is_empty() {
+                            season_months.push(label);
+                        }
+                    }
+                }
+                if let Some(weeks_val) = cal_res.get(1).and_then(|v| v.as_ref()) {
+                    for w in Self::items(Some(weeks_val)) {
+                        if first_week_start.is_none() {
+                            let ws =
+                                Self::text(Self::field(Some(w), FmbIds::CAL_WEEK_KEY_START_DATE));
+                            if !ws.is_empty() {
+                                first_week_start = Some(ws);
+                            }
+                        }
+                        for &day_key in &FmbIds::CAL_WEEK_DAY_KEYS {
+                            let Some(day_val) = Self::field(Some(w), day_key) else {
+                                continue;
+                            };
+                            let Some(day) = Self::parse_calendar_day(day_val) else {
+                                continue;
+                            };
+                            if !day.date.is_empty() {
+                                if first_any_date.is_none() {
+                                    first_any_date = Some(day.date.clone());
+                                }
+                                if first_editable_date.is_none()
+                                    && day.slots.iter().any(|s| s.can_edit)
+                                {
+                                    first_editable_date = Some(day.date);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+            Err(_) => {}
+        }
+
+        let current_date = first_editable_date
+            .or(first_week_start)
+            .or(first_any_date)
+            .unwrap_or_default();
+
+        let team_pairs = FmbIds::team_pairs(c.team);
+        let mut raw_fixtures = Vec::new();
+        match self.read_at(
+            &[("TeamReference", &team_pairs, FmbIds::TEAM_FIXTURE_LIST)],
+            Some("auto"),
+        ) {
+            Ok(res) => {
+                if let Some(fx_list) = res.first().and_then(|v| v.as_ref()) {
+                    for fx in Self::items(Some(fx_list)) {
+                        let Some(pairs) = Self::ref_pairs_string(fx) else {
+                            continue;
+                        };
+                        let home_team_id = Self::pair(Some(fx), FmbIds::FIXTURE_US);
+                        let away_team_id = Self::pair(Some(fx), FmbIds::FIXTURE_OPP);
+                        raw_fixtures.push((pairs, home_team_id, away_team_id));
+                    }
+                }
+            }
+            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+            Err(_) => {}
+        }
+
+        let mut fixtures = Vec::new();
+        if !raw_fixtures.is_empty() {
+            let mut parsed_meta: Vec<(String, i64, i64, i64)> = Vec::new();
+            let mut comp_ids: BTreeSet<i64> = BTreeSet::new();
+            for chunk in raw_fixtures.chunks(40) {
+                let mut reqs: Vec<(&str, &str, i64)> = Vec::with_capacity(chunk.len() * 2);
+                for (pairs, _, _) in chunk {
+                    reqs.push(("FixtureReference", pairs.as_str(), FmbIds::FIXTURE_PROP_DATE));
+                    reqs.push(("FixtureReference", pairs.as_str(), FmbIds::FIXTURE_PROP_COMP));
+                }
+                let vals = self.read(&reqs)?;
+                for (idx, &(_, home_team_id, away_team_id)) in chunk.iter().enumerate() {
+                    let date_val = vals.get(idx * 2).and_then(|v| v.as_ref());
+                    let comp_val = vals.get(idx * 2 + 1).and_then(|v| v.as_ref());
+                    let date = Self::text(date_val);
+                    if date.is_empty() {
+                        continue;
+                    }
+                    let comp_id = Self::pair_opt(comp_val, FmbIds::KEY_PERSON_ID)
+                        .or_else(|| Self::num_i64(comp_val))
+                        .unwrap_or(0);
+                    if comp_id > 0 {
+                        comp_ids.insert(comp_id);
+                    }
+                    parsed_meta.push((date, comp_id, home_team_id, away_team_id));
+                }
+            }
+
+            let mut comp_names: HashMap<i64, String> = HashMap::new();
+            if !comp_ids.is_empty() {
+                let unique_comps: Vec<i64> = comp_ids.into_iter().collect();
+                let comp_pair_strs: Vec<String> =
+                    unique_comps.iter().map(|&id| FmbIds::comp_pairs(id)).collect();
+                let comp_reqs: Vec<(&str, &str, i64)> = comp_pair_strs
+                    .iter()
+                    .map(|ps| ("CompReference", ps.as_str(), FmbIds::PROP_NAME))
+                    .collect();
+                let comp_vals = self.read(&comp_reqs)?;
+                for (&comp_id, val) in unique_comps.iter().zip(comp_vals.iter()) {
+                    let name = Self::text(val.as_ref());
+                    if !name.is_empty() {
+                        comp_names.insert(comp_id, name);
+                    }
+                }
+            }
+
+            for (date, comp_id, home_team_id, away_team_id) in parsed_meta {
+                let comp_name = comp_names.get(&comp_id).cloned().unwrap_or_default();
+                let is_friendly = Self::is_friendly_comp_name(&comp_name);
+                fixtures.push(BridgeSeasonFixture {
+                    date,
+                    comp_id,
+                    comp_name,
+                    is_friendly,
+                    home_team_id,
+                    away_team_id,
+                });
+            }
+        } else {
+            match self.read(&[("CalendarReference", &gen_pairs, FmbIds::CAL_PROP_DAYS)]) {
+                Ok(res) => {
+                    if let Some(raw_days) = res.first().and_then(|v| v.as_ref()) {
+                        for d in Self::items(Some(raw_days)) {
+                            let date = Self::text(Self::field(Some(d), FmbIds::CAL_KEY_DATE));
+                            if date.is_empty() {
+                                continue;
+                            }
+                            for s in Self::items(Self::field(Some(d), FmbIds::CAL_KEY_SLOTS)) {
+                                let slot_kind = Self::num_i32(
+                                    Self::field(Some(s), FmbIds::CAL_KEY_SLOT_KIND),
+                                    -1,
+                                );
+                                let Some(opp_val) = Self::field(Some(s), FmbIds::CAL_KEY_SLOT_OPPONENT)
+                                    .filter(|v| !v.is_null())
+                                else {
+                                    continue;
+                                };
+                                if slot_kind != FmbIds::CAL_GENERAL_KIND_FIRST_TEAM_MATCH {
+                                    continue;
+                                }
+                                let away_team_id = Self::pair_opt(Some(opp_val), FmbIds::KEY_PERSON_ID)
+                                    .or_else(|| Self::num_i64(Some(opp_val)))
+                                    .unwrap_or(0);
+                                let comp_name =
+                                    Self::text(Self::field(Some(s), FmbIds::CAL_KEY_SESSION_NAME));
+                                let is_friendly = Self::is_friendly_comp_name(&comp_name);
+                                fixtures.push(BridgeSeasonFixture {
+                                    date: date.clone(),
+                                    comp_id: 0,
+                                    comp_name,
+                                    is_friendly,
+                                    home_team_id: c.team,
+                                    away_team_id,
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(_) => {}
+            }
+        }
+
+        let mut seen_fixtures: HashSet<(String, i64, i64)> = HashSet::new();
+        fixtures.retain(|f| seen_fixtures.insert((f.date.clone(), f.home_team_id, f.away_team_id)));
+        fixtures.sort_by(|a, b| {
+            a.date
+                .cmp(&b.date)
+                .then(a.home_team_id.cmp(&b.home_team_id))
+                .then(a.away_team_id.cmp(&b.away_team_id))
+        });
+
+        let span_days = match (
+            fixtures
+                .first()
+                .and_then(|f| crate::planning::training::parse_ymd(&f.date)),
+            fixtures
+                .last()
+                .and_then(|f| crate::planning::training::parse_ymd(&f.date)),
+        ) {
+            (Some((y1, m1, d1)), Some((y2, m2, d2))) => {
+                crate::planning::training::ymd_to_days(y2, m2, d2)
+                    - crate::planning::training::ymd_to_days(y1, m1, d1)
+            }
+            _ => 0,
+        };
+        let is_complete = fixtures.len() > 10 || span_days >= 90;
+
+        Ok(BridgeSeasonScan {
+            current_date,
+            season_months,
+            fixtures,
+            is_complete,
+        })
+    }
+
+    /// Apply a built-in or custom FM27 weekly training schedule to any week by its Monday date (`YYYY-MM-DD`).
+    pub fn apply_week_fm_schedule(
+        &mut self,
+        c: BridgeContext,
+        week_monday: &str,
+        sched: &BridgeFmSchedule,
+    ) -> Result<(), BridgeError> {
+        self.validate_team_ctx(c)?;
+        let cal_pairs = FmbIds::calendar_training_pairs(c);
+        let rec = calendar_week_schedule_record(week_monday, sched);
+        self.send(
+            FmbIds::CAL_EV_CONFIRM_SCHEDULE,
+            "CalendarReference",
+            &cal_pairs,
+            &rec,
+        )?;
+        self.transport.sleep_ms(120);
+        Ok(())
+    }
+
+    /// Apply a season-long weekly schedule plan across native FM schedules (single event per week)
+    /// and custom grid templates (per-slot edits on the currently readable FM calendar window).
+    pub fn apply_season_schedules(
+        &mut self,
+        weeks: &[SeasonWeekPlan],
+        templates: &[TrainingScheduleTemplate],
+        mut say: impl FnMut(&str),
+    ) -> Result<BridgeSeasonApplySummary, BridgeError> {
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        let mut summary = BridgeSeasonApplySummary {
+            weeks_planned: weeks.len(),
+            ..Default::default()
+        };
+        if weeks.is_empty() {
+            return Ok(summary);
+        }
+
+        let needs_calendar = weeks.iter().any(|wk| {
+            templates
+                .iter()
+                .find(|t| t.id == wk.template_id)
+                .is_some_and(|t| t.fm_schedule.is_none() && t.grid.is_some())
+        });
+        let live_calendar = if needs_calendar {
+            self.read_training_calendar(c).ok()
+        } else {
+            None
+        };
+
+        let total = weeks.len();
+        for (idx, wk) in weeks.iter().enumerate() {
+            say(&format!(
+                "{}/{} · {} -> {}",
+                idx + 1,
+                total,
+                wk.week_start,
+                wk.template_name
+            ));
+
+            let Some(tpl) = templates.iter().find(|t| t.id == wk.template_id) else {
+                summary.weeks_skipped += 1;
+                summary.errors.push(format!(
+                    "{}: template '{}' not found",
+                    wk.week_start, wk.template_id
+                ));
+                continue;
+            };
+
+            if let Some(ref fm_sched) = tpl.fm_schedule {
+                match self.apply_week_fm_schedule(c, &wk.week_start, fm_sched) {
+                    Ok(()) => summary.weeks_applied += 1,
+                    Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                    Err(e) => summary.errors.push(format!("{}: {e}", wk.week_start)),
+                }
+            } else if let Some(grid) = tpl.grid {
+                let week_days: Vec<BridgeCalendarDay> = live_calendar
+                    .as_ref()
+                    .map(|days| {
+                        days.iter()
+                            .filter(|d| {
+                                d.date.as_str() >= wk.week_start.as_str()
+                                    && d.date.as_str() <= wk.week_end.as_str()
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let has_editable = week_days
+                    .iter()
+                    .any(|d| !d.is_match_day && d.slots.iter().any(|s| s.can_edit));
+                if !has_editable {
+                    summary.weeks_skipped += 1;
+                    continue;
+                }
+                let edits = crate::planning::training::build_calendar_grid_edits(&week_days, &grid);
+                if edits.is_empty() {
+                    summary.weeks_applied += 1;
+                    continue;
+                }
+                match self.apply_calendar_edits(&edits, |_| {}) {
+                    Ok(res) => {
+                        summary.weeks_applied += 1;
+                        summary.slot_edits_applied += res.applied;
+                        if res.failed > 0 {
+                            summary.errors.push(format!(
+                                "{}: {} slot edit(s) failed",
+                                wk.week_start, res.failed
+                            ));
+                        }
+                    }
+                    Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                    Err(e) => summary.errors.push(format!("{}: {e}", wk.week_start)),
+                }
+            } else {
+                summary.weeks_skipped += 1;
+            }
         }
 
         Ok(summary)
@@ -4653,6 +5340,47 @@ fn calendar_slot_record(date: &str, slot_idx: i32, session_id: i32) -> Value {
         ),
         dyn_num(FmbIds::CAL_KEY_SLOT_IDX, slot_idx),
         dyn_num(FmbIds::CAL_KEY_SESSION_ID, session_id),
+    ])
+}
+
+/// Build the `CAL_EV_CONFIRM_SCHEDULE` payload for applying a built-in or custom FM27 schedule
+/// to the week starting on `week_monday` (`YYYY-MM-DD`).
+pub fn calendar_week_schedule_record(week_monday: &str, sched: &BridgeFmSchedule) -> Value {
+    dyn_ref(vec![
+        dyn_entry(
+            FmbIds::CAL_KEY_DATE,
+            "FM.GamePlugin.GameDate",
+            Value::String(week_monday.to_string()),
+        ),
+        dyn_entry(
+            FmbIds::CAL_SCHED_KEY_CONTROL,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, true),
+                dyn_entry(
+                    FmbIds::CAL_SCHED_KEY_STAFF_REF,
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![dyn_num(
+                        FmbIds::KEY_PERSON_ID,
+                        FmbIds::CAL_SCHED_NO_STAFF_ID,
+                    )]),
+                ),
+            ]),
+        ),
+        dyn_entry(FmbIds::CAL_SCHED_KEY_NULL_SLOT, "null", Value::Null),
+        dyn_entry(
+            FmbIds::CAL_SCHED_KEY_DESCRIPTOR,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, sched.is_custom),
+                dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, sched.builtin_cat_id),
+                dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, sched.match_variant),
+                dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, sched.sub_variant),
+                dyn_num(FmbIds::SCHED_KEY_UID, sched.uid),
+                dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+            ]),
+        ),
     ])
 }
 
@@ -7122,8 +7850,8 @@ mod tests {
         assert!(sent[4].starts_with("SENDJ 3824478846 "));
         assert!(sent[5].starts_with("SENDJ 4108082463 "));
 
-        // Empty calendar -> bilingual BridgeError::State.
-        let mock_empty = MockTransport::from_replies(vec!["OK []"]);
+        // Empty calendar (both READAT auto and fallback READ) -> bilingual BridgeError::State.
+        let mock_empty = MockTransport::from_replies(vec!["OK []", "OK []"]);
         let mut client_empty = FmbClient::new(mock_empty, Lang::Pt);
         let err = client_empty.read_training_calendar(c).unwrap_err();
         assert!(matches!(err, BridgeError::State(_)));
@@ -7261,5 +7989,420 @@ mod tests {
             .find(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_INTENSITY)))
             .unwrap();
         assert!(int_send.contains("777") && int_send.contains("\"Double Intensity\""));
+    }
+
+    #[test]
+    fn calendar_fallback_reads_overview_and_ignores_match_prep_and_review_names() {
+        let slot = |idx: i32, can_edit: bool, sid: i32, name: &str| {
+            json!(["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_num(FmbIds::CAL_KEY_SLOT_IDX, idx),
+                dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, can_edit),
+                dyn_num(FmbIds::CAL_KEY_SESSION_ID, sid),
+                dyn_str(FmbIds::CAL_KEY_SESSION_NAME, name),
+                dyn_num(FmbIds::CAL_KEY_CAT_ID, 1),
+            ])])
+        };
+        let mon = dyn_ref(vec![
+            dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-14"),
+            dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+            dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                slot(0, true, 109, "Match Preparation"),
+                slot(1, true, 106, "Match Review"),
+                slot(2, false, 300, "Rest"),
+            ])),
+        ]);
+        let tue = dyn_ref(vec![
+            dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-15"),
+            dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Tuesday"),
+            dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                json!(["SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                    dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, false),
+                    dyn_num(FmbIds::CAL_KEY_SLOT_KIND, FmbIds::CAL_SLOT_KIND_MATCH),
+                    dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Premier League"),
+                ])]),
+            ])),
+        ]);
+        let weeks_overview = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::CAL_WEEK_KEY_START_DATE, "2026-09-14"),
+                dyn_entry(FmbIds::CAL_WEEK_DAY_KEYS[0], "SI.Bindable.DynamicReference", mon),
+                dyn_entry(FmbIds::CAL_WEEK_DAY_KEYS[1], "SI.Bindable.DynamicReference", tue),
+            ])]
+        ]);
+
+        let mock = MockTransport::from_replies(vec![
+            "OK []",
+            &format!("OK {weeks_overview}"),
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let c = BridgeContext { manager: 10, team: 20 };
+        let days = client.read_training_calendar(c).unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].date, "2026-09-14");
+        assert!(!days[0].is_match_day, "Match Preparation/Review must NOT mark day as match day");
+        assert!(days[1].is_match_day, "CAL_SLOT_KIND_MATCH (1001) must mark day as match day");
+        assert!(client.transport().sent[0].starts_with("READAT auto "));
+        assert!(client.transport().sent[1].contains(&FmbIds::CAL_PROP_WEEKS_OVERVIEW.to_string()));
+    }
+
+    #[test]
+    fn apply_calendar_edits_retries_unconfirmed_slot_once() {
+        let day_with_slot0 = |sid: i32| {
+            json!([
+                ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-07"),
+                    dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+                    dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                            dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                            dyn_num(FmbIds::CAL_KEY_SESSION_ID, sid),
+                            dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Sess"),
+                            dyn_num(FmbIds::CAL_KEY_CAT_ID, 0),
+                        ])],
+                    ])),
+                ])]
+            ])
+        };
+
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            "OK", // initial begin
+            "OK", // initial select
+            "OK", // initial confirm
+            "OK", // initial commit
+            &format!("OK {}", day_with_slot0(300)), // readback still shows 300!
+            "OK", // retry begin
+            "OK", // retry select
+            "OK", // retry confirm
+            "OK", // retry commit
+            &format!("OK {}", day_with_slot0(1)), // recheck shows 1!
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let summary = client
+            .apply_calendar_edits(
+                &[CalendarSlotEdit {
+                    date: "2026-09-07".into(),
+                    slot_idx: 0,
+                    current_session_id: 300,
+                    new_session_id: 1,
+                }],
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(summary.applied, 1);
+        assert_eq!(summary.failed, 0);
+        let sends: Vec<&String> = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|s| s.starts_with("SENDJ "))
+            .collect();
+        assert_eq!(sends.len(), 8, "expected initial 4 + retry 4 SENDJs: {sends:?}");
+    }
+
+    #[test]
+    fn read_fm_schedules_parses_custom_first_then_builtin_and_skips_actions() {
+        let sched_desc = |is_custom: bool, cat_id: i64, match_var: i64, sub_var: i64, uid: i64, name: &str| {
+            dyn_ref(vec![
+                dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, is_custom),
+                dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, cat_id),
+                dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, match_var),
+                dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, sub_var),
+                dyn_num(FmbIds::SCHED_KEY_UID, uid),
+                dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+                dyn_str(FmbIds::SCHED_KEY_NAME, name),
+            ])
+        };
+
+        let raw_list = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_str(FmbIds::KEY_PAYLOAD, "Attacking"),
+                    dyn_num(FmbIds::KEY_NUMBER, 1),
+                ])),
+                dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                        dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::KEY_PAYLOAD, "Direct Counter-Attack"),
+                            dyn_num(FmbIds::KEY_NUMBER, 10),
+                        ])),
+                        dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                dyn_str(FmbIds::KEY_PAYLOAD, "1 match"),
+                                dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", sched_desc(false, 1, 1, 0, 1001, "1 match")),
+                            ])],
+                        ])),
+                    ])],
+                ])),
+            ])],
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_str(FmbIds::KEY_PAYLOAD, "Custom Schedules"),
+                    dyn_num(FmbIds::KEY_NUMBER, 7),
+                ])),
+                dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                        dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_str(FmbIds::KEY_PAYLOAD, "Load"),
+                        ])),
+                    ])],
+                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                        dyn_str(FmbIds::KEY_PAYLOAD, "My Meta Schedule"),
+                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", sched_desc(true, 0, 1, 0, 9001, "My Meta Schedule")),
+                    ])],
+                ])),
+            ])],
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_str(FmbIds::KEY_PAYLOAD, "Delete Schedule"),
+                    dyn_num(FmbIds::KEY_NUMBER, -1),
+                ])),
+            ])],
+        ]);
+
+        let mock = MockTransport::from_replies(vec![&format!("OK {raw_list}")]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let c = BridgeContext { manager: 10, team: 20 };
+        assert_eq!(
+            FmbIds::custom_schedule_pairs(c),
+            "825307168=26;1198877028=1;1214805357=10;1415930221=20"
+        );
+        assert_eq!(
+            FmbIds::calendar_general_pairs(c),
+            "825241632=0;825307168=9;1198877028=1;1214805357=10;1415930221=20"
+        );
+
+        let schedules = client.read_fm_schedules(c).unwrap();
+        assert_eq!(schedules.len(), 2);
+        // Custom comes first even though it appeared after built-in in the raw list.
+        assert!(schedules[0].is_custom);
+        assert_eq!(schedules[0].uid, 9001);
+        assert_eq!(schedules[0].name, "My Meta Schedule");
+        assert!(!schedules[1].is_custom);
+        assert_eq!(schedules[1].uid, 1001);
+        assert_eq!(schedules[1].name, "Direct Counter-Attack (1 match)");
+    }
+
+    #[test]
+    fn calendar_week_schedule_record_matches_verified_shape() {
+        let sched = BridgeFmSchedule {
+            uid: 9001,
+            name: "My Meta Schedule".into(),
+            category: "Custom Schedules".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 1,
+            sub_variant: 2,
+            description: Some("Ignored in payload".into()),
+        };
+        let rec = calendar_week_schedule_record("2026-08-10", &sched);
+        assert_eq!(
+            FmbIds::CAL_KEY_DATE,
+            1_131_498_817
+        );
+        let entries = rec.get("entries").unwrap().as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0], json!([1131498817, "FM.GamePlugin.GameDate", "2026-08-10"]));
+        assert_eq!(entries[2], json!([1698255955, "null", null]));
+        let desc = FmbClient::<MockTransport>::field(Some(&rec), FmbIds::CAL_SCHED_KEY_DESCRIPTOR);
+        assert_eq!(
+            FmbClient::<MockTransport>::bool_val(FmbClient::<MockTransport>::field(desc, FmbIds::SCHED_KEY_IS_CUSTOM)),
+            Some(true)
+        );
+        assert_eq!(
+            FmbClient::<MockTransport>::num_i64(FmbClient::<MockTransport>::field(desc, FmbIds::SCHED_KEY_UID)),
+            Some(9001)
+        );
+        assert_eq!(
+            FmbClient::<MockTransport>::field(desc, FmbIds::SCHED_KEY_DESC),
+            Some(&Value::Null)
+        );
+    }
+
+    #[test]
+    fn read_season_fixtures_parses_months_fixtures_comps_and_dedups() {
+        let months = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::KEY_PAYLOAD, "July 2026"),
+                dyn_num(FmbIds::KEY_NUMBER, 0),
+            ])],
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::KEY_PAYLOAD, "August 2026"),
+                dyn_num(FmbIds::KEY_NUMBER, 1),
+            ])],
+        ]);
+        let overview = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::CAL_WEEK_KEY_START_DATE, "2026-07-06"),
+                dyn_entry(FmbIds::CAL_WEEK_DAY_KEYS[0], "SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_str(FmbIds::CAL_KEY_DATE, "2026-07-08"),
+                    dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Wednesday"),
+                    dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                            dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                            dyn_num(FmbIds::CAL_KEY_SESSION_ID, 300),
+                            dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Rest"),
+                        ])],
+                    ])),
+                ])),
+            ])]
+        ]);
+        let fx_ref = |fid: i64, home: i64, away: i64| {
+            json!([
+                "FM.UI.FixtureReference",
+                {
+                    "type": "FM.UI.FixtureReference",
+                    "pairs": [
+                        [FmbIds::PAIR_TYPE_KEY, 35],
+                        [FmbIds::PAIR_SESSION_KEY, 1],
+                        [FmbIds::KEY_PERSON_ID, fid],
+                        [FmbIds::FIXTURE_US, home],
+                        [FmbIds::FIXTURE_OPP, away],
+                    ]
+                }
+            ])
+        };
+        let comp_ref = |cid: i64| {
+            json!({
+                "type": FmbIds::REF_COMP,
+                "pairs": [
+                    [FmbIds::PAIR_TYPE_KEY, FmbIds::PAIR_TYPE_PERSON_OR_TEAM],
+                    [FmbIds::PAIR_SESSION_KEY, FmbIds::PAIR_SESSION_DEFAULT],
+                    [FmbIds::KEY_PERSON_ID, cid],
+                ]
+            })
+        };
+        let fx_list = json!([
+            fx_ref(1, 20, 99),
+            fx_ref(2, 20, 100),
+            fx_ref(3, 20, 99), // duplicate (same date + teams as #1)
+        ]);
+
+        let mock = MockTransport::from_replies(vec![
+            &format!("OK {months}\x1e{overview}"),
+            &format!("OK {fx_list}"),
+            &format!(
+                "OK \"2026-11-21\"\x1e{}\x1e\"2026-07-18\"\x1e{}\x1e\"2026-11-21\"\x1e{}",
+                comp_ref(50),
+                comp_ref(51),
+                comp_ref(50),
+            ),
+            "OK \"\\u0001x\\u0002Premier League\\u0001\"\x1e\"Club Friendly\"",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let c = BridgeContext { manager: 10, team: 20 };
+        let scan = client.read_season_fixtures(c).unwrap();
+        assert_eq!(scan.current_date, "2026-07-08");
+        assert_eq!(scan.season_months, vec!["July 2026", "August 2026"]);
+        assert_eq!(scan.fixtures.len(), 2);
+        // Sorted chronologically: 2026-07-18 friendly before 2026-11-21 league.
+        assert_eq!(scan.fixtures[0].date, "2026-07-18");
+        assert!(scan.fixtures[0].is_friendly);
+        assert_eq!(scan.fixtures[0].comp_name, "Club Friendly");
+        assert_eq!(scan.fixtures[1].date, "2026-11-21");
+        assert!(!scan.fixtures[1].is_friendly);
+        assert_eq!(scan.fixtures[1].comp_name, "Premier League");
+        // Span >= 90 days (126 days) -> is_complete = true even with 2 fixtures.
+        assert!(scan.is_complete);
+    }
+
+    #[test]
+    fn apply_season_schedules_handles_native_and_grid_weeks() {
+        let fm_sched = BridgeFmSchedule {
+            uid: 5001,
+            name: "Attacking (1 match)".into(),
+            category: "Attacking".into(),
+            is_custom: false,
+            builtin_cat_id: 1,
+            match_variant: 1,
+            sub_variant: 0,
+            description: None,
+        };
+        let native_tpl = crate::planning::training::fm_schedule_to_template(&fm_sched);
+        let grid_tpl = TrainingScheduleTemplate {
+            id: "preset:meta_nomatch".into(),
+            name: "Meta No Match".into(),
+            category: "App Meta".into(),
+            source: crate::types::ScheduleTemplateSource::AppPreset,
+            fm_schedule: None,
+            grid: Some([[1, 200, 300]; 7]),
+            recommended_mode: Some(crate::types::ScheduleMode::NoMatch),
+        };
+        let templates = vec![native_tpl.clone(), grid_tpl.clone()];
+        let weeks = vec![
+            SeasonWeekPlan {
+                week_start: "2026-09-07".into(),
+                week_end: "2026-09-13".into(),
+                mode: crate::types::ScheduleMode::OneMatch,
+                match_dates: vec!["2026-09-12".into()],
+                match_labels: vec!["Sat 12 Sep".into()],
+                template_id: native_tpl.id.clone(),
+                template_name: native_tpl.name.clone(),
+                uses_native_fm_schedule: true,
+            },
+            SeasonWeekPlan {
+                week_start: "2026-09-14".into(),
+                week_end: "2026-09-20".into(),
+                mode: crate::types::ScheduleMode::NoMatch,
+                match_dates: vec![],
+                match_labels: vec![],
+                template_id: grid_tpl.id.clone(),
+                template_name: grid_tpl.name.clone(),
+                uses_native_fm_schedule: false,
+            },
+            SeasonWeekPlan {
+                week_start: "2026-10-05".into(),
+                week_end: "2026-10-11".into(),
+                mode: crate::types::ScheduleMode::NoMatch,
+                match_dates: vec![],
+                match_labels: vec![],
+                template_id: grid_tpl.id.clone(),
+                template_name: grid_tpl.name.clone(),
+                uses_native_fm_schedule: false,
+            },
+        ];
+
+        let live_days = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-14"),
+                dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+                dyn_entry(FmbIds::CAL_KEY_SLOTS, "System.Collections.Generic.List`1", json!([
+                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                        dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                        dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                        dyn_num(FmbIds::CAL_KEY_SESSION_ID, 300),
+                        dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Rest"),
+                        dyn_num(FmbIds::CAL_KEY_CAT_ID, 3),
+                    ])],
+                ])),
+            ])],
+        ]);
+
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {live_days}"), // pre-read calendar
+            "OK", // week 1 native CAL_EV_CONFIRM_SCHEDULE
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20", // apply_calendar_edits ctx
+            "OK", // begin
+            "OK", // select
+            "OK", // confirm
+            "OK", // commit
+            "OK []", // readback attempt 1
+            "OK []", // readback fallback
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let summary = client
+            .apply_season_schedules(&weeks, &templates, |_| {})
+            .unwrap();
+        assert_eq!(summary.weeks_planned, 3);
+        assert_eq!(summary.weeks_applied, 2);
+        assert_eq!(summary.weeks_skipped, 1); // 2026-10-05 outside live window
+        assert_eq!(summary.slot_edits_applied, 1);
+        assert!(summary.errors.is_empty());
+        assert!(client.transport().sent.iter().any(|s| s.starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE))));
     }
 }
