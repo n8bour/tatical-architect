@@ -536,6 +536,15 @@ fn spawn_scan_season_schedules(app: &mut ArchitectApp, cx: &mut Context<Architec
     .detach();
 }
 
+/// Marks an async background bridge job finished even on early `?` returns or panics.
+struct DoneGuard(Arc<AtomicBool>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 fn spawn_apply_season_schedules(
     app: &mut ArchitectApp,
     season_plan: Vec<SeasonWeekPlan>,
@@ -576,16 +585,15 @@ fn spawn_apply_season_schedules(
         let job = cx.background_executor().spawn({
             let (progress, done) = (progress.clone(), done.clone());
             async move {
+                let _done = DoneGuard(done);
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
                 let mut step_idx = 0usize;
-                let res = client.apply_season_schedules(&season_plan, &templates, |msg| {
+                client.apply_season_schedules(&season_plan, &templates, |msg| {
                     step_idx += 1;
                     if let Ok(mut guard) = progress.lock() {
                         *guard = Some((msg.to_string(), step_idx));
                     }
-                });
-                done.store(true, Ordering::Release);
-                res
+                })
             }
         });
 
@@ -820,6 +828,7 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
         let job = cx.background_executor().spawn({
             let (progress, done) = (progress.clone(), done.clone());
             async move {
+                let _done = DoneGuard(done);
                 let disk_files = ta_backend::os::fm_schedules_dir()
                     .and_then(|dir| ta_backend::os::list_fmf_schedule_files(&dir).ok())
                     .unwrap_or_default();
@@ -837,7 +846,6 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
                     ),
                     Err(_) => (None, None),
                 };
-                done.store(true, Ordering::Release);
                 Ok::<_, BridgeError>((summary, schedules, scan))
             }
         });
@@ -3733,5 +3741,33 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn done_guard_sets_flag_on_early_error_and_panic() {
+        use super::{Arc, AtomicBool, DoneGuard, Ordering};
+        let done_err = Arc::new(AtomicBool::new(false));
+        let res: Result<(), &str> = (|| {
+            let _guard = DoneGuard(done_err.clone());
+            Err("loader not active")?;
+            Ok(())
+        })();
+        assert!(res.is_err());
+        assert!(
+            done_err.load(Ordering::Acquire),
+            "DoneGuard must flag completion even when `?` returns Err early"
+        );
+
+        let done_panic = Arc::new(AtomicBool::new(false));
+        let flag = done_panic.clone();
+        let caught = std::panic::catch_unwind(move || {
+            let _guard = DoneGuard(flag);
+            panic!("simulated bridge panic");
+        });
+        assert!(caught.is_err());
+        assert!(
+            done_panic.load(Ordering::Acquire),
+            "DoneGuard must flag completion even on unwind"
+        );
     }
 }

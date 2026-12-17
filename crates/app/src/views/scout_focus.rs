@@ -842,13 +842,19 @@ fn spawn_create(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
         let job = cx.background_executor().spawn({
             let (steps, done) = (steps.clone(), done.clone());
             async move {
+                struct DoneGuard(Arc<AtomicBool>);
+                impl Drop for DoneGuard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _done = DoneGuard(done);
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
                 let res = client.create_focus(&req, |s| {
                     if let Ok(mut v) = steps.lock() {
                         v.push(s.to_string());
                     }
                 });
-                done.store(true, Ordering::Release);
                 res.map_err(|e| e.to_string())
             }
         });
