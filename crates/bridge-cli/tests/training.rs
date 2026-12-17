@@ -1,10 +1,13 @@
 //! `fmb training …` integration tests against a fake TCP plugin (`FakePlugin`).
 
 mod common;
-use common::{FakePlugin, Output};
+use common::{base_reply, run_fmb, FakePlugin, Output};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use ta_core::live::fmbridge::{dyn_bool, dyn_entry, dyn_num, dyn_ref, dyn_str};
 use ta_core::live::FmbIds;
 use ta_core::types::BridgeContext;
@@ -437,6 +440,26 @@ fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
                         .to_string(),
                         _ => "null".into(),
                     }
+                } else if req.starts_with(FmbIds::REF_APP) && prop == FmbIds::APP_PROP_FILE_LIST {
+                    json!([
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, true),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Archive"),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Meta Custom"),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Gegenpress 4231"),
+                        ])],
+                        ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+                            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Low Block 541"),
+                        ])],
+                    ])
+                    .to_string()
                 } else {
                     "null".into()
                 }
@@ -462,6 +485,7 @@ fn every_write_subcommand_refuses_without_yes_and_sends_zero_lines() {
         ("calendar-set", &["training", "calendar-set", "2026-09-07", "0", "300", "1"]),
         ("week-schedule", &["training", "week-schedule", "2026-09-07", "9001"]),
         ("season-apply", &["training", "season-apply", "--preseason", "1000", "--one-match", "1002"]),
+        ("import-fmf", &["training", "import-fmf"]),
     ];
 
     for (name, args) in cases {
@@ -659,5 +683,103 @@ fn write_commands_with_yes_send_expected_protocol_lines() {
         // Weeks 1..=3 before 2026-08-08 Premier League are preseason (uid=1000), week 4 (2026-08-03..09) has 1 match (uid=1002).
         assert!(sends[0].contains("2026-07-13") && sends[0].contains("\"1000\""));
         assert!(sends[3].contains("2026-08-03") && sends[3].contains("\"1002\""));
+    }
+}
+
+fn start_fake_v043() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let handler = Arc::new(training_fake());
+    let log = received.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (handler, log) = (handler.clone(), log.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let cmd = line.trim_end_matches(['\r', '\n']).to_string();
+                    log.lock().unwrap().push(cmd.clone());
+                    let reply = if cmd.trim() == "VERSION" {
+                        "OK 0.4.3 27.2.1".to_string()
+                    } else {
+                        base_reply(&cmd).unwrap_or_else(|| handler(&cmd))
+                    };
+                    if stream.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                        break;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    (port, received)
+}
+
+#[test]
+fn import_fmf_requires_043_and_batch_imports_non_existing_files() {
+    // Plugin 0.4.2 must refuse cleanly before sending any SENDJ.
+    {
+        let p = FakePlugin::start(training_fake());
+        let r = p.fmb(&["--yes", "training", "import-fmf"]);
+        assert!(!r.ok, "{r:?}");
+        assert!(r.stderr.contains("0.4.3"), "{}", r.stderr);
+        assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
+    }
+
+    // Plugin 0.4.3 imports all non-existing .fmf files and skips directories + existing custom schedules.
+    {
+        let (port, log) = start_fake_v043();
+        let r = run_fmb(port, &["--yes", "training", "import-fmf"], "");
+        assert!(r.ok, "{r:?}");
+        assert!(
+            r.stdout.contains("import-fmf: found=3 imported=2 skipped_existing=1 failed=0"),
+            "{}",
+            r.stdout
+        );
+        assert!(r.stdout.contains("imported: Gegenpress 4231"), "{}", r.stdout);
+        assert!(r.stdout.contains("imported: Low Block 541"), "{}", r.stdout);
+
+        let sends: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("SENDJ "))
+            .cloned()
+            .collect();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends.iter().all(|s| {
+            s.starts_with(&format!(
+                "SENDJ {} {} {} ",
+                FmbIds::APP_EV_LOAD_ADDON,
+                FmbIds::REF_APP,
+                FmbIds::APP_PAIRS
+            ))
+        }));
+        assert!(sends[0].contains("Gegenpress 4231"));
+        assert!(sends[1].contains("Low Block 541"));
+    }
+
+    // Name filter imports only matching schedules.
+    {
+        let (port, log) = start_fake_v043();
+        let r = run_fmb(port, &["--yes", "training", "import-fmf", "gegen"], "");
+        assert!(r.ok, "{r:?}");
+        assert!(
+            r.stdout.contains("import-fmf: found=1 imported=1 skipped_existing=0 failed=0"),
+            "{}",
+            r.stdout
+        );
+        let sends: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("SENDJ "))
+            .cloned()
+            .collect();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].contains("Gegenpress 4231"));
     }
 }

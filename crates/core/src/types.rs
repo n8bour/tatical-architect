@@ -2911,6 +2911,17 @@ pub struct BridgeSeasonApplySummary {
     pub errors: Vec<String>,
 }
 
+/// Summary of batch-importing `.fmf` custom training schedules via FM27's Load dialog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeFmfImportSummary {
+    pub found_files: usize,
+    pub imported: usize,
+    pub skipped_existing: usize,
+    pub failed: usize,
+    pub imported_names: Vec<String>,
+    pub errors: Vec<String>,
+}
+
 // ============================================================================
 // Persistence & Legacy Backup Compatibility (`fm27tb.v1` / `.fm27tb.json`)
 // ============================================================================

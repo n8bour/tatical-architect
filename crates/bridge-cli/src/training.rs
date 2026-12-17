@@ -128,6 +128,11 @@ pub enum TrainingCmd {
         #[arg(long, value_name = "UID", allow_hyphen_values = true)]
         two_matches: Option<i64>,
     },
+    /// Batch-import visible `.fmf` custom training schedules from FM27's open Load dialog (WRITES).
+    ImportFmf {
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
 }
 
 pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
@@ -179,6 +184,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             one_match,
             two_matches,
         } => season_apply(ctx, preseason, no_match, one_match, two_matches),
+        TrainingCmd::ImportFmf { names } => import_fmf(ctx, &names),
     }
 }
 
@@ -628,6 +634,25 @@ fn season_apply(
         summary.slot_edits_applied,
         summary.errors.len()
     );
+    for err in &summary.errors {
+        println!("  error: {err}");
+    }
+    Ok(())
+}
+
+fn import_fmf(ctx: &mut Ctx, names: &[String]) -> Result<()> {
+    ctx.require_yes("batch-import .fmf custom training schedules into FM27")?;
+    let filter = (!names.is_empty()).then_some(names);
+    let summary = ctx
+        .fmb
+        .batch_import_fmf_schedules(filter, |msg| eprintln!("  {msg}"))?;
+    println!(
+        "import-fmf: found={} imported={} skipped_existing={} failed={}",
+        summary.found_files, summary.imported, summary.skipped_existing, summary.failed
+    );
+    for name in &summary.imported_names {
+        println!("  imported: {name}");
+    }
     for err in &summary.errors {
         println!("  error: {err}");
     }
