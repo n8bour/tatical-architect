@@ -7070,6 +7070,104 @@ mod tests {
     }
 
     #[test]
+    fn apply_routine_skips_write_when_slot_already_on_desired_option() {
+        let slot = |current: i32| crate::types::BridgeRoutine {
+            kind: FmbIds::SP_KIND_ATT_CORNER,
+            side: 1,
+            slots: vec![crate::types::BridgeRoutineSlot {
+                group: 1,
+                slot: 0,
+                name: "a1".into(),
+                person: 501,
+                option: current,
+                label: "Go Forward".into(),
+                options: vec![
+                    crate::types::BridgeRoutineOption {
+                        id: 4,
+                        label: "Go Forward".into(),
+                    },
+                    crate::types::BridgeRoutineOption {
+                        id: 6,
+                        label: "Attack Far Post".into(),
+                    },
+                ],
+            }],
+        };
+        let squad = vec![make_player(
+            "p1",
+            "3001",
+            "Diogo Costa Silva",
+            Foot::L,
+            &[(Attr::Cor, 16.0)],
+        )];
+        let person_of = HashMap::from([("3001".to_string(), 501i64)]);
+        let plan = SetPiecePlan {
+            xi: vec![],
+            corner_right: CornerTaker {
+                player_id: "p1".into(),
+                player_name: "Diogo Costa Silva".into(),
+                code: "DL".into(),
+                swing: None,
+            },
+            corner_left: CornerTaker {
+                player_id: "p1".into(),
+                player_name: "Diogo Costa Silva".into(),
+                code: "DL".into(),
+                swing: None,
+            },
+            fk_direct: None,
+            fk_cross: None,
+            pens: vec![],
+            long_throw: None,
+            caps: vec![],
+            attack: vec![SetPieceRole {
+                key: "far".into(),
+                label: "Far post".into(),
+                player_id: "p1".into(),
+                player_name: "Diogo Costa Silva".into(),
+                code: "DL".into(),
+                why: String::new(),
+            }],
+            defend: vec![],
+            system: "Zonal".into(),
+            their_air: vec![],
+            tips: vec![],
+            air_top: 15.5,
+        };
+        let c = BridgeContext {
+            manager: 9001,
+            team: 5002,
+        };
+        let mut client = FmbClient::new(MockTransport::new(|_, _| Ok("OK".into())), Lang::En);
+        let routine_writes = |client: &FmbClient<MockTransport>| {
+            client
+                .transport()
+                .sent
+                .iter()
+                .filter(|s| s.starts_with(&format!("SENDJ {} ", FmbIds::SP_ROUTINE_EV)))
+                .count()
+        };
+
+        client
+            .apply_routine(c, &plan, &slot(6), &squad, &person_of)
+            .unwrap();
+        assert_eq!(
+            routine_writes(&client),
+            0,
+            "slot already on desired option must not be rewritten"
+        );
+
+        client
+            .apply_routine(c, &plan, &slot(4), &squad, &person_of)
+            .unwrap();
+        assert_eq!(
+            routine_writes(&client),
+            1,
+            "slot on a different option must be rewritten once"
+        );
+    }
+
+    #[test]
     fn read_squad_parses_live_players_attributes_foot_and_positions() {
         let attr_item = |fm_id: i64, val: i64| {
             json!([
