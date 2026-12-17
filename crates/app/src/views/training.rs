@@ -12,6 +12,7 @@ use crate::widgets::common::{
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -1461,8 +1462,7 @@ fn render_season_planner_card(
             .min_w_0()
             .rounded(px(RADIUS))
             .border_1()
-            .border_color(border)
-            .overflow_hidden();
+            .border_color(border);
 
         if season_plan.is_empty() {
             table_box = table_box.child(
@@ -1485,7 +1485,8 @@ fn render_season_planner_card(
                     .flex_shrink_0()
                     .items_center()
                     .gap_2()
-                    .px_2()
+                    .pl_2()
+                    .pr(px(14.0))
                     .py(px(5.0))
                     .bg(with_alpha(muted_bg, 0.7))
                     .border_b_1()
@@ -1664,7 +1665,8 @@ fn render_season_planner_card(
                         .flex_shrink_0()
                         .items_center()
                         .gap_2()
-                        .px_2()
+                        .pl_2()
+                        .pr(px(14.0))
                         .when(idx > 0, |d| d.border_t_1().border_color(border))
                         .when(is_overridden, |d| d.bg(with_alpha(warning, 0.06)))
                         .child(
@@ -1709,13 +1711,9 @@ fn render_season_planner_card(
 
             let list_h = ((season_plan.len() as f32) * 32.0 + 4.0).clamp(44.0, 288.0);
             table_box = table_box.child(
-                div()
-                    .id("training-season-weeks-list")
-                    .w_full()
-                    .min_w_0()
-                    .h(px(list_h))
-                    .overflow_y_scroll()
-                    .child(rows),
+                rows.h(px(list_h))
+                    .overflow_y_scrollbar()
+                    .id("training-season-weeks-list"),
             );
         }
 
