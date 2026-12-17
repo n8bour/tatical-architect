@@ -1717,6 +1717,36 @@ fn render_season_planner_card(
             );
         }
 
+        let apply_all_weeks_plan = season_plan.clone();
+        let apply_all_weeks_tpls = templates.clone();
+        let apply_all_weeks_btn = Button::new("training-apply-all-weeks-table")
+            .xsmall()
+            .label(match lang {
+                Lang::Pt => format!("Aplicar Todas ({})", season_plan.len()),
+                Lang::En => format!("Apply All ({})", season_plan.len()),
+            })
+            .toggle_style(can_apply_season)
+            .loading(app.state.training_season_busy)
+            .disabled(any_busy || (ready && season_plan.is_empty()))
+            .tooltip(l(
+                lang,
+                "Aplica os horários planeados (incluindo exceções semanais) a todas as semanas listadas no FM27.",
+                "Applies all listed weekly schedules (including per-week overrides) to FM27.",
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !bridge_ready(&this.state.bridge_status) {
+                    this.section = NavSection::Settings;
+                    cx.notify();
+                    return;
+                }
+                spawn_apply_season_schedules(
+                    this,
+                    apply_all_weeks_plan.clone(),
+                    apply_all_weeks_tpls.clone(),
+                    cx,
+                );
+            }));
+
         body = body
             .child(
                 div()
@@ -1765,6 +1795,7 @@ fn render_season_planner_card(
                                         })),
                                 )
                             })
+                            .when(!season_plan.is_empty(), |d| d.child(apply_all_weeks_btn))
                             .when(!scan.is_complete, |d| {
                                 d.child(
                                     div()
