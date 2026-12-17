@@ -265,7 +265,7 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - **Moves and roles are confirmed one by one.** With FM's Tactics screen closed (e.g. on the Portal), FM drops most moves sent
   150 ms apart and role changes sent 80 ms apart: a new tactic stayed at its 4-4-2 default after 6 moves, while the same moves
   sent alone landed. Each move (in and out of possession) and each role change is now read back and re-sent while the slot
-  still shows the old value (`MOVE_ATTEMPTS` × `MOVE_POLLS`); the report shows how many FM confirmed.
+  still shows the old value (`MOVE_ATTEMPTS` × `MOVE_POLL_MS`); the report shows how many FM confirmed.
 - Not done yet: creating a new tactic slot.
 - **Create a new tactic** (verified on FM's screen; sequence from FM27 Assistant's TacticFm.cs): event `1412787285` (new), write the
   style `1381059181` (10 = Clean Slate), wait ~3.5 s, event `1515149153` twice (Next), event `879515246` (confirm); the app then

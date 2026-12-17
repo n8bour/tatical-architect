@@ -1209,19 +1209,27 @@ impl<T: BridgeTransport> FmbClient<T> {
 
     /// Runs `check` after each delay in `delays_ms` until it yields `Some`, so a read-back returns as soon
     /// as FM catches up instead of after a fixed worst-case sleep. Returns `None` when the schedule runs out.
-    /// Any error from `check` stops the poll and is returned.
+    /// `BridgeError::Transport` stops polling immediately; transient non-transport read hiccups retry across
+    /// the remaining delays and only fail if the final poll also errors.
     fn poll_until<R>(
         &mut self,
         delays_ms: &[u64],
         mut check: impl FnMut(&mut Self) -> Result<Option<R>, BridgeError>,
     ) -> Result<Option<R>, BridgeError> {
+        let mut last_err: Option<BridgeError> = None;
         for &ms in delays_ms {
             self.transport.sleep_ms(ms);
-            if let Some(r) = check(self)? {
-                return Ok(Some(r));
+            match check(self) {
+                Ok(Some(r)) => return Ok(Some(r)),
+                Ok(None) => last_err = None,
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(e) => last_err = Some(e),
             }
         }
-        Ok(None)
+        match last_err {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
     }
 
     pub fn ok(&mut self, cmd: &str, timeout_ms: u64) -> Result<String, BridgeError> {
@@ -1818,7 +1826,15 @@ impl<T: BridgeTransport> FmbClient<T> {
             last = Some(s);
             Ok(landed.then_some(()))
         })?;
-        Ok(last.expect("XI_POLL_MS is non-empty, so the check ran at least once"))
+        last.ok_or_else(|| {
+            BridgeError::State(
+                self.l(
+                    "Não foi possível ler a tática após colocar o jogador.",
+                    "Could not read tactic after placing player.",
+                )
+                .to_string(),
+            )
+        })
     }
 
     // ---- Tactic slots, tactic list, create tactic, apply full tactic ----
@@ -4032,12 +4048,14 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(ids)
     }
 
-    /// Read `(name, sorted member person_ids)` of each mentoring group in `ids` in one `READ`.
+    /// Read `(name, sorted member person_ids)` of each mentoring group in `ids` in one `READ`
+    /// using live-verified `MG_PROP_NAME` (`1851878757`) and `MG_PROP_MEMBERS` (`1919492167`).
+    /// Returns `None` if any group read failed.
     fn read_mentoring_groups(
         &mut self,
         c: BridgeContext,
         ids: &[i64],
-    ) -> Result<Vec<(String, Vec<i64>)>, BridgeError> {
+    ) -> Result<Option<Vec<(String, Vec<i64>)>>, BridgeError> {
         let pairs: Vec<String> = ids
             .iter()
             .map(|&gid| FmbIds::mentoring_group_pairs(c, gid))
@@ -4050,18 +4068,22 @@ impl<T: BridgeTransport> FmbClient<T> {
             })
             .collect();
         let res = self.read(&reqs)?;
-        Ok(res
-            .chunks(2)
-            .map(|r| {
-                let mut members: Vec<i64> = Self::items(r[1].as_ref())
-                    .into_iter()
-                    .map(|x| Self::pair(Some(x), FmbIds::KEY_PERSON_ID))
-                    .filter(|&pid| pid > 0)
-                    .collect();
-                members.sort_unstable();
-                (Self::text(r[0].as_ref()), members)
-            })
-            .collect())
+        if res.len() != ids.len() * 2 || res.iter().any(Option::is_none) {
+            return Ok(None);
+        }
+        Ok(Some(
+            res.chunks(2)
+                .map(|r| {
+                    let mut members: Vec<i64> = Self::items(r[1].as_ref())
+                        .into_iter()
+                        .map(|x| Self::pair(Some(x), FmbIds::KEY_PERSON_ID))
+                        .filter(|&pid| pid > 0)
+                        .collect();
+                    members.sort_unstable();
+                    (Self::text(r[0].as_ref()), members)
+                })
+                .collect(),
+        ))
     }
 
     /// Whether live groups `ids` already hold exactly `targets` (same names and members, any order).
@@ -4077,8 +4099,8 @@ impl<T: BridgeTransport> FmbClient<T> {
         if ids.is_empty() {
             return true;
         }
-        // Best effort: a failed read means the groups are recreated, as before.
-        let Ok(mut live) = self.read_mentoring_groups(c, ids) else {
+        // Best effort: a failed or unreadable response falls back to recreate, as before.
+        let Ok(Some(mut live)) = self.read_mentoring_groups(c, ids) else {
             return false;
         };
         let mut want: Vec<(String, Vec<i64>)> = targets
@@ -4526,6 +4548,9 @@ impl<T: BridgeTransport> FmbClient<T> {
         let total = recs.len();
 
         let resolved = self.resolve_training_targets(recs, squad, &uid_map, &mut summary);
+        for &(_, pid) in &resolved {
+            self.validate_player_training_ctx(c, pid)?;
+        }
         let pairs: Vec<String> = resolved
             .iter()
             .map(|&(_, pid)| FmbIds::player_training_pairs(c, pid))
@@ -6537,10 +6562,28 @@ mod tests {
             make_player("p3", "9999", "Missing ST", Foot::R, &[]),
         ];
 
+        let reads_before = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|c| c.contains(&FmbIds::PROP_SELECTION.to_string()))
+            .count();
         let res = client.apply_xi(&tactic, &squad).unwrap();
         assert_eq!(res.placed, 2);
         assert_eq!(res.skipped.len(), 1);
         assert!(res.skipped[0].contains("no ST slot"));
+        let reads_after = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|c| c.contains(&FmbIds::PROP_SELECTION.to_string()))
+            .count();
+        // 1 initial read_tactic + 1 polled read_after_place per placement (reused for the next slot).
+        assert_eq!(
+            reads_after - reads_before,
+            3,
+            "apply_xi must reuse polled tactic state across placements without double-reading"
+        );
     }
 
     #[test]
@@ -6964,6 +7007,77 @@ mod tests {
             .unwrap();
         assert_eq!(got, None);
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn poll_until_propagates_transport_immediately_and_retries_protocol_hiccups() {
+        let mut client = FmbClient::new(MockTransport::from_replies(vec![]), Lang::En);
+        let mut transport_calls = 0;
+        let err = client
+            .poll_until(&[10, 20, 30], |_| -> Result<Option<()>, BridgeError> {
+                transport_calls += 1;
+                Err(BridgeError::Transport("socket closed".into()))
+            })
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::Transport(_)));
+        assert_eq!(transport_calls, 1, "transport errors must not retry");
+
+        let mut hiccup_calls = 0;
+        let recovered = client
+            .poll_until(&[10, 20, 30], |_| {
+                hiccup_calls += 1;
+                if hiccup_calls == 1 {
+                    Err(BridgeError::Protocol("ERR busy".into()))
+                } else {
+                    Ok(Some(42))
+                }
+            })
+            .unwrap();
+        assert_eq!(recovered, Some(42));
+        assert_eq!(hiccup_calls, 2, "transient protocol hiccup should retry");
+
+        let mut fail_calls = 0;
+        let final_err = client
+            .poll_until(&[10, 20], |_| -> Result<Option<()>, BridgeError> {
+                fail_calls += 1;
+                Err(BridgeError::Protocol("ERR permanent".into()))
+            })
+            .unwrap_err();
+        assert!(matches!(final_err, BridgeError::Protocol(_)));
+        assert_eq!(fail_calls, 2);
+    }
+
+    #[test]
+    fn find_person_stops_polling_on_first_non_empty_result() {
+        let hit = json!([["FM.UI.SearchResultReference", person_ref(777)]]);
+        let mut reads = 0usize;
+        let mock = MockTransport::new(move |cmd, _| {
+            if cmd.starts_with("WRITE FM.UI.SearchReference") {
+                return Ok("OK".into());
+            }
+            if cmd.starts_with("READ FM.UI.SearchReference") {
+                reads += 1;
+                return if reads < 2 {
+                    Ok("OK []".into())
+                } else {
+                    Ok(format!("OK {hit}"))
+                };
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+        let mut client = FmbClient::new(mock, Lang::En);
+        let pid = client.find_person("Wonderkid", None).unwrap();
+        assert_eq!(pid, Some(777));
+        let search_reads = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|c| c.starts_with("READ FM.UI.SearchReference"))
+            .count();
+        assert_eq!(
+            search_reads, 2,
+            "find_person should stop as soon as FM returns non-empty hits"
+        );
     }
 
     #[test]
@@ -8467,7 +8581,7 @@ mod tests {
                     .collect(),
             )
         };
-        let run = |live_name: &str| {
+        let run = |live_reply: String| {
             let mg_list = dyn_ref(vec![dyn_entry(
                 FmbIds::TR_KEY_MG_LIST,
                 "System.Collections.Generic.List`1",
@@ -8478,10 +8592,10 @@ mod tests {
             )]);
             let mock = MockTransport::from_replies(vec![
                 "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
-                &format!("OK {}", refs(&[501, 502, 503])),
-                "OK 1001\x1e1002\x1e1003",
+                &format!("OK {}", refs(&[501, 502, 503, 504])),
+                "OK 1001\x1e1002\x1e1003\x1e1004",
                 &format!("OK {mg_list}"),
-                &format!("OK {}\x1e{}", json!(live_name), refs(&[503, 501, 502])),
+                &live_reply,
                 "OK", // delete 1
                 "OK", // add
                 "OK", // edit
@@ -8515,14 +8629,24 @@ mod tests {
         };
 
         assert_eq!(
-            run("Defenders"),
+            run(format!("OK {}\x1e{}", json!("Defenders"), refs(&[503, 501, 502]))),
             (1, 0),
-            "matching live group must not be replaced"
+            "matching live name and member set (in any order) must not be replaced"
         );
         assert_eq!(
-            run("Midfielders"),
+            run(format!("OK {}\x1e{}", json!("Midfielders"), refs(&[503, 501, 502]))),
             (1, 4),
             "renamed live group must be recreated"
+        );
+        assert_eq!(
+            run(format!("OK {}\x1e{}", json!("Defenders"), refs(&[501, 502, 504]))),
+            (1, 4),
+            "changed live member set must be recreated"
+        );
+        assert_eq!(
+            run("OK ERR\x1eERR".into()),
+            (1, 4),
+            "unreadable live group must fall back to delete + recreate"
         );
     }
 
