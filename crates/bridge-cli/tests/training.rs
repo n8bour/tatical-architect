@@ -486,6 +486,7 @@ fn every_write_subcommand_refuses_without_yes_and_sends_zero_lines() {
         ("week-schedule", &["training", "week-schedule", "2026-09-07", "9001"]),
         ("season-apply", &["training", "season-apply", "--preseason", "1000", "--one-match", "1002"]),
         ("import-fmf", &["training", "import-fmf"]),
+        ("import-fmf-dir", &["training", "import-fmf", "--dir", "."]),
     ];
 
     for (name, args) in cases {
@@ -782,4 +783,134 @@ fn import_fmf_requires_043_and_batch_imports_non_existing_files() {
         assert_eq!(sends.len(), 1, "{sends:?}");
         assert!(sends[0].contains("Gegenpress 4231"));
     }
+}
+
+#[test]
+fn import_fmf_disk_fallback_with_dir_primes_loader_and_verifies_readback() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ta_cli_fmf_fallback_{}_{unique}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Meta Custom.fmf"), b"existing").unwrap();
+    std::fs::write(dir.join("Gegenpress 4231.fmf"), b"gp").unwrap();
+    std::fs::write(dir.join("Low Block 541.fmf"), b"lb").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"ignore").unwrap();
+
+    let imported_count = Arc::new(AtomicI32::new(0));
+    let count_ref = imported_count.clone();
+    let base_handler = Arc::new(training_fake());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let log = received.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (base, log, cnt) = (base_handler.clone(), log.clone(), count_ref.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let cmd = line.trim_end_matches(['\r', '\n']).to_string();
+                    log.lock().unwrap().push(cmd.clone());
+                    let reply = if cmd.trim() == "VERSION" {
+                        "OK 0.4.3 27.2.1".to_string()
+                    } else if let Some(r) = base_reply(&cmd) {
+                        r
+                    } else if cmd.starts_with(&format!("SENDJ {} ", FmbIds::APP_EV_LOAD_ADDON)) {
+                        cnt.fetch_add(1, Ordering::SeqCst);
+                        "OK".to_string()
+                    } else if (cmd.starts_with("READ ") || cmd.starts_with("READAT "))
+                        && cmd.contains(&format!("|{}", FmbIds::APP_PROP_FILE_LIST))
+                    {
+                        // Simulate Load popup closed!
+                        "OK null".to_string()
+                    } else if (cmd.starts_with("READ ") || cmd.starts_with("READAT "))
+                        && cmd.contains(&format!("|{}", FmbIds::SCHED_PROP_ALL_LIST))
+                        && cnt.load(Ordering::SeqCst) > 0
+                    {
+                        let desc = |uid: i64, name: &str| {
+                            dyn_ref(vec![
+                                dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                                dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, true),
+                                dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, 0),
+                                dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, 1),
+                                dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, 0),
+                                dyn_num(FmbIds::SCHED_KEY_UID, uid),
+                                dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+                                dyn_str(FmbIds::SCHED_KEY_NAME, name),
+                            ])
+                        };
+                        let list = json!([[
+                            "SI.Bindable.DynamicReference",
+                            dyn_ref(vec![
+                                dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                                    dyn_str(FmbIds::KEY_PAYLOAD, "Custom Schedules"),
+                                    dyn_num(FmbIds::KEY_NUMBER, 7),
+                                ])),
+                                dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_str(FmbIds::KEY_PAYLOAD, "Meta Custom"),
+                                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(9001, "Meta Custom")),
+                                    ])],
+                                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                                        dyn_str(FmbIds::KEY_PAYLOAD, "Gegenpress 4231"),
+                                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", desc(9002, "Gegenpress 4231")),
+                                    ])],
+                                ])),
+                            ])
+                        ]]);
+                        format!("OK {list}")
+                    } else {
+                        base(&cmd)
+                    };
+                    if stream.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                        break;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+
+    let dir_str = dir.to_string_lossy().into_owned();
+    let r = run_fmb(port, &["--yes", "training", "import-fmf", "--dir", &dir_str], "");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(r.ok, "{r:?}");
+    assert!(
+        r.stdout.contains("import-fmf: found=3 imported=2 skipped_existing=1 failed=0"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("imported: Gegenpress 4231"), "{}", r.stdout);
+    assert!(r.stdout.contains("imported: Low Block 541"), "{}", r.stdout);
+
+    let sends: Vec<String> = received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("SENDJ "))
+        .cloned()
+        .collect();
+    assert_eq!(sends.len(), 4, "{sends:?}");
+    assert!(sends[0].starts_with(&format!(
+        "SENDJ {} FM.UI.CustomTrainingScheduleReference ",
+        FmbIds::SCHED_EV_BEGIN_CUSTOM
+    )));
+    assert!(sends[1].starts_with(&format!(
+        "SENDJ {} FM.UI.CustomTrainingScheduleReference ",
+        FmbIds::CAL_EV_CONFIRM_SCHEDULE
+    )));
+    assert!(sends[2].starts_with(&format!(
+        "SENDJ {} {} {} ",
+        FmbIds::APP_EV_LOAD_ADDON,
+        FmbIds::REF_APP,
+        FmbIds::APP_PAIRS
+    )));
+    assert!(sends[2].contains("Gegenpress 4231"));
+    assert!(sends[3].contains("Low Block 541"));
 }
