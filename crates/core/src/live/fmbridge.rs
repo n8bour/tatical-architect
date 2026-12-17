@@ -680,6 +680,7 @@ impl FmbIds {
     pub const TR_KEY_MG_LIST: i64 = 1_178_874_724;
     pub const TR_PROP_MENTORING_PLAYERS: i64 = 1_734_763_623;
     pub const TR_KEY_MG_ELIGIBLE: i64 = 1_800_099_193;
+    pub const MG_PROP_NAME: i64 = 1_851_878_757;
     pub const MG_PROP_MEMBERS: i64 = 1_919_492_167;
     pub const MG_PROP_COUNT: i64 = 1_668_771_444;
 
@@ -4031,6 +4032,68 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(ids)
     }
 
+    /// Read `(name, sorted member person_ids)` of each mentoring group in `ids` in one `READ`.
+    fn read_mentoring_groups(
+        &mut self,
+        c: BridgeContext,
+        ids: &[i64],
+    ) -> Result<Vec<(String, Vec<i64>)>, BridgeError> {
+        let pairs: Vec<String> = ids
+            .iter()
+            .map(|&gid| FmbIds::mentoring_group_pairs(c, gid))
+            .collect();
+        let reqs: Vec<(&str, &str, i64)> = pairs
+            .iter()
+            .flat_map(|p| {
+                [FmbIds::MG_PROP_NAME, FmbIds::MG_PROP_MEMBERS]
+                    .map(|prop| ("MentoringGroupReference", p.as_str(), prop))
+            })
+            .collect();
+        let res = self.read(&reqs)?;
+        Ok(res
+            .chunks(2)
+            .map(|r| {
+                let mut members: Vec<i64> = Self::items(r[1].as_ref())
+                    .into_iter()
+                    .map(|x| Self::pair(Some(x), FmbIds::KEY_PERSON_ID))
+                    .filter(|&pid| pid > 0)
+                    .collect();
+                members.sort_unstable();
+                (Self::text(r[0].as_ref()), members)
+            })
+            .collect())
+    }
+
+    /// Whether live groups `ids` already hold exactly `targets` (same names and members, any order).
+    fn mentoring_groups_live(
+        &mut self,
+        c: BridgeContext,
+        ids: &[i64],
+        targets: &[(&str, Vec<i64>)],
+    ) -> bool {
+        if ids.len() != targets.len() {
+            return false;
+        }
+        if ids.is_empty() {
+            return true;
+        }
+        // Best effort: a failed read means the groups are recreated, as before.
+        let Ok(mut live) = self.read_mentoring_groups(c, ids) else {
+            return false;
+        };
+        let mut want: Vec<(String, Vec<i64>)> = targets
+            .iter()
+            .map(|(name, pids)| {
+                let mut pids = pids.clone();
+                pids.sort_unstable();
+                (name.to_string(), pids)
+            })
+            .collect();
+        live.sort_unstable();
+        want.sort_unstable();
+        live == want
+    }
+
     /// Read live condition intensity rules (`(tier, intensity_id, label)`), trying `READAT auto`
     /// first and falling back to plain `READ`.
     pub fn read_rest_conditions(
@@ -4651,6 +4714,7 @@ impl<T: BridgeTransport> FmbClient<T> {
     }
 
     /// Replace all live FM27 mentoring groups with `groups` (deleting existing ones in descending order).
+    /// Skips the replace when the live groups already match by name and members.
     pub fn apply_mentoring_groups(
         &mut self,
         groups: &[MentoringGroupRec],
@@ -4664,41 +4728,9 @@ impl<T: BridgeTransport> FmbClient<T> {
             ..Default::default()
         };
 
-        let mut existing = self.read_mentoring_group_ids(c)?;
-        existing.sort_unstable_by(|a, b| b.cmp(a));
-        for gid in existing {
-            self.delete_mentoring_group(c, gid)?;
-            self.transport.sleep_ms(150);
-        }
-
-        let mut next_group_idx = 1_i64;
+        let mut targets = Vec::new();
         for group in groups {
-            let mut seen = HashSet::new();
-            let mut pids = Vec::new();
-            for m in &group.members {
-                let raw = m.player_id.trim();
-                let from_squad = squad
-                    .iter()
-                    .find(|p| p.id == raw)
-                    .and_then(|p| {
-                        p.meta
-                            .uid
-                            .as_deref()
-                            .or(p.uniq.as_deref())
-                            .or(p.uid.as_deref())
-                    })
-                    .and_then(|u| uid_map.get(u.trim()).copied());
-                let pid = from_squad
-                    .or_else(|| uid_map.get(raw).copied())
-                    .or_else(|| raw.strip_prefix('u').and_then(|u| uid_map.get(u).copied()))
-                    .or_else(|| raw.strip_prefix("fm").and_then(|s| s.parse::<i64>().ok()))
-                    .filter(|&id| id > 0);
-                if let Some(id) = pid {
-                    if seen.insert(id) {
-                        pids.push(id);
-                    }
-                }
-            }
+            let pids = mentoring_group_pids(group, squad, &uid_map);
             if pids.len() < 3 {
                 summary.skipped += 1;
                 summary.notes.push(format!(
@@ -4708,8 +4740,22 @@ impl<T: BridgeTransport> FmbClient<T> {
                 ));
                 continue;
             }
-            self.create_mentoring_group(c, next_group_idx, &group.name, &pids)?;
-            next_group_idx += 1;
+            targets.push((group.name.as_str(), pids));
+        }
+
+        let mut existing = self.read_mentoring_group_ids(c)?;
+        if self.mentoring_groups_live(c, &existing, &targets) {
+            summary.applied = targets.len();
+            return Ok(summary);
+        }
+        existing.sort_unstable_by(|a, b| b.cmp(a));
+        for gid in existing {
+            self.delete_mentoring_group(c, gid)?;
+            self.transport.sleep_ms(150);
+        }
+
+        for (group_idx, (name, pids)) in (1_i64..).zip(&targets) {
+            self.create_mentoring_group(c, group_idx, name, pids)?;
             summary.applied += 1;
         }
 
@@ -5688,6 +5734,41 @@ pub fn core_record(entries: Vec<Value>) -> Value {
         "type": "SI.Core.Record",
         "entries": entries,
     })
+}
+
+/// FM `person_id`s of a mentoring group's members, deduplicated in member order.
+fn mentoring_group_pids(
+    group: &MentoringGroupRec,
+    squad: &[Player],
+    uid_map: &HashMap<String, i64>,
+) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    let mut pids = Vec::new();
+    for m in &group.members {
+        let raw = m.player_id.trim();
+        let from_squad = squad
+            .iter()
+            .find(|p| p.id == raw)
+            .and_then(|p| {
+                p.meta
+                    .uid
+                    .as_deref()
+                    .or(p.uniq.as_deref())
+                    .or(p.uid.as_deref())
+            })
+            .and_then(|u| uid_map.get(u.trim()).copied());
+        let pid = from_squad
+            .or_else(|| uid_map.get(raw).copied())
+            .or_else(|| raw.strip_prefix('u').and_then(|u| uid_map.get(u).copied()))
+            .or_else(|| raw.strip_prefix("fm").and_then(|s| s.parse::<i64>().ok()))
+            .filter(|&id| id > 0);
+        if let Some(id) = pid {
+            if seen.insert(id) {
+                pids.push(id);
+            }
+        }
+    }
+    pids
 }
 
 fn person_ref(person_id: i64) -> Value {
@@ -8375,6 +8456,74 @@ mod tests {
             FmbIds::mentoring_group_pairs(BridgeContext { manager: 10, team: 20 }, 1)
         )));
         assert!(sent[8].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference ", FmbIds::MG_EV_RENAME)));
+    }
+
+    #[test]
+    fn mentoring_groups_skip_replace_when_live_groups_match() {
+        let refs = |ids: &[i64]| {
+            Value::Array(
+                ids.iter()
+                    .map(|&id| json!(["FM.UI.PersonReference", person_ref(id)]))
+                    .collect(),
+            )
+        };
+        let run = |live_name: &str| {
+            let mg_list = dyn_ref(vec![dyn_entry(
+                FmbIds::TR_KEY_MG_LIST,
+                "System.Collections.Generic.List`1",
+                json!([[FmbIds::REF_MENTORING_GROUP, {
+                    "type": FmbIds::REF_MENTORING_GROUP,
+                    "pairs": [[FmbIds::PAIR_MG_GROUP_KEY, 1]]
+                }]]),
+            )]);
+            let mock = MockTransport::from_replies(vec![
+                "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+                &format!("OK {}", refs(&[501, 502, 503])),
+                "OK 1001\x1e1002\x1e1003",
+                &format!("OK {mg_list}"),
+                &format!("OK {}\x1e{}", json!(live_name), refs(&[503, 501, 502])),
+                "OK", // delete 1
+                "OK", // add
+                "OK", // edit
+                "OK", // rename
+            ]);
+            let mut client = FmbClient::new(mock, Lang::En);
+            let members = ["u1001", "u1002", "u1003"]
+                .map(|id| crate::types::MentoringMember {
+                    player_id: id.into(),
+                    player_name: "P".into(),
+                    is_mentor: false,
+                    age: 20,
+                    prof: None,
+                    det: None,
+                })
+                .to_vec();
+            let groups = vec![MentoringGroupRec {
+                name: "Defenders".into(),
+                unit: "DEF",
+                members,
+                reason: String::new(),
+            }];
+            let summary = client.apply_mentoring_groups(&groups, &[]).unwrap();
+            let writes = client
+                .transport()
+                .sent
+                .iter()
+                .filter(|s| s.starts_with("SENDJ "))
+                .count();
+            (summary.applied, writes)
+        };
+
+        assert_eq!(
+            run("Defenders"),
+            (1, 0),
+            "matching live group must not be replaced"
+        );
+        assert_eq!(
+            run("Midfielders"),
+            (1, 4),
+            "renamed live group must be recreated"
+        );
     }
 
     #[test]
