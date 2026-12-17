@@ -8,7 +8,8 @@
 use crate::types::{
     Attr, AttrLookup, BridgeCalendarDay, BridgeCalendarSlot, BridgeCoachAssignments,
     BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFmSchedule,
-    BridgeFocusArea, BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest, BridgeLivePerson,
+    BridgeFocusArea, BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest,
+    BridgeFmfImportSummary, BridgeLivePerson,
     BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption, BridgeRoutineSlot,
     BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeSeasonApplySummary,
     BridgeSeasonFixture, BridgeSeasonScan, BridgeShortlistResult, BridgeSlot, BridgeSquadResult,
@@ -79,6 +80,7 @@ impl FmbIds {
     pub const PAIR_SEARCH_FLAG2_VAL: i64 = 0;
 
     pub const PAIR_TYPE_ACTION: i64 = 1;
+    pub const PAIR_TYPE_APP: i64 = 5;
     pub const PAIR_TYPE_PERSON_OR_TEAM: i64 = 28;
     pub const PAIR_TYPE_FOCUS: i64 = 85;
     pub const PAIR_TYPE_SET_PIECE: i64 = 93;
@@ -118,6 +120,7 @@ impl FmbIds {
 
     // ---- Reference types & context keys ----
     pub const REF_TEAM_TRAINING: &'static str = "FM.UI.TeamTrainingReference";
+    pub const REF_APP: &'static str = "FM.UI.ApplicationReference";
     pub const REF_PLAYER_TRAINING: &'static str = "FM.UI.PlayerTrainingReference";
     pub const REF_MENTORING_GROUP: &'static str = "FM.UI.MentoringGroupReference";
     pub const REF_TACTIC: &'static str = "FM.UI.TeamTacticReference";
@@ -748,6 +751,25 @@ impl FmbIds {
     pub const SCHED_KEY_UID: i64 = 1_970_170_212;
     pub const SCHED_KEY_DESC: i64 = 1_953_719_397;
     pub const SCHED_KEY_NAME: i64 = 1_851_878_757;
+
+    // ---- Training: Batch `.fmf` Schedule Import (`FM.UI.ApplicationReference`, plugin >= 0.4.3) ----
+    pub const APP_PAIRS: &'static str = "825307168=5";
+    pub const APP_PROP_FILE_LIST: i64 = 1_383_756_653;
+    pub const APP_EV_LOAD_ADDON: i64 = 1_330_932_841;
+    pub const ADDON_TYPE_TRAINING_SCHEDULE: i64 = 0;
+    pub const ADDON_KEY_TYPE: i64 = 825_241_632;
+    pub const ADDON_KEY_TEAM: i64 = 1_415_930_221;
+    pub const ADDON_KEY_FILTER: i64 = 809_794_151;
+    pub const ADDON_KEY_FLAG0: i64 = 1_835_095_914;
+    pub const ADDON_KEY_NEG1_A: i64 = 1_517_171_530;
+    pub const ADDON_KEY_NEG1_B: i64 = 1_634_560_109;
+    pub const ADDON_KEY_SELECTED: i64 = 1_936_487_524;
+
+    pub const FILE_ENTRY_KEY_IS_DIR: i64 = 542_196_834;
+    pub const FILE_ENTRY_KEY_NAME: i64 = 1_851_878_758;
+    pub const FILE_ENTRY_KEY_DESC: i64 = 1_684_370_275;
+    pub const FILE_ENTRY_KEY_LONG_NAME: i64 = 1_818_715_758;
+    pub const FILE_ENTRY_KEY_FOLDER: i64 = 1_718_052_462;
 
     // ---- Pair-string builders (no raw IDs outside `FmbIds`) ----
 
@@ -5257,6 +5279,160 @@ impl<T: BridgeTransport> FmbClient<T> {
 
         Ok(summary)
     }
+
+    /// Read visible `.fmf` training schedule entries from FM27's open Load dialog (`READAT auto`).
+    ///
+    /// Skips directory entries (`542196834 = True`) and entries without a usable name.
+    /// Returns `BridgeError::State` when no `.fmf` files are visible (e.g. Load popup is closed).
+    pub fn read_fmf_schedule_files(&mut self) -> Result<Vec<(String, Value)>, BridgeError> {
+        let res = self.read_at(
+            &[(
+                "ApplicationReference",
+                FmbIds::APP_PAIRS,
+                FmbIds::APP_PROP_FILE_LIST,
+            )],
+            Some("auto"),
+        )?;
+        let raw = res.first().and_then(|v| v.as_ref());
+
+        let mut files = Vec::new();
+        for entry in Self::items(raw) {
+            if Self::bool_val(Self::field(Some(entry), FmbIds::FILE_ENTRY_KEY_IS_DIR))
+                == Some(true)
+            {
+                continue;
+            }
+            let name = [
+                FmbIds::FILE_ENTRY_KEY_NAME,
+                FmbIds::FILE_ENTRY_KEY_DESC,
+                FmbIds::FILE_ENTRY_KEY_LONG_NAME,
+            ]
+            .into_iter()
+            .map(|key| Self::text(Self::field(Some(entry), key)))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            files.push((name, entry.clone()));
+        }
+
+        if files.is_empty() {
+            return Err(BridgeError::State(
+                self.l(
+                    "Nenhum ficheiro .fmf visível no diálogo de carga do FM27. Abra Treino › Horários › Personalizado › Carregar no FM27 e deixe a janela aberta.",
+                    "No .fmf files visible in FM27's Load dialog. Open Training › Schedules › Custom › Load in FM27 and leave the popup open.",
+                )
+                .to_string(),
+            ));
+        }
+
+        Ok(files)
+    }
+
+    /// Batch-import visible `.fmf` custom training schedules from FM27's open Load dialog.
+    ///
+    /// Requires plugin `0.4.3+`, reads existing custom schedules first to skip duplicates
+    /// case-insensitively, optionally filters by case-insensitive substring (`filter_names`),
+    /// and dispatches `EventLoadAddOn` (`1330932841`) with `150 ms` spacing between imports.
+    pub fn batch_import_fmf_schedules(
+        &mut self,
+        filter_names: Option<&[String]>,
+        mut say: impl FnMut(&str),
+    ) -> Result<BridgeFmfImportSummary, BridgeError> {
+        let st = self.status(true);
+        if !st.ok {
+            return Err(BridgeError::Transport(st.err.unwrap_or_else(|| {
+                self.l(
+                    "Não foi possível ligar ao Tactical Bible Bridge.",
+                    "Could not connect to Tactical Bible Bridge.",
+                )
+                .to_string()
+            })));
+        }
+        if !version_at_least(&st.version, 0, 4, 3) {
+            return Err(BridgeError::State(
+                self.l(
+                    "Importar horários .fmf precisa do Tactical Bible Bridge 0.4.3 ou mais recente (atualize em Definições › Integrações e reinicie o FM27).",
+                    "Importing .fmf schedules needs Tactical Bible Bridge 0.4.3 or newer (update via Settings › Integrations and restart FM27).",
+                )
+                .to_string(),
+            ));
+        }
+
+        let c = self.context()?;
+        self.validate_team_ctx(c)?;
+        let existing_schedules = self.read_fm_schedules(c)?;
+        let existing_custom: HashSet<String> = existing_schedules
+            .iter()
+            .filter(|s| s.is_custom)
+            .map(|s| s.name.trim().to_lowercase())
+            .collect();
+
+        let files = self.read_fmf_schedule_files()?;
+        let needles: Vec<String> = filter_names
+            .unwrap_or(&[])
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let matched: Vec<(String, Value)> = if needles.is_empty() {
+            files
+        } else {
+            files
+                .into_iter()
+                .filter(|(name, _)| {
+                    let lower = name.to_lowercase();
+                    needles.iter().any(|n| lower.contains(n))
+                })
+                .collect()
+        };
+
+        let mut summary = BridgeFmfImportSummary {
+            found_files: matched.len(),
+            ..Default::default()
+        };
+        let total = matched.len();
+        for (idx, (name, entry)) in matched.into_iter().enumerate() {
+            if existing_custom.contains(&name.trim().to_lowercase()) {
+                summary.skipped_existing += 1;
+                say(&format!(
+                    "{}/{} · {} ({})",
+                    idx + 1,
+                    total,
+                    name,
+                    self.l("já existe", "already loaded")
+                ));
+                continue;
+            }
+
+            say(&format!("{}/{} · {}", idx + 1, total, name));
+            let payload = load_addon_schedule_record(c.team, &entry);
+            match self.send(
+                FmbIds::APP_EV_LOAD_ADDON,
+                "ApplicationReference",
+                FmbIds::APP_PAIRS,
+                &payload,
+            ) {
+                Ok(_) => {
+                    summary.imported += 1;
+                    summary.imported_names.push(name);
+                }
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(e) => {
+                    summary.failed += 1;
+                    summary.errors.push(format!("{name}: {e}"));
+                }
+            }
+            self.transport.sleep_ms(150);
+        }
+
+        if summary.imported > 0 {
+            self.transport.sleep_ms(350);
+        }
+
+        Ok(summary)
+    }
 }
 
 // ============================================================================
@@ -5304,7 +5480,6 @@ fn person_ref(person_id: i64) -> Value {
     })
 }
 
-#[cfg(test)]
 fn team_ref(team_id: i64) -> Value {
     json!({
         "type": FmbIds::REF_TEAM,
@@ -5314,6 +5489,26 @@ fn team_ref(team_id: i64) -> Value {
             [FmbIds::KEY_PERSON_ID, team_id],
         ]
     })
+}
+
+/// Build the `EventLoadAddOn` (`1330932841`) payload for importing one `.fmf` file entry
+/// into FM27's Custom Training Schedules.
+pub fn load_addon_schedule_record(team_id: i64, file_entry: &Value) -> Value {
+    dyn_ref(vec![
+        dyn_num(FmbIds::ADDON_KEY_TYPE, FmbIds::ADDON_TYPE_TRAINING_SCHEDULE),
+        dyn_entry(FmbIds::ADDON_KEY_TEAM, FmbIds::REF_TEAM, team_ref(team_id)),
+        dyn_str(FmbIds::ADDON_KEY_FILTER, ""),
+        dyn_num(FmbIds::KEY_SEL, 0),
+        dyn_num(FmbIds::ADDON_KEY_FLAG0, 0),
+        dyn_num(FmbIds::ADDON_KEY_NEG1_A, -1),
+        dyn_num(FmbIds::ADDON_KEY_NEG1_B, -1),
+        dyn_entry(FmbIds::KEY_PERSON, "null", Value::Null),
+        dyn_entry(
+            FmbIds::ADDON_KEY_SELECTED,
+            "SI.Bindable.DynamicReference",
+            file_entry.clone(),
+        ),
+    ])
 }
 
 fn set_record_entry(rec: &mut Value, key: i64, ty: &str, val: Value) {
@@ -8404,5 +8599,201 @@ mod tests {
         assert_eq!(summary.slot_edits_applied, 1);
         assert!(summary.errors.is_empty());
         assert!(client.transport().sent.iter().any(|s| s.starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE))));
+    }
+
+    #[test]
+    fn load_addon_schedule_record_matches_verified_shape() {
+        let entry = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Gegenpress"),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_FOLDER, "C:\\FM27\\schedules"),
+        ]);
+        let rec = load_addon_schedule_record(402_653_436, &entry);
+        let entries = rec.get("entries").unwrap().as_array().unwrap();
+        assert_eq!(entries.len(), 9);
+        assert_eq!(
+            entries[0],
+            json!([825_241_632, "SI.Core.DynamicNumber", "0"])
+        );
+        assert_eq!(
+            entries[1],
+            json!([
+                1_415_930_221,
+                "FM.UI.TeamReference",
+                {
+                    "type": "FM.UI.TeamReference",
+                    "pairs": [
+                        [825_307_168, 28],
+                        [1_198_877_028, 1],
+                        [1_685_218_662, 402_653_436]
+                    ]
+                }
+            ])
+        );
+        assert_eq!(entries[2], json!([809_794_151, "System.String", ""]));
+        assert_eq!(
+            entries[3],
+            json!([1_883_858_041, "SI.Core.DynamicNumber", "0"])
+        );
+        assert_eq!(
+            entries[4],
+            json!([1_835_095_914, "SI.Core.DynamicNumber", "0"])
+        );
+        assert_eq!(
+            entries[5],
+            json!([1_517_171_530, "SI.Core.DynamicNumber", "-1"])
+        );
+        assert_eq!(
+            entries[6],
+            json!([1_634_560_109, "SI.Core.DynamicNumber", "-1"])
+        );
+        assert_eq!(entries[7], json!([1_886_157_170, "null", null]));
+        assert_eq!(
+            entries[8],
+            json!([1_936_487_524, "SI.Bindable.DynamicReference", entry])
+        );
+    }
+
+    #[test]
+    fn read_fmf_schedule_files_skips_directories_and_uses_fallbacks() {
+        let dir_entry = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, true),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Subfolder"),
+        ]);
+        let file_a = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Meta Custom"),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_FOLDER, "C:\\FM27\\schedules"),
+        ]);
+        let file_b = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, ""),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_DESC, "Fallback Stem"),
+        ]);
+        let file_c = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_LONG_NAME, "Long Name Fallback"),
+        ]);
+
+        let raw_list = json!([
+            ["SI.Bindable.DynamicReference", dir_entry],
+            ["SI.Bindable.DynamicReference", file_a],
+            ["SI.Bindable.DynamicReference", file_b],
+            ["SI.Bindable.DynamicReference", file_c],
+        ]);
+        let mock = MockTransport::from_replies(vec![&format!("OK {raw_list}")]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let files = client.read_fmf_schedule_files().unwrap();
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Meta Custom", "Fallback Stem", "Long Name Fallback"]);
+        assert_eq!(
+            client.transport().sent[0],
+            "READAT auto FM.UI.ApplicationReference|825307168=5|1383756653"
+        );
+
+        let only_dirs = json!([["SI.Bindable.DynamicReference", dir_entry]]);
+        let empty_mock = MockTransport::from_replies(vec![&format!("OK {only_dirs}")]);
+        let mut empty_client = FmbClient::new(empty_mock, Lang::En);
+        let err = empty_client.read_fmf_schedule_files().unwrap_err();
+        assert!(err.to_string().contains("Load"));
+    }
+
+    #[test]
+    fn batch_import_fmf_schedules_rejects_old_plugin_version() {
+        let mock = MockTransport::from_replies(vec!["PONG ready", "OK 0.4.2 27.2.1"]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let err = client.batch_import_fmf_schedules(None, |_| {}).unwrap_err();
+        assert!(err.to_string().contains("0.4.3"), "{err}");
+        assert_eq!(client.transport().sent.len(), 2);
+    }
+
+    #[test]
+    fn batch_import_fmf_schedules_skips_existing_and_imports_remaining() {
+        let sched_desc = |is_custom: bool, uid: i64, name: &str| {
+            dyn_ref(vec![
+                dyn_num(FmbIds::SCHED_KEY_TYPE, 0),
+                dyn_bool(FmbIds::SCHED_KEY_IS_CUSTOM, is_custom),
+                dyn_num(FmbIds::SCHED_KEY_BUILTIN_CAT, 0),
+                dyn_num(FmbIds::SCHED_KEY_MATCH_COUNT, 1),
+                dyn_num(FmbIds::SCHED_KEY_SUB_VARIANT, 0),
+                dyn_num(FmbIds::SCHED_KEY_UID, uid),
+                dyn_entry(FmbIds::SCHED_KEY_DESC, "null", Value::Null),
+                dyn_str(FmbIds::SCHED_KEY_NAME, name),
+            ])
+        };
+        let existing_list = json!([
+            ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                dyn_entry(FmbIds::SCHED_KEY_HEADER, "SI.Bindable.DynamicReference", dyn_ref(vec![
+                    dyn_str(FmbIds::KEY_PAYLOAD, "Custom Schedules"),
+                    dyn_num(FmbIds::KEY_NUMBER, 7),
+                ])),
+                dyn_entry(FmbIds::SCHED_KEY_CHILDREN, "System.Collections.Generic.List`1", json!([
+                    ["SI.Bindable.DynamicReference", dyn_ref(vec![
+                        dyn_str(FmbIds::KEY_PAYLOAD, "Meta Custom"),
+                        dyn_entry(FmbIds::KEY_NUMBER, "SI.Bindable.DynamicReference", sched_desc(true, 9001, "Meta Custom")),
+                    ])],
+                ])),
+            ])],
+        ]);
+        let dir_entry = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, true),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Archive"),
+        ]);
+        let fmf_existing = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "meta custom"),
+        ]);
+        let fmf_new_1 = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Gegenpress 4231"),
+        ]);
+        let fmf_new_2 = dyn_ref(vec![
+            dyn_bool(FmbIds::FILE_ENTRY_KEY_IS_DIR, false),
+            dyn_str(FmbIds::FILE_ENTRY_KEY_NAME, "Low Block 541"),
+        ]);
+        let file_list = json!([
+            ["SI.Bindable.DynamicReference", dir_entry],
+            ["SI.Bindable.DynamicReference", fmf_existing],
+            ["SI.Bindable.DynamicReference", fmf_new_1],
+            ["SI.Bindable.DynamicReference", fmf_new_2],
+        ]);
+
+        let mock = MockTransport::from_replies(vec![
+            "PONG ready",
+            "OK 0.4.3 27.2.1",
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {existing_list}"),
+            &format!("OK {file_list}"),
+            "OK",
+            "OK",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let mut progress = Vec::new();
+        let summary = client
+            .batch_import_fmf_schedules(None, |msg| progress.push(msg.to_string()))
+            .unwrap();
+        assert_eq!(summary.found_files, 3);
+        assert_eq!(summary.imported, 2);
+        assert_eq!(summary.skipped_existing, 1);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(
+            summary.imported_names,
+            vec!["Gegenpress 4231".to_string(), "Low Block 541".to_string()]
+        );
+        assert!(summary.errors.is_empty());
+        assert_eq!(progress.len(), 3);
+
+        let sends: Vec<&str> = client
+            .transport()
+            .sent
+            .iter()
+            .map(String::as_str)
+            .filter(|s| s.starts_with("SENDJ "))
+            .collect();
+        assert_eq!(sends.len(), 2);
+        assert!(sends[0].starts_with("SENDJ 1330932841 FM.UI.ApplicationReference 825307168=5 "));
+        assert!(sends[0].contains("Gegenpress 4231"));
+        assert!(sends[1].starts_with("SENDJ 1330932841 FM.UI.ApplicationReference 825307168=5 "));
+        assert!(sends[1].contains("Low Block 541"));
     }
 }

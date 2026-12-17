@@ -668,6 +668,160 @@ fn spawn_apply_season_schedules(
     .detach();
 }
 
+fn parse_progress_fraction(msg: &str) -> f32 {
+    if let Some((head, _)) = msg.split_once('·') {
+        if let Some((cur, tot)) = head.trim().split_once('/') {
+            if let (Ok(c), Ok(t)) = (cur.trim().parse::<usize>(), tot.trim().parse::<usize>()) {
+                if t > 0 {
+                    return (c as f32 / t as f32).clamp(0.05, 0.95);
+                }
+            }
+        }
+    }
+    0.5
+}
+
+fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
+        return;
+    }
+    let lang = app.state.lang;
+    app.training_ui.bridge_running = true;
+    app.state.training_season_busy = true;
+    app.state.set_busy(
+        l(
+            lang,
+            "A importar horários .fmf para o FM27…",
+            "Importing .fmf schedules into FM27…",
+        ),
+        Some(0.05),
+    );
+    app.state.training_season_status = Some(
+        l(
+            lang,
+            "A ler ficheiros .fmf visíveis no diálogo de carga do FM27…",
+            "Reading visible .fmf files from FM27's Load dialog…",
+        )
+        .to_string(),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let progress: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let done = Arc::new(AtomicBool::new(false));
+        let job = cx.background_executor().spawn({
+            let (progress, done) = (progress.clone(), done.clone());
+            async move {
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let summary = client.batch_import_fmf_schedules(None, |msg| {
+                    if let Ok(mut guard) = progress.lock() {
+                        *guard = Some(msg.to_string());
+                    }
+                })?;
+                let schedules = client
+                    .context()
+                    .and_then(|c| client.read_fm_schedules(c))
+                    .ok();
+                done.store(true, Ordering::Release);
+                Ok::<_, BridgeError>((summary, schedules))
+            }
+        });
+
+        while !done.load(Ordering::Acquire) {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let snap = progress.lock().ok().and_then(|g| g.clone());
+            if let Some(msg) = snap {
+                let pct = parse_progress_fraction(&msg);
+                let _ = this.update(cx, |this, cx| {
+                    if this.state.training_season_status.as_deref() != Some(msg.as_str()) {
+                        this.state.training_season_status = Some(msg.clone());
+                        this.state.set_busy(msg, Some(pct));
+                        cx.notify();
+                    }
+                });
+            }
+        }
+
+        let res = job.await;
+        let _ = this.update(cx, |this, cx| {
+            this.training_ui.bridge_running = false;
+            this.state.training_season_busy = false;
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                Ok((summary, schedules)) => {
+                    if let Some(scheds) = schedules {
+                        this.state.training_fm_schedules = scheds;
+                        promote_default_rules_to_fm_schedules(
+                            &mut this.state.season_schedule_rules,
+                            &this.state.training_fm_schedules,
+                        );
+                    }
+                    let status = match lang {
+                        Lang::Pt => format!(
+                            "Importação .fmf: {} importados · {} já carregados · {} erros (de {} ficheiros)",
+                            summary.imported,
+                            summary.skipped_existing,
+                            summary.failed,
+                            summary.found_files
+                        ),
+                        Lang::En => format!(
+                            ".fmf import: {} imported · {} already loaded · {} errors (from {} files)",
+                            summary.imported,
+                            summary.skipped_existing,
+                            summary.failed,
+                            summary.found_files
+                        ),
+                    };
+                    let mut notes = Vec::new();
+                    if !summary.imported_names.is_empty() {
+                        const SHOWN: usize = 5;
+                        let mut preview: Vec<String> =
+                            summary.imported_names.iter().take(SHOWN).cloned().collect();
+                        if summary.imported_names.len() > SHOWN {
+                            preview.push(format!("(+{})", summary.imported_names.len() - SHOWN));
+                        }
+                        notes.push(format!(
+                            "{}: {}",
+                            l(lang, "Importados", "Imported"),
+                            preview.join(", ")
+                        ));
+                    }
+                    notes.extend(summary.errors.iter().take(3).cloned());
+
+                    let banner = BridgeTrainingApplySummary {
+                        section: l(lang, "Importação .fmf", ".fmf Schedule Import").to_string(),
+                        applied: summary.imported,
+                        skipped: summary.skipped_existing,
+                        failed: summary.failed,
+                        notes,
+                    };
+                    let kind = if summary.failed > 0 && summary.imported == 0 {
+                        ToastKind::Error
+                    } else if summary.failed > 0 {
+                        ToastKind::Warn
+                    } else {
+                        ToastKind::Success
+                    };
+                    this.training_ui.last_result = Some(banner);
+                    this.state.training_season_status = Some(status.clone());
+                    this.state.set_toast(status, kind);
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    this.state.training_season_status = Some(msg.clone());
+                    this.state.set_toast(msg, ToastKind::Error);
+                }
+            }
+            spawn_refresh_bridge_status(this, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 fn import_schedules_from_json(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
     let Some(path) = pick_open_file(
@@ -957,6 +1111,20 @@ fn render_season_planner_card(
         cx,
     );
 
+    let import_fmf_btn = fm_button(
+        app,
+        "training-import-fmf",
+        l(lang, "Importar .fmf para o FM", "Import All .fmf to FM"),
+        l(
+            lang,
+            "Pré-requisito: no FM27, abra Treino › Horários › Personalizado › Carregar e deixe a janela aberta. Importa em lote todos os horários .fmf visíveis que ainda não estejam carregados (plugin 0.4.3+).",
+            "Prerequisite: in FM27, open Training › Schedules › Custom › Load and leave the popup open. Batch-imports all visible .fmf schedules not already loaded (plugin 0.4.3+).",
+        ),
+        any_busy,
+        |this, cx| spawn_batch_import_fmf_schedules(this, cx),
+        cx,
+    );
+
     let import_btn = Button::new("training-import-json")
         .outline()
         .small()
@@ -1048,6 +1216,7 @@ fn render_season_planner_card(
                 .items_center()
                 .gap_2()
                 .child(scan_btn)
+                .child(import_fmf_btn)
                 .child(import_btn)
                 .child(export_btn),
         )
@@ -1275,8 +1444,8 @@ fn render_season_planner_card(
                 .text_color(muted_fg)
                 .child(l(
                     lang,
-                    "Clique em \"Analisar Horários e Jogos FM\" (com Calendário / Jogos aberto no FM27 para ler toda a época) ou em \"Importar JSON\" para adicionar horários personalizados.",
-                    "Click \"Scan FM Schedules & Fixtures\" (with Schedule / Fixtures open in FM27 to scan the whole season) or \"Import JSON\" to add custom schedules.",
+                    "Clique em \"Analisar Horários e Jogos FM\" (com Calendário / Jogos aberto no FM27 para ler toda a época), \"Importar .fmf para o FM\" (com Treino › Horários › Personalizado › Carregar aberto) ou em \"Importar JSON\" para adicionar horários personalizados.",
+                    "Click \"Scan FM Schedules & Fixtures\" (with Schedule / Fixtures open in FM27 to scan the whole season), \"Import All .fmf to FM\" (with Training › Schedules › Custom › Load open) or \"Import JSON\" to add custom schedules.",
                 )),
         );
     }
