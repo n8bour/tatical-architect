@@ -1120,8 +1120,8 @@ impl<T: BridgeTransport> FmbClient<T> {
     pub const READ_CHUNK_SIZE: usize = 60;
     /// Sends per formation move or role change before giving up; FM drops events it gets while still busy.
     pub const MOVE_ATTEMPTS: usize = 3;
-    /// Read-backs (150 ms apart) after each send before re-sending the event.
-    pub const MOVE_POLLS: usize = 6;
+    /// Read-back delays after each move or role send before re-sending it (900 ms in total, as six 150 ms polls were).
+    pub const MOVE_POLL_MS: [u64; 6] = [35, 65, 110, 150, 240, 300];
 
     pub fn new(transport: T, lang: Lang) -> Self {
         Self {
@@ -1204,6 +1204,23 @@ impl<T: BridgeTransport> FmbClient<T> {
 
     pub fn call(&mut self, cmd: &str, timeout_ms: u64) -> Result<String, BridgeError> {
         self.transport.call(cmd, timeout_ms)
+    }
+
+    /// Runs `check` after each delay in `delays_ms` until it yields `Some`, so a read-back returns as soon
+    /// as FM catches up instead of after a fixed worst-case sleep. Returns `None` when the schedule runs out.
+    /// Any error from `check` stops the poll and is returned.
+    fn poll_until<R>(
+        &mut self,
+        delays_ms: &[u64],
+        mut check: impl FnMut(&mut Self) -> Result<Option<R>, BridgeError>,
+    ) -> Result<Option<R>, BridgeError> {
+        for &ms in delays_ms {
+            self.transport.sleep_ms(ms);
+            if let Some(r) = check(self)? {
+                return Ok(Some(r));
+            }
+        }
+        Ok(None)
     }
 
     pub fn ok(&mut self, cmd: &str, timeout_ms: u64) -> Result<String, BridgeError> {
@@ -1686,6 +1703,11 @@ impl<T: BridgeTransport> FmbClient<T> {
 
     // ---- Place XI ----
 
+    /// Read-back delays after placing one XI player (250 ms in total, the old fixed wait).
+    const XI_POLL_MS: [u64; 3] = [40, 80, 130];
+    /// Read-back delays for the new tactic after the wizard's last step.
+    const CREATE_TACTIC_POLL_MS: [u64; 5] = [150, 250, 350, 400, 400];
+
     /// Place the app's XI into FM's active tactic, matching by position.
     pub fn apply_xi(
         &mut self,
@@ -1747,12 +1769,8 @@ impl<T: BridgeTransport> FmbClient<T> {
         }
 
         let mut placed = 0usize;
+        let mut now = st;
         for (idx, person) in wanted {
-            let now = if placed == 0 {
-                st.clone()
-            } else {
-                self.read_tactic(c)?
-            };
             let Some(slot) = now.slots.iter().find(|x| x.index == idx) else {
                 continue;
             };
@@ -1776,12 +1794,30 @@ impl<T: BridgeTransport> FmbClient<T> {
             match self.send(FmbIds::EV_PLACE, "TeamTacticReference", &pairs, &rec) {
                 Ok(_) => {
                     placed += 1;
-                    self.transport.sleep_ms(250);
+                    now = self.read_after_place(c, idx, person)?;
                 }
                 Err(e) => skipped.push(format!("#{idx}: {e}")),
             }
         }
         Ok(BridgeXiResult { placed, skipped })
+    }
+
+    /// Polls until slot `idx` holds `person` (or the schedule runs out). Returns the last state read,
+    /// which the next placement reuses instead of reading the tactic again.
+    fn read_after_place(
+        &mut self,
+        c: BridgeContext,
+        idx: i32,
+        person: i64,
+    ) -> Result<BridgeTacticState, BridgeError> {
+        let mut last = None;
+        self.poll_until(&Self::XI_POLL_MS, |me| {
+            let s = me.read_tactic(c)?;
+            let landed = s.slots.iter().any(|x| x.index == idx && x.person == person);
+            last = Some(s);
+            Ok(landed.then_some(()))
+        })?;
+        Ok(last.expect("XI_POLL_MS is non-empty, so the check ran at least once"))
     }
 
     // ---- Tactic slots, tactic list, create tactic, apply full tactic ----
@@ -1843,19 +1879,19 @@ impl<T: BridgeTransport> FmbClient<T> {
         for _attempt in 0..Self::MOVE_ATTEMPTS {
             let rec = move_record(slot, from, to, in_possession);
             self.send(FmbIds::TACTIC_MOVE, "TeamTacticReference", p, &rec)?;
-            for _poll in 0..Self::MOVE_POLLS {
-                self.transport.sleep_ms(150);
-                let now = self.read_tactic_slots(c)?;
+            let outcome = self.poll_until(&Self::MOVE_POLL_MS, |me| {
+                let now = me.read_tactic_slots(c)?;
                 let Some(s) = now.iter().find(|s| s.slot == slot) else {
-                    return Ok(false);
+                    return Ok(Some(false));
                 };
                 let at = if in_possession { s.ip } else { s.oop };
                 if at == to {
-                    return Ok(true);
+                    return Ok(Some(true));
                 }
-                if at != from {
-                    return Ok(false);
-                }
+                Ok((at != from).then_some(false))
+            })?;
+            if let Some(landed) = outcome {
+                return Ok(landed);
             }
         }
         Ok(false)
@@ -1881,15 +1917,15 @@ impl<T: BridgeTransport> FmbClient<T> {
         for _attempt in 0..Self::MOVE_ATTEMPTS {
             let rec = set_role_record(slot, bits, name, in_possession);
             self.send(FmbIds::TACTIC_SET_ROLE, "TeamTacticReference", p, &rec)?;
-            for _poll in 0..Self::MOVE_POLLS {
-                self.transport.sleep_ms(150);
-                let at = role_at(&self.read_tactic_slots(c)?);
+            let outcome = self.poll_until(&Self::MOVE_POLL_MS, |me| {
+                let at = role_at(&me.read_tactic_slots(c)?);
                 if at == Some(bits) {
-                    return Ok(true);
+                    return Ok(Some(true));
                 }
-                if at != before {
-                    return Ok(false);
-                }
+                Ok((at != before).then_some(false))
+            })?;
+            if let Some(landed) = outcome {
+                return Ok(landed);
             }
         }
         Ok(false)
@@ -1949,8 +1985,11 @@ impl<T: BridgeTransport> FmbClient<T> {
         self.send(FmbIds::TACTIC_WIZARD_NEXT, "TeamTacticReference", &p, &Value::Null)?;
         self.transport.sleep_ms(400);
         self.send(FmbIds::TACTIC_WIZARD_FINISH, "TeamTacticReference", &p, &Value::Null)?;
-        self.transport.sleep_ms(1_500);
-        let now = self.tactic_list(c)?;
+        let mut now = Vec::new();
+        self.poll_until(&Self::CREATE_TACTIC_POLL_MS, |me| {
+            now = me.tactic_list(c)?;
+            Ok((now.len() == have.len() + 1).then_some(()))
+        })?;
         if now.len() != have.len() + 1 {
             return Err(BridgeError::State(
                 self.l(
@@ -3073,6 +3112,7 @@ impl<T: BridgeTransport> FmbClient<T> {
         name: &str,
         uniq: Option<&str>,
     ) -> Result<Option<i64>, BridgeError> {
+        const FIND_PERSON_POLL_MS: [u64; 10] = [50, 100, 150, 200, 300, 400, 500, 600, 700, 800];
         let sp = FmbIds::search_pairs();
         self.write(
             "SearchReference",
@@ -3080,38 +3120,37 @@ impl<T: BridgeTransport> FmbClient<T> {
             FmbIds::SEARCH_TEXT,
             &json!(["System.String", name]),
         )?;
-        for _ in 0..10 {
-            self.transport.sleep_ms(350);
-            let res = self.read(&[("SearchReference", &sp, FmbIds::SEARCH_PEOPLE)])?;
+        let found = self.poll_until(&FIND_PERSON_POLL_MS, |s| {
+            let res = s.read(&[("SearchReference", &sp, FmbIds::SEARCH_PEOPLE)])?;
             let ids: Vec<i64> = Self::items(res.first().and_then(|v| v.as_ref()))
                 .into_iter()
                 .map(|x| Self::pair(Some(x), FmbIds::KEY_PERSON_ID))
                 .filter(|&id| id != 0)
                 .collect();
-            if ids.is_empty() {
-                continue;
-            }
-            let Some(want_uniq) = uniq.filter(|s| !s.is_empty()) else {
-                return Ok(if ids.len() == 1 { Some(ids[0]) } else { None });
-            };
-            let pair_strs: Vec<String> = ids.iter().map(|&id| FmbIds::person_pairs(id)).collect();
-            let reqs: Vec<(&str, &str, i64)> = pair_strs
-                .iter()
-                .map(|ps| ("PersonReference", ps.as_str(), FmbIds::SEARCH_UNIQUE_ID))
-                .collect();
-            let uq = self.read(&reqs)?;
-            let mut matched = None;
-            for (&pid, v) in ids.iter().zip(uq.iter()) {
-                if let Some(u) = value_to_id_string(v.as_ref()).filter(|s| !s.is_empty()) {
-                    self.person_ids.insert(u.clone(), pid);
-                    if u == want_uniq && matched.is_none() {
-                        matched = Some(pid);
-                    }
+            Ok((!ids.is_empty()).then_some(ids))
+        })?;
+        let Some(ids) = found else {
+            return Ok(None);
+        };
+        let Some(want_uniq) = uniq.filter(|s| !s.is_empty()) else {
+            return Ok(if ids.len() == 1 { Some(ids[0]) } else { None });
+        };
+        let pair_strs: Vec<String> = ids.iter().map(|&id| FmbIds::person_pairs(id)).collect();
+        let reqs: Vec<(&str, &str, i64)> = pair_strs
+            .iter()
+            .map(|ps| ("PersonReference", ps.as_str(), FmbIds::SEARCH_UNIQUE_ID))
+            .collect();
+        let uq = self.read(&reqs)?;
+        let mut matched = None;
+        for (&pid, v) in ids.iter().zip(uq.iter()) {
+            if let Some(u) = value_to_id_string(v.as_ref()).filter(|s| !s.is_empty()) {
+                self.person_ids.insert(u.clone(), pid);
+                if u == want_uniq && matched.is_none() {
+                    matched = Some(pid);
                 }
             }
-            return Ok(matched);
         }
-        Ok(None)
+        Ok(matched)
     }
 
     /// Refresh a list of shortlist / scouting targets by `unique_id`, checking the session
@@ -3543,21 +3582,20 @@ impl<T: BridgeTransport> FmbClient<T> {
             &p,
             &Value::Null,
         )?;
-        self.transport.sleep_ms(900);
-
-        let after = self.focus_list(c)?;
-        after
-            .into_iter()
-            .find(|f| !before.contains(&f.id))
-            .ok_or_else(|| {
-                BridgeError::State(
-                    self.l(
-                        "O FM não criou o Recruitment Focus.",
-                        "FM did not create the Recruitment Focus.",
-                    )
-                    .to_string(),
+        const FOCUS_CREATE_POLL_MS: [u64; 4] = [150, 200, 250, 300];
+        let created = self.poll_until(&FOCUS_CREATE_POLL_MS, |s| {
+            let after = s.focus_list(c)?;
+            Ok(after.into_iter().find(|f| !before.contains(&f.id)))
+        })?;
+        created.ok_or_else(|| {
+            BridgeError::State(
+                self.l(
+                    "O FM não criou o Recruitment Focus.",
+                    "FM did not create the Recruitment Focus.",
                 )
-            })
+                .to_string(),
+            )
+        })
     }
 
     /// Resets the focus item `pairs` (the write clears stale ticks): "Any position" when `any_position` or no
@@ -4069,51 +4107,97 @@ impl<T: BridgeTransport> FmbClient<T> {
         self.validate_player_training_ctx(c, person_id)?;
         let pairs = FmbIds::player_training_pairs(c, person_id);
         let res = self.read(&[("PlayerTrainingReference", &pairs, FmbIds::PT_PROP_FOCUS)])?;
-        let mut rec = res
-            .into_iter()
-            .next()
-            .flatten()
+        let rec = self.player_rec(res.into_iter().next().flatten(), Self::FOCUS_UNAVAILABLE)?;
+        self.write_focus(&pairs, rec, focus_id, focus_label)
+    }
+
+    const FOCUS_UNAVAILABLE: (&'static str, &'static str) = (
+        "Dados de foco individual indisponíveis para o jogador.",
+        "Individual focus data unavailable for player.",
+    );
+    const OOP_UNAVAILABLE: (&'static str, &'static str) = (
+        "Dados de treino sem bola indisponíveis para o jogador.",
+        "Out-of-possession training data unavailable for player.",
+    );
+    const POS_UNAVAILABLE: (&'static str, &'static str) = (
+        "Dados de posição/papel individual indisponíveis para o jogador.",
+        "Individual position/role data unavailable for player.",
+    );
+
+    /// The player's training record, or the `unavailable` error when FM returned nothing usable.
+    fn player_rec(
+        &self,
+        value: Option<Value>,
+        unavailable: (&str, &str),
+    ) -> Result<Value, BridgeError> {
+        value
             .filter(|v| !v.is_null())
-            .ok_or_else(|| {
-                BridgeError::State(
-                    self.l(
-                        "Dados de foco individual indisponíveis para o jogador.",
-                        "Individual focus data unavailable for player.",
-                    )
-                    .to_string(),
-                )
-            })?;
+            .ok_or_else(|| BridgeError::State(self.l(unavailable.0, unavailable.1).to_string()))
+    }
 
-        let ctx_rec = Self::field(Some(&rec), FmbIds::PT_KEY_CTX);
-        let staff_ref = Self::field(ctx_rec, FmbIds::PT_KEY_STAFF);
-        let staff_id = Self::num_i64(Self::field(staff_ref, FmbIds::KEY_PERSON_ID))
+    /// Current id under `key` (`PT_KEY_FOCUS_CUR` or `PT_KEY_OOP_CUR`) of a focus or OOP record.
+    fn cur_id_of(rec: &Value, key: i64) -> Option<i32> {
+        let cur = Self::field(Some(rec), key);
+        Self::num_i64(Self::field(cur, FmbIds::KEY_NUMBER)).and_then(|n| i32::try_from(n).ok())
+    }
+
+    /// Staff id FM reports on a focus record, if positive.
+    fn staff_of(rec: &Value) -> Option<i64> {
+        let ctx = Self::field(Some(rec), FmbIds::PT_KEY_CTX);
+        let staff_ref = Self::field(ctx, FmbIds::PT_KEY_STAFF);
+        Self::num_i64(Self::field(staff_ref, FmbIds::KEY_PERSON_ID))
             .or_else(|| Self::pair_opt(staff_ref, FmbIds::KEY_PERSON_ID))
-            .filter(|&id| id > 0);
+            .filter(|&id| id > 0)
+    }
 
-        let cur_entry = Self::field(Some(&rec), FmbIds::PT_KEY_FOCUS_CUR);
-        let cur_id = Self::num_i64(Self::field(cur_entry, FmbIds::KEY_NUMBER))
-            .and_then(|n| i32::try_from(n).ok());
-        if cur_id == Some(focus_id) {
-            return Ok((false, staff_id));
+    /// Current (position bits, role bits) of a position record; handles both record shapes.
+    fn pos_role_of(rec: &Value) -> (Option<u64>, Option<u64>) {
+        let cur_entry = Self::field(Some(rec), FmbIds::PT_KEY_POS_CUR);
+        let cur_inner = Self::field(cur_entry, FmbIds::KEY_NUMBER);
+        if cur_inner.is_some_and(|v| v.is_object()) {
+            (
+                Self::num_u64(Self::field(cur_inner, FmbIds::PT_KEY_POS_BIT)),
+                Self::num_u64(Self::field(cur_inner, FmbIds::KEY_NUMBER)),
+            )
+        } else {
+            (
+                Self::num_u64(Self::field(cur_entry, FmbIds::PT_KEY_POS_BIT)),
+                Self::num_u64(cur_inner),
+            )
         }
+    }
 
+    /// Focus or OOP record with `key` (`PT_KEY_FOCUS_CUR` or `PT_KEY_OOP_CUR`) set to `id`.
+    fn cur_write(mut rec: Value, key: i64, id: i32, label: &str) -> Value {
         let new_val = dyn_ref(vec![
-            dyn_num(FmbIds::KEY_NUMBER, focus_id),
-            dyn_str(FmbIds::KEY_PAYLOAD, focus_label),
+            dyn_num(FmbIds::KEY_NUMBER, id),
+            dyn_str(FmbIds::KEY_PAYLOAD, label),
+        ]);
+        set_record_entry(&mut rec, key, "SI.Bindable.DynamicReference", new_val);
+        rec
+    }
+
+    /// Position record with the new position/role set in place.
+    fn pos_write(mut rec: Value, pos_bits: u64, role_bits: u64, label: &str) -> Value {
+        let new_val = dyn_ref(vec![
+            dyn_str(FmbIds::KEY_PAYLOAD, label),
+            dyn_entry(
+                FmbIds::KEY_NUMBER,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![
+                    dyn_num(FmbIds::PT_KEY_POS_BIT, pos_bits),
+                    dyn_str(FmbIds::KEY_PAYLOAD, label),
+                    dyn_num(FmbIds::KEY_NUMBER, role_bits),
+                ]),
+            ),
         ]);
         set_record_entry(
             &mut rec,
-            FmbIds::PT_KEY_FOCUS_CUR,
+            FmbIds::PT_KEY_POS_CUR,
             "SI.Bindable.DynamicReference",
             new_val,
         );
-        self.send(
-            FmbIds::TR_EV_PLAYER_FOCUS,
-            "PlayerTrainingReference",
-            &pairs,
-            &rec,
-        )?;
-        Ok((true, staff_id))
+        rec
     }
 
     /// Set a player's Additional Focus (`1347709286` -> mutate `1916366157` -> `SENDJ 1280659764`).
@@ -4140,45 +4224,8 @@ impl<T: BridgeTransport> FmbClient<T> {
         self.validate_player_training_ctx(c, person_id)?;
         let pairs = FmbIds::player_training_pairs(c, person_id);
         let res = self.read(&[("PlayerTrainingReference", &pairs, FmbIds::PT_PROP_OOP)])?;
-        let mut rec = res
-            .into_iter()
-            .next()
-            .flatten()
-            .filter(|v| !v.is_null())
-            .ok_or_else(|| {
-                BridgeError::State(
-                    self.l(
-                        "Dados de treino sem bola indisponíveis para o jogador.",
-                        "Out-of-possession training data unavailable for player.",
-                    )
-                    .to_string(),
-                )
-            })?;
-
-        let cur_entry = Self::field(Some(&rec), FmbIds::PT_KEY_OOP_CUR);
-        let cur_id = Self::num_i64(Self::field(cur_entry, FmbIds::KEY_NUMBER))
-            .and_then(|n| i32::try_from(n).ok());
-        if cur_id == Some(oop_id) {
-            return Ok(false);
-        }
-
-        let new_val = dyn_ref(vec![
-            dyn_num(FmbIds::KEY_NUMBER, oop_id),
-            dyn_str(FmbIds::KEY_PAYLOAD, oop_label),
-        ]);
-        set_record_entry(
-            &mut rec,
-            FmbIds::PT_KEY_OOP_CUR,
-            "SI.Bindable.DynamicReference",
-            new_val,
-        );
-        self.send(
-            FmbIds::TR_EV_PLAYER_OOP,
-            "PlayerTrainingReference",
-            &pairs,
-            &rec,
-        )?;
-        Ok(true)
+        let rec = self.player_rec(res.into_iter().next().flatten(), Self::OOP_UNAVAILABLE)?;
+        self.write_oop(&pairs, rec, oop_id, oop_label)
     }
 
     /// Set a player's individual training intensity (`SENDJ 1735948081`).
@@ -4235,63 +4282,158 @@ impl<T: BridgeTransport> FmbClient<T> {
         self.validate_player_training_ctx(c, person_id)?;
         let pairs = FmbIds::player_training_pairs(c, person_id);
         let res = self.read(&[("PlayerTrainingReference", &pairs, FmbIds::PT_PROP_POS)])?;
-        let mut rec = res
-            .into_iter()
-            .next()
-            .flatten()
-            .filter(|v| !v.is_null())
-            .ok_or_else(|| {
-                BridgeError::State(
-                    self.l(
-                        "Dados de posição/papel individual indisponíveis para o jogador.",
-                        "Individual position/role data unavailable for player.",
-                    )
-                    .to_string(),
-                )
-            })?;
+        let rec = self.player_rec(res.into_iter().next().flatten(), Self::POS_UNAVAILABLE)?;
+        self.write_position(&pairs, rec, pos_bits, role_bits, role_label)
+    }
 
-        let cur_entry = Self::field(Some(&rec), FmbIds::PT_KEY_POS_CUR);
-        let cur_inner = Self::field(cur_entry, FmbIds::KEY_NUMBER);
-        let (cur_pos, cur_role) = if cur_inner.is_some_and(|v| v.is_object()) {
-            (
-                Self::num_u64(Self::field(cur_inner, FmbIds::PT_KEY_POS_BIT)),
-                Self::num_u64(Self::field(cur_inner, FmbIds::KEY_NUMBER)),
-            )
-        } else {
-            (
-                Self::num_u64(Self::field(cur_entry, FmbIds::PT_KEY_POS_BIT)),
-                Self::num_u64(cur_inner),
-            )
+    /// Writes only the focus, OOP and position/role props that differ from FM's current values.
+    /// Returns the staff id FM reports on the focus record, if any.
+    fn apply_player_props(
+        &mut self,
+        pairs: &str,
+        rec: &IndividualTrainingRec,
+        [focus, oop, pos]: [Option<Value>; 3],
+    ) -> Result<Option<i64>, BridgeError> {
+        let focus = self.player_rec(focus, Self::FOCUS_UNAVAILABLE)?;
+        let (_, staff_id) = self.write_focus(pairs, focus, rec.focus_id, rec.focus_en)?;
+        if rec.oop_training_id != 50 {
+            let oop = self.player_rec(oop, Self::OOP_UNAVAILABLE)?;
+            self.write_oop(pairs, oop, rec.oop_training_id, rec.oop_training_label)?;
+        }
+        let base_code = slot_base_code(&rec.slot_code);
+        let Some((pos_bits, role_spec)) =
+            FmbIds::ip_bits(base_code).zip(FmbIds::tactic_role(rec.ip_role_id))
+        else {
+            return Ok(staff_id);
         };
-        if cur_pos == Some(pos_bits) && cur_role == Some(role_bits) {
+        if pos_bits != 1 && !base_code.eq_ignore_ascii_case("GK") {
+            let pos = self.player_rec(pos, Self::POS_UNAVAILABLE)?;
+            self.write_position(pairs, pos, pos_bits, role_spec.bits, role_spec.en_name)?;
+        }
+        Ok(staff_id)
+    }
+
+    /// Sends the focus record unless FM already holds `focus_id`. Returns whether it was sent and the staff id.
+    fn write_focus(
+        &mut self,
+        pairs: &str,
+        rec: Value,
+        focus_id: i32,
+        label: &str,
+    ) -> Result<(bool, Option<i64>), BridgeError> {
+        let staff_id = Self::staff_of(&rec);
+        if Self::cur_id_of(&rec, FmbIds::PT_KEY_FOCUS_CUR) == Some(focus_id) {
+            return Ok((false, staff_id));
+        }
+        let rec = Self::cur_write(rec, FmbIds::PT_KEY_FOCUS_CUR, focus_id, label);
+        self.send(
+            FmbIds::TR_EV_PLAYER_FOCUS,
+            "PlayerTrainingReference",
+            pairs,
+            &rec,
+        )?;
+        Ok((true, staff_id))
+    }
+
+    /// Sends the OOP record unless FM already holds `oop_id`. Returns whether it was sent.
+    fn write_oop(
+        &mut self,
+        pairs: &str,
+        rec: Value,
+        oop_id: i32,
+        label: &str,
+    ) -> Result<bool, BridgeError> {
+        if Self::cur_id_of(&rec, FmbIds::PT_KEY_OOP_CUR) == Some(oop_id) {
             return Ok(false);
         }
-
-        let new_val = dyn_ref(vec![
-            dyn_str(FmbIds::KEY_PAYLOAD, role_label),
-            dyn_entry(
-                FmbIds::KEY_NUMBER,
-                "SI.Bindable.DynamicReference",
-                dyn_ref(vec![
-                    dyn_num(FmbIds::PT_KEY_POS_BIT, pos_bits),
-                    dyn_str(FmbIds::KEY_PAYLOAD, role_label),
-                    dyn_num(FmbIds::KEY_NUMBER, role_bits),
-                ]),
-            ),
-        ]);
-        set_record_entry(
-            &mut rec,
-            FmbIds::PT_KEY_POS_CUR,
-            "SI.Bindable.DynamicReference",
-            new_val,
-        );
+        let rec = Self::cur_write(rec, FmbIds::PT_KEY_OOP_CUR, oop_id, label);
         self.send(
-            FmbIds::TR_EV_PLAYER_POS,
+            FmbIds::TR_EV_PLAYER_OOP,
             "PlayerTrainingReference",
-            &pairs,
+            pairs,
             &rec,
         )?;
         Ok(true)
+    }
+
+    /// Sends the position/role record unless FM already holds both values. Returns whether it was sent.
+    fn write_position(
+        &mut self,
+        pairs: &str,
+        rec: Value,
+        pos_bits: u64,
+        role_bits: u64,
+        label: &str,
+    ) -> Result<bool, BridgeError> {
+        if Self::pos_role_of(&rec) == (Some(pos_bits), Some(role_bits)) {
+            return Ok(false);
+        }
+        let rec = Self::pos_write(rec, pos_bits, role_bits, label);
+        self.send(
+            FmbIds::TR_EV_PLAYER_POS,
+            "PlayerTrainingReference",
+            pairs,
+            &rec,
+        )?;
+        Ok(true)
+    }
+
+    /// Matches each rec to a FM person by uid. Unmatched recs are counted as skipped with a note.
+    fn resolve_training_targets(
+        &self,
+        recs: &[IndividualTrainingRec],
+        squad: &[Player],
+        uid_map: &HashMap<String, i64>,
+        summary: &mut BridgeTrainingApplySummary,
+    ) -> Vec<(usize, i64)> {
+        let mut resolved = Vec::with_capacity(recs.len());
+        for (idx, rec) in recs.iter().enumerate() {
+            let player = squad.iter().find(|p| p.id == rec.player_id);
+            let person_id = player
+                .and_then(|p| {
+                    p.meta
+                        .uid
+                        .as_deref()
+                        .or(p.uniq.as_deref())
+                        .or(p.uid.as_deref())
+                })
+                .and_then(|u| uid_map.get(u.trim()).copied())
+                .filter(|&pid| pid > 0);
+            let Some(person_id) = person_id else {
+                summary.skipped += 1;
+                summary.notes.push(format!(
+                    "{}: {}",
+                    rec.player_name,
+                    self.l("não encontrado no FM (uid)", "not found in FM (uid)")
+                ));
+                continue;
+            };
+            resolved.push((idx, person_id));
+        }
+        resolved
+    }
+
+    /// Reads focus, OOP and position props for each player in one batched READ.
+    fn read_training_rows(
+        &mut self,
+        pairs: &[String],
+    ) -> Result<Vec<[Option<Value>; 3]>, BridgeError> {
+        let reqs: Vec<(&str, &str, i64)> = pairs
+            .iter()
+            .flat_map(|pair| {
+                [
+                    FmbIds::PT_PROP_FOCUS,
+                    FmbIds::PT_PROP_OOP,
+                    FmbIds::PT_PROP_POS,
+                ]
+                .map(|prop| ("PlayerTrainingReference", pair.as_str(), prop))
+            })
+            .collect();
+        let mut props = self.read(&reqs)?.into_iter();
+        Ok(pairs
+            .iter()
+            .map(|_| std::array::from_fn(|_| props.next().flatten()))
+            .collect())
     }
 
     /// Apply individual training recommendations (focus, OOP role, IP position/role, intensity)
@@ -4320,62 +4462,17 @@ impl<T: BridgeTransport> FmbClient<T> {
         };
         let total = recs.len();
 
-        for (idx, rec) in recs.iter().enumerate() {
-            let player = squad.iter().find(|p| p.id == rec.player_id);
-            let person_id = player
-                .and_then(|p| {
-                    p.meta
-                        .uid
-                        .as_deref()
-                        .or(p.uniq.as_deref())
-                        .or(p.uid.as_deref())
-                })
-                .and_then(|u| uid_map.get(u.trim()).copied())
-                .filter(|&pid| pid > 0);
-            let Some(person_id) = person_id else {
-                summary.skipped += 1;
-                summary.notes.push(format!(
-                    "{}: {}",
-                    rec.player_name,
-                    self.l("não encontrado no FM (uid)", "not found in FM (uid)")
-                ));
-                continue;
-            };
-
+        let resolved = self.resolve_training_targets(recs, squad, &uid_map, &mut summary);
+        let pairs: Vec<String> = resolved
+            .iter()
+            .map(|&(_, pid)| FmbIds::player_training_pairs(c, pid))
+            .collect();
+        let rows = self.read_training_rows(&pairs)?;
+        for (n, (&(idx, person_id), row)) in resolved.iter().zip(rows).enumerate() {
+            let rec = &recs[idx];
             say(&format!("{}/{} · {}", idx + 1, total, rec.player_name));
-
-            let (_, extracted_staff) =
-                self.set_player_focus_inner(c, person_id, rec.focus_id, rec.focus_en)?;
-
-            if rec.oop_training_id != 50 {
-                self.set_player_oop_training(
-                    c,
-                    person_id,
-                    rec.oop_training_id,
-                    rec.oop_training_label,
-                )?;
-            }
-
-            let base_code = slot_base_code(&rec.slot_code);
-            if !base_code.eq_ignore_ascii_case("GK") {
-                if let (Some(pos_bits), Some(role_spec)) = (
-                    FmbIds::ip_bits(base_code),
-                    FmbIds::tactic_role(rec.ip_role_id),
-                ) {
-                    if pos_bits != 1 {
-                        self.set_player_position_role(
-                            c,
-                            person_id,
-                            pos_bits,
-                            role_spec.bits,
-                            role_spec.en_name,
-                        )?;
-                    }
-                }
-            }
-
-            let staff_id = extracted_staff.unwrap_or(c.manager);
-            self.set_player_intensity(c, person_id, rec.intensity, staff_id)?;
+            let staff = self.apply_player_props(&pairs[n], rec, row)?;
+            self.set_player_intensity(c, person_id, rec.intensity, staff.unwrap_or(c.manager))?;
             summary.applied += 1;
             self.transport.sleep_ms(120);
         }
@@ -4395,6 +4492,8 @@ impl<T: BridgeTransport> FmbClient<T> {
             section: "rest".to_string(),
             ..Default::default()
         };
+        // Best effort: if the live read fails, every rule is written, as before.
+        let live = self.read_rest_conditions(c).unwrap_or_default();
 
         for rule in rules {
             if !(0..=4).contains(&rule.tier) || !(0..=3).contains(&rule.intensity_id) {
@@ -4403,6 +4502,13 @@ impl<T: BridgeTransport> FmbClient<T> {
                     "tier {} / intensity {} out of range",
                     rule.tier, rule.intensity_id
                 ));
+                continue;
+            }
+            if live
+                .iter()
+                .any(|&(tier, id, _)| tier == rule.tier && id == rule.intensity_id)
+            {
+                summary.applied += 1;
                 continue;
             }
             let payload = dyn_ref(vec![
@@ -4665,6 +4771,37 @@ impl<T: BridgeTransport> FmbClient<T> {
             .and_then(|d| d.slots.iter().find(|s| s.slot_idx == slot_idx))
     }
 
+    const CALENDAR_POLL_MS: [u64; 3] = [60, 100, 150];
+
+    fn is_unconfirmed(readback: &[BridgeCalendarDay], edit: &CalendarSlotEdit) -> bool {
+        Self::find_calendar_slot(readback, &edit.date, edit.slot_idx)
+            .is_some_and(|slot| slot.session_id != edit.new_session_id)
+    }
+
+    /// Poll the calendar after a commit until no edited slot in `batch` still shows its old session.
+    /// Returns the readback that settled the batch. Returns `None` when a read fails: polling stops
+    /// there (no retry) and the caller treats the batch as applied.
+    fn poll_calendar_readback(
+        &mut self,
+        c: BridgeContext,
+        batch: &[&CalendarSlotEdit],
+    ) -> Result<Option<Vec<BridgeCalendarDay>>, BridgeError> {
+        let mut last = None;
+        self.poll_until(&Self::CALENDAR_POLL_MS, |s| {
+            let readback = match s.read_training_calendar(c) {
+                Ok(readback) => readback,
+                Err(_) => {
+                    last = None;
+                    return Ok(Some(()));
+                }
+            };
+            let settled = !batch.iter().any(|e| Self::is_unconfirmed(&readback, e));
+            last = Some(readback);
+            Ok(settled.then_some(()))
+        })?;
+        Ok(last)
+    }
+
     /// Apply weekly calendar slot edits, grouped by calendar week (`Begin` -> `Select` + `Confirm` -> `Commit`),
     /// with best-effort read-back verification and one single-slot retry per unconfirmed slot.
     pub fn apply_calendar_edits(
@@ -4733,9 +4870,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                 &cal_pairs,
                 &null_ref,
             )?;
-            self.transport.sleep_ms(250);
-
-            let Ok(readback) = self.read_training_calendar(c) else {
+            let Some(readback) = self.poll_calendar_readback(c, &batch)? else {
                 summary.applied += batch.len();
                 continue;
             };
@@ -6723,6 +6858,34 @@ mod tests {
     }
 
     #[test]
+    fn poll_until_stops_at_first_value() {
+        let mut client = FmbClient::new(MockTransport::from_replies(vec![]), Lang::En);
+        let mut calls = 0;
+        let got = client
+            .poll_until(&[10, 20, 30, 40], |_| {
+                calls += 1;
+                Ok((calls == 2).then_some(calls))
+            })
+            .unwrap();
+        assert_eq!(got, Some(2));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn poll_until_returns_none_when_schedule_runs_out() {
+        let mut client = FmbClient::new(MockTransport::from_replies(vec![]), Lang::En);
+        let mut calls = 0;
+        let got: Option<()> = client
+            .poll_until(&[10, 20, 30], |_| {
+                calls += 1;
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(got, None);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
     fn apply_tactic_rejects_old_plugin_version() {
         let mock = MockTransport::from_replies(vec!["PONG ready", "OK 0.4.1 27.1.0"]);
         let mut client = FmbClient::new(mock, Lang::En);
@@ -7832,8 +7995,11 @@ mod tests {
         assert!(client.transport().sent[1].starts_with("READ "));
 
         // Apply rest intensity rules.
+        // Live read fails (READAT and READ both ERR), so every rule is written.
         let mock_write = MockTransport::from_replies(vec![
             "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            "ERR unsupported",
+            "ERR unsupported",
             "OK",
             "OK",
         ]);
@@ -7856,8 +8022,43 @@ mod tests {
         assert_eq!(summary.applied, 2);
         assert_eq!(summary.skipped, 0);
         let sent = &client_w.transport().sent;
-        assert!(sent[1].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference ", FmbIds::TR_EV_SET_REST_INTENSITY)));
-        assert!(sent[2].contains("\"Double Intensity\""));
+        assert!(sent[3].starts_with(&format!(
+            "SENDJ {} FM.UI.TeamTrainingReference ",
+            FmbIds::TR_EV_SET_REST_INTENSITY
+        )));
+        assert!(sent[4].contains("\"Double Intensity\""));
+
+        // Tiers already set in FM are not rewritten: only the changed tier-4 rule is sent.
+        let mock_skip = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {rest_list}"),
+            "OK",
+        ]);
+        let mut client_s = FmbClient::new(mock_skip, Lang::En);
+        let skip_rules = vec![
+            RestConditionRule {
+                tier: 0,
+                intensity_id: 0,
+                intensity_label: "No pitch or gym work",
+                reason: String::new(),
+            },
+            RestConditionRule {
+                tier: 4,
+                intensity_id: 2,
+                intensity_label: "Single Intensity",
+                reason: String::new(),
+            },
+        ];
+        let summary = client_s.apply_rest_intensity(&skip_rules).unwrap();
+        assert_eq!(summary.applied, 2);
+        let sends: Vec<&String> = client_s
+            .transport()
+            .sent
+            .iter()
+            .filter(|c| c.starts_with("SENDJ "))
+            .collect();
+        assert_eq!(sends.len(), 1);
+        assert!(sends[0].contains("\"Single Intensity\""));
     }
 
     #[test]
@@ -8222,11 +8423,10 @@ mod tests {
             "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
             &format!("OK {players_list}"),
             "OK 1001",
-            &format!("OK {focus_rec}"),
+            // One batched READ: focus, OOP, position in that order.
+            &format!("OK {focus_rec}\x1e{oop_rec}\x1e{pos_rec}"),
             "OK", // focus changed (-1 -> 13)
-            &format!("OK {oop_rec}"),
             // oop already -11 -> no SENDJ!
-            &format!("OK {pos_rec}"),
             "OK", // pos/role changed (b2b)
             "OK", // intensity sent with extracted staff_id 777
         ]);
@@ -8295,6 +8495,77 @@ mod tests {
             .find(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_INTENSITY)))
             .unwrap();
         assert!(int_send.contains("777") && int_send.contains("\"Double Intensity\""));
+    }
+
+    #[test]
+    fn individual_training_skips_writes_when_all_props_match() {
+        let focus_rec = dyn_ref(vec![dyn_entry(
+            FmbIds::PT_KEY_FOCUS_CUR,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![dyn_num(FmbIds::KEY_NUMBER, 13)]),
+        )]);
+        let oop_rec = dyn_ref(vec![dyn_entry(
+            FmbIds::PT_KEY_OOP_CUR,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![dyn_num(FmbIds::KEY_NUMBER, -11)]),
+        )]);
+        let pos_rec = dyn_ref(vec![dyn_entry(
+            FmbIds::PT_KEY_POS_CUR,
+            "SI.Bindable.DynamicReference",
+            dyn_ref(vec![
+                dyn_str(FmbIds::KEY_PAYLOAD, "Playing Position"),
+                dyn_entry(
+                    FmbIds::KEY_NUMBER,
+                    "SI.Bindable.DynamicReference",
+                    dyn_ref(vec![
+                        dyn_num(FmbIds::PT_KEY_POS_BIT, 1024),
+                        dyn_str(FmbIds::KEY_PAYLOAD, "Central Midfielder"),
+                        dyn_num(FmbIds::KEY_NUMBER, 65536),
+                    ]),
+                ),
+            ]),
+        )]);
+        let players_list = json!([["FM.UI.PersonReference", person_ref(501)]]);
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {players_list}"),
+            "OK 1001",
+            &format!("OK {focus_rec}\x1e{oop_rec}\x1e{pos_rec}"),
+            "OK", // only intensity is written
+        ]);
+
+        let mut client = FmbClient::new(mock, Lang::En);
+        let squad = vec![make_player("p1", "1001", "Mid Star", Foot::R, &[])];
+        let recs = vec![IndividualTrainingRec {
+            player_id: "p1".into(),
+            player_name: "Mid Star".into(),
+            is_starter: true,
+            slot_code: "MCL".into(),
+            ip_role_id: "b2b",
+            oop_role_id: "cm_oop",
+            oop_training_id: -11,
+            oop_training_label: "Central Midfielder",
+            focus_id: 13,
+            focus_en: "Chance Conversion",
+            focus_pt: "Finalização de Oportunidades",
+            weak_attrs: vec![],
+            intensity: TrainingIntensity::Double,
+            reason: String::new(),
+        }];
+
+        let summary = client
+            .apply_individual_training(&recs, &squad, |_| {})
+            .unwrap();
+        assert_eq!(summary.applied, 1);
+        let sent = &client.transport().sent;
+        let training_reads = sent
+            .iter()
+            .filter(|c| c.starts_with("READ ") && c.contains("PlayerTrainingReference|"))
+            .count();
+        assert_eq!(training_reads, 1);
+        let writes: Vec<&String> = sent.iter().filter(|c| c.starts_with("SENDJ ")).collect();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_INTENSITY)));
     }
 
     #[test]
@@ -8378,7 +8649,9 @@ mod tests {
             "OK", // initial select
             "OK", // initial confirm
             "OK", // initial commit
-            &format!("OK {}", day_with_slot0(300)), // readback still shows 300!
+            &format!("OK {}", day_with_slot0(300)), // poll 1 still shows 300!
+            &format!("OK {}", day_with_slot0(300)), // poll 2 still shows 300!
+            &format!("OK {}", day_with_slot0(300)), // poll 3 still shows 300!
             "OK", // retry begin
             "OK", // retry select
             "OK", // retry confirm
@@ -8406,6 +8679,65 @@ mod tests {
             .filter(|s| s.starts_with("SENDJ "))
             .collect();
         assert_eq!(sends.len(), 8, "expected initial 4 + retry 4 SENDJs: {sends:?}");
+    }
+
+    #[test]
+    fn apply_calendar_edits_stops_polling_once_slot_confirmed() {
+        let day_with_slot0 = |sid: i32| {
+            json!([[
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![
+                    dyn_str(FmbIds::CAL_KEY_DATE, "2026-09-07"),
+                    dyn_str(FmbIds::CAL_KEY_DAY_NAME, "Monday"),
+                    dyn_entry(
+                        FmbIds::CAL_KEY_SLOTS,
+                        "System.Collections.Generic.List`1",
+                        json!([[
+                            "SI.Bindable.DynamicReference",
+                            dyn_ref(vec![
+                                dyn_num(FmbIds::CAL_KEY_SLOT_IDX, 0),
+                                dyn_bool(FmbIds::CAL_KEY_SLOT_CAN_EDIT, true),
+                                dyn_num(FmbIds::CAL_KEY_SESSION_ID, sid),
+                                dyn_str(FmbIds::CAL_KEY_SESSION_NAME, "Sess"),
+                                dyn_num(FmbIds::CAL_KEY_CAT_ID, 0),
+                            ])
+                        ],])
+                    ),
+                ])
+            ]])
+        };
+
+        // Poll 1 still shows 300, poll 2 shows 1: no retry, so exactly 4 SENDJs.
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            "OK",
+            "OK",
+            "OK",
+            "OK",
+            &format!("OK {}", day_with_slot0(300)),
+            &format!("OK {}", day_with_slot0(1)),
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let summary = client
+            .apply_calendar_edits(
+                &[CalendarSlotEdit {
+                    date: "2026-09-07".into(),
+                    slot_idx: 0,
+                    current_session_id: 300,
+                    new_session_id: 1,
+                }],
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(summary.applied, 1);
+        assert_eq!(summary.failed, 0);
+        let sends = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|s| s.starts_with("SENDJ "))
+            .count();
+        assert_eq!(sends, 4);
     }
 
     #[test]

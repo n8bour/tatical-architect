@@ -546,9 +546,21 @@ fn write_commands_with_yes_send_expected_protocol_lines() {
         let r = p.fmb(&["--yes", "training", "rest-set", "0", "0", "1", "2", "3"]);
         assert!(r.ok, "{r:?}");
         let sends = p.received_verb("SENDJ");
-        assert_eq!(sends.len(), 5, "{sends:?}");
-        assert!(sends[0].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference {tp} ", FmbIds::TR_EV_SET_REST_INTENSITY)));
-        assert!(sends[4].contains("\"Double Intensity\""));
+        // The fake already holds tier 0 / intensity 0 and tier 4 / intensity 3, so only tiers 1-3 are written.
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert!(sends[0].starts_with(&format!(
+            "SENDJ {} FM.UI.TeamTrainingReference {tp} ",
+            FmbIds::TR_EV_SET_REST_INTENSITY
+        )));
+        assert!(sends[0].contains(&format!(
+            "[{},\"SI.Core.DynamicNumber\",\"1\"]",
+            FmbIds::TR_KEY_REST_TIER
+        )));
+        assert!(sends[2].contains(&format!(
+            "[{},\"SI.Core.DynamicNumber\",\"3\"]",
+            FmbIds::TR_KEY_REST_TIER
+        )));
+        assert!(sends.iter().all(|s| !s.contains("\"Double Intensity\"")));
     }
 
     // 2. coach-assign & coach-unassign
