@@ -286,6 +286,80 @@ pub enum ScoutLoad {
     Background,
 }
 
+/// Parses an already-exported `SaveDb` off-thread into `state.scout_db` and updates the binary cache,
+/// avoiding a second `fmsave` decompression when `spawn_read_save_now` already ran single-pass export.
+pub fn spawn_parse_exported_scout_db(
+    app: &mut ArchitectApp,
+    raw: ta_backend::SaveDb,
+    key: String,
+    cx: &mut Context<ArchitectApp>,
+) {
+    if app.scout_ui.loading || app.scout_ui.loaded_key.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    app.scout_ui.loading = true;
+    let lang = app.state.lang;
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res: Result<(ScoutDb, String), String> = cx
+            .background_executor()
+            .spawn(async move {
+                if let Some(bytes) = read_scout_db_bin_cache(&key) {
+                    if let Ok(db) = ScoutDb::from_cache_bytes(&bytes) {
+                        return Ok((db, key));
+                    }
+                }
+                let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
+                db.nations = parse_nations(&raw.nations);
+                if let Some(d) = game_date_from_info(&raw.info) {
+                    db.date = Some(d);
+                    db.date_guess = false;
+                } else {
+                    db.date = infer_game_date(&db.players);
+                    db.date_guess = db.date.is_some();
+                }
+                db.save = raw.save;
+                db.cached = raw.cached;
+                let _ = db
+                    .to_cache_bytes()
+                    .and_then(|b| write_scout_db_bin_cache(&key, &b));
+                Ok((db, key))
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.scout_ui.loading = false;
+            match res {
+                Ok((db, key)) => {
+                    let count = db.players.len();
+                    this.state.scout_db = Some(db);
+                    this.scout_ui.loaded_key = Some(key);
+                    this.scout_ui.page = 0;
+                    this.scout_ui.invalidate_cache();
+                    this.state.set_toast(
+                        format!(
+                            "{} {}",
+                            count,
+                            this.state.lang.pick(
+                                "jogadores carregados na Prospeção.",
+                                "players loaded into Scouting."
+                            )
+                        ),
+                        ToastKind::Success,
+                    );
+                }
+                Err(err) => {
+                    this.scout_ui.last_err = Some(err.clone());
+                    this.state.set_toast(err, ToastKind::Error);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 /// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread
 /// (binary cache first). Ignored while another load is running.
 pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Context<ArchitectApp>) {
