@@ -265,7 +265,7 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - **Moves and roles are confirmed one by one.** With FM's Tactics screen closed (e.g. on the Portal), FM drops most moves sent
   150 ms apart and role changes sent 80 ms apart: a new tactic stayed at its 4-4-2 default after 6 moves, while the same moves
   sent alone landed. Each move (in and out of possession) and each role change is now read back and re-sent while the slot
-  still shows the old value (`MOVE_ATTEMPTS` × `MOVE_POLLS`); the report shows how many FM confirmed.
+  still shows the old value (`MOVE_ATTEMPTS` × `MOVE_POLL_MS`); the report shows how many FM confirmed.
 - Not done yet: creating a new tactic slot.
 - **Create a new tactic** (verified on FM's screen; sequence from FM27 Assistant's TacticFm.cs): event `1412787285` (new), write the
   style `1381059181` (10 = Clean Slate), wait ~3.5 s, event `1515149153` twice (Next), event `879515246` (confirm); the app then
@@ -303,7 +303,7 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised 
   Write assign event `1131895105` / unassign event `1817538425` (clear all `1885876307`) with `{1768842360: internal_id, 1667331175: cat_id}`.
 - **Mentoring Groups (`TeamTrainingReference` + `FM.UI.MentoringGroupReference`, pair type `65`):**
   Group pairs `825307168=65;<session>;1769566810=<team>;1835493732=<group_id>`.
-  Read active IDs via `TeamTrainingReference|2035896393` (list `1178874724`); members `1919492167`, count `1668771444`.
+  Read active IDs via `TeamTrainingReference|2035896393` (list `1178874724`); name `1851878757` (plain JSON string), members `1919492167`, count `1668771444`.
   Events: `TeamTrainingReference` delete `62` (`DynamicNumber` group ID, deleted in descending order), add `63` (`NullReference`); `MentoringGroupReference` edit members `64` (array of `PersonReference` refs, 3+ valid `person_id > 0`), rename `74` (`System.String`).
 - **Weekly Calendar (`FM.UI.CalendarReference`, pair type `9`, mode `825241632=1`):**
   Pairs `825241632=1;825307168=9;<session>;1214805357=<manager>;1415930221=<team>`.
@@ -317,6 +317,8 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised 
 - **Season Scan & Full-Season Fixtures (`CalendarReference` mode `0` + `TeamReference|1413904460`):**
   Season months list via `CalendarReference|825241632=0;825307168=9;<session>;1214805357=<manager>;1415930221=<team>` prop `1769027937` (`CAL_PROP_MONTHS`) alongside the 2-week overview `1769563753` for `current_date`.
   Fixtures via `READAT auto TeamReference|…=<my team>|1413904460` (`TEAM_FIXTURE_LIST` / `TFxL`, which yields all season matches when Schedule/Fixtures is open in FM27 and the next 10 otherwise), falling back to `CalendarReference` mode `0` prop `1129607749` (`CAL_GENERAL_KIND_FIRST_TEAM_MATCH = 0`). Each `FixtureReference` yields date `1717859429` (`FIXTURE_PROP_DATE`) and competition `1668246896` (`FIXTURE_PROP_COMP`, resolved via `CompReference|1851878757`).
+
+- **Client timing (`fmbridge.rs`, `bridge.rs`):** the TCP socket sets `TCP_NODELAY`. Fixed sleeps that waited for FM to apply an event are replaced by `FmbClient::poll_until` read-backs where the client already reads the result (move and role confirm, `apply_xi`, `create_tactic`, `find_person`, `create_focus`, calendar commit). Individual Training reads its three props in one batched `READ` and writes only the props that differ; rest intensity skips rules already live; mentoring skips the delete and recreate when the live groups already match by name and members.
 
 ## Rules (read before touching the bridge)
 - **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `createTactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.
