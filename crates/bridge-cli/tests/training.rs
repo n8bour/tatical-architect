@@ -541,6 +541,7 @@ fn every_write_subcommand_refuses_without_yes_and_sends_zero_lines() {
         ("week-schedule", &["training", "week-schedule", "2026-09-07", "9001"]),
         ("week-schedule-youth", &["training", "week-schedule", "2026-09-07", "9001", "--youth"]),
         ("season-apply", &["training", "season-apply", "--preseason", "1000", "--one-match", "1002"]),
+        ("season-apply-youth", &["training", "season-apply", "--preseason", "1000", "--youth"]),
         ("import-fmf", &["training", "import-fmf"]),
         ("import-fmf-dir", &["training", "import-fmf", "--dir", "."]),
     ];

@@ -143,6 +143,9 @@ pub enum TrainingCmd {
         one_match: Option<i64>,
         #[arg(long, value_name = "UID", allow_hyphen_values = true)]
         two_matches: Option<i64>,
+        /// Apply to the club's youth team, even when its training is delegated to youth staff.
+        #[arg(long)]
+        youth: bool,
     },
     /// Batch-import `.fmf` custom training schedules from FM27's open Load dialog or disk folder (WRITES).
     ImportFmf {
@@ -205,7 +208,8 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             no_match,
             one_match,
             two_matches,
-        } => season_apply(ctx, preseason, no_match, one_match, two_matches),
+            youth,
+        } => season_apply(ctx, preseason, no_match, one_match, two_matches, team_of(youth)),
         TrainingCmd::ImportFmf { dir, names } => import_fmf(ctx, dir.as_deref(), &names),
     }
 }
@@ -682,6 +686,7 @@ fn season_apply(
     no_match: Option<i64>,
     one_match: Option<i64>,
     two_matches: Option<i64>,
+    team: TrainingTeam,
 ) -> Result<()> {
     ctx.require_yes("plan and apply FM training schedules across the season")?;
     let c = ctx.context()?;
@@ -705,11 +710,9 @@ fn season_apply(
         println!("season-apply: no weeks to plan");
         return Ok(());
     }
-    let summary =
-        ctx.fmb
-            .apply_season_schedules(TrainingTeam::First, &weeks, &templates, |msg| {
-                println!("  {msg}")
-            })?;
+    let summary = ctx
+        .fmb
+        .apply_season_schedules(team, &weeks, &templates, |msg| println!("  {msg}"))?;
     print_season_summary("season-apply", &summary);
     Ok(())
 }
