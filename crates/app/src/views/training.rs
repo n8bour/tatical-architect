@@ -2729,8 +2729,8 @@ fn render_rest_card(
                     .text_color(muted_fg)
                     .child(l(
                         lang,
-                        "Regras por condição física ajustadas à exigência tática e fadiga.",
-                        "Condition-tier rules tuned to tactical demand and squad fatigue.",
+                        "Regra de ZaZ: dupla intensidade com boa ou excelente condição, descanso abaixo disso (a app limita a normal com pressão extrema e plantel propenso a lesões).",
+                        "ZaZ's rule: Double Intensity at good or excellent condition, rest below it (the app caps at Normal for extreme pressing with an injury-prone squad).",
                     )),
             )
             .child(apply_rest_btn),

@@ -436,11 +436,32 @@ pub fn training_plan(
         }
     };
 
+    // Base value per area from Fm-Match-Lab studies 24–25 (FMPortugal, Zergos v5): letting In
+    // Possession Shape or Pressing Trap drop costs ~3 points a season each, Line of Engagement ~2
+    // (nothing above 85%), the other five at most ~1. Both strengthen Anticipation.
     push(
         "ip_shape",
         lang.pick(
-            "Base de qualquer tática (formação IP).",
-            "The base of any tactic (in-possession shape).",
+            "Vale ~3 pontos por época nos testes FM27: a área mais valiosa, com a Armadilha de Pressão.",
+            "Worth ~3 points a season in FM27 tests: the most valuable area, with Pressing Trap.",
+        )
+        .to_string(),
+        3,
+    );
+    push(
+        "trap",
+        lang.pick(
+            "Vale ~3 pontos por época nos testes FM27 (Fm-Match-Lab): a área mais valiosa, com a Organização com Bola.",
+            "Worth ~3 points a season in FM27 tests (Fm-Match-Lab): the most valuable area, with In Possession Shape.",
+        )
+        .to_string(),
+        3,
+    );
+    push(
+        "loe",
+        lang.pick(
+            "Vale ~2 pontos por época nos testes FM27; acima de 85% não acrescenta nada.",
+            "Worth ~2 points a season in FM27 tests; nothing gained above 85%.",
         )
         .to_string(),
         2,
@@ -448,11 +469,11 @@ pub fn training_plan(
     push(
         "oop_shape",
         lang.pick(
-            "Base de qualquer tática (formação OOP).",
-            "The base of any tactic (out-of-possession shape).",
+            "Base de qualquer tática (formação OOP); vale até ~1 ponto por época nos testes FM27.",
+            "The base of any tactic (out-of-possession shape); worth up to ~1 point a season in FM27 tests.",
         )
         .to_string(),
-        2,
+        1,
     );
 
     let v = |k: &str| ti_val(t, k);
