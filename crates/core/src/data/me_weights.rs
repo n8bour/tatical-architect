@@ -8,9 +8,11 @@
 //!
 //! Measured: the per-position weights (DeliciousFM table), GK Agility/Reflexes, Work Rate adding
 //! nothing above 12, Jumping Reach barely counting up to ~9. App estimates, not in the tests: the
-//! 0.5 factor above the soft knee, Stamina's knee at 10, the `OUTFIELD_COMMON` weights and caps
-//! (the article ranks those attributes but gives no per-position values) and the 2.0 weights for
-//! Dribbling (AM) and Finishing (ST), which Purity's test confirms without a comparable number.
+//! 0.5 factor above the soft knee, Stamina's knee at 12, the `OUTFIELD_COMMON` weights and caps
+//! (the article ranks those attributes but gives no per-position values), the 1.0 weights for GK
+//! Aerial Reach, Concentration and Handling (the article only says they are far behind) and the 2.0
+//! weights for Dribbling (AM) and Finishing (ST), which Purity's test confirms without a comparable
+//! number.
 
 use crate::types::{Attr, PosGroup};
 
@@ -60,7 +62,7 @@ use Curve::{Cap, Floor, Linear, SoftAbove};
 const PAC: Curve = SoftAbove(12.0);
 const ACC: Curve = SoftAbove(12.0);
 const JUM: Curve = Floor(9.0);
-const STA: Curve = SoftAbove(10.0);
+const STA: Curve = SoftAbove(12.0);
 
 /// Goalkeepers: Agility +6.6, Reflexes +4.4; Aerial Reach, Concentration and Handling far behind.
 const GK: &[MeWeight] = &[

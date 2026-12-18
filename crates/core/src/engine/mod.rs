@@ -545,13 +545,16 @@ mod tests {
         assert!((pos_factor(&p, PosGroup::St, crate::types::Side::C) - 0.6).abs() < 1e-6);
         assert!((pos_factor(&p, PosGroup::Gk, crate::types::Side::C) - 0.1).abs() < 1e-6);
 
-        // FM27: out of position in possession costs far more than out of possession only.
+        // FM27: wrong in possession only costs about half of wrong in both; wrong out of possession
+        // only costs ~10% of it.
         let aml_c = (PosGroup::AmLr, crate::types::Side::L);
         let st_c = (PosGroup::St, crate::types::Side::C);
         let ip_off = slot_pos_factor(&p, st_c, aml_c);
         let oop_off = slot_pos_factor(&p, aml_c, st_c);
-        assert!((ip_off - 0.6).abs() < 1e-6);
-        assert!(oop_off > 0.95 && oop_off < 1.0);
+        let both_off = slot_pos_factor(&p, st_c, st_c);
+        assert!((ip_off - 0.8).abs() < 1e-6);
+        assert!((oop_off - 0.96).abs() < 1e-6);
+        assert!((both_off - 0.56).abs() < 1e-6);
 
         // 55/45 IP/OOP blend check
         let t = new_tactic("4-3-3 DM Wide", "4-3-3 DM Wide", Lang::En);

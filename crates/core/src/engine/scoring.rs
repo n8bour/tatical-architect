@@ -166,16 +166,24 @@ pub fn pos_factor(p: &impl AttrLookup, group: PosGroup, side: Side) -> f32 {
     0.6
 }
 
-/// Share of the out-of-possession familiarity loss that counts. FM27 tests (DeliciousFM,
-/// harvestgreen22, Dec 2026): a rating of 1 out of possession only cost 0.3–0.6 points, in
-/// possession only 2–3, both 5–6. So the in-possession position drives the factor.
-const OOP_POS_SHARE: f32 = 0.1;
+/// FM27 tests of a position rating of 1 (DeliciousFM: league points per season; harvestgreen22:
+/// win-rate points; Dec 2026): wrong out of possession only costs 0.3–0.6, wrong in possession only
+/// 2–3, wrong in both 5–6. As shares of the both-wrong loss that is ~10% and ~45%.
+///
+/// Share of the both-wrong loss paid when only the in-possession position is wrong; a natural
+/// out-of-possession position softens the loss, a wrong one brings it to the full loss.
+const IP_ONLY_SHARE: f32 = 0.5;
+/// Share of the both-wrong loss paid when only the out-of-possession position is wrong.
+const OOP_ONLY_SHARE: f32 = 0.1;
+/// Familiarity loss of a plainly wrong position (`pos_factor` 0.6): the "wrong" reference.
+const WRONG_LOSS: f32 = 0.4;
 
 /// Positional familiarity for a slot that plays `ip` in possession and `oop` out of possession.
 pub fn slot_pos_factor(p: &impl AttrLookup, ip: (PosGroup, Side), oop: (PosGroup, Side)) -> f32 {
-    let ip_pf = pos_factor(p, ip.0, ip.1);
-    let oop_pf = pos_factor(p, oop.0, oop.1);
-    (ip_pf - OOP_POS_SHARE * (1.0 - oop_pf)).max(0.0)
+    let ip_loss = 1.0 - pos_factor(p, ip.0, ip.1);
+    let oop_loss = 1.0 - pos_factor(p, oop.0, oop.1);
+    let oop_wrong = (oop_loss / WRONG_LOSS).min(1.0);
+    1.0 - ip_loss * (IP_ONLY_SHARE + (1.0 - IP_ONLY_SHARE) * oop_wrong) - OOP_ONLY_SHARE * oop_loss
 }
 
 /// Preferred-foot multiplier for wide slots (inverted roles prefer opposite foot, wide roles prefer same foot).
