@@ -982,7 +982,7 @@ fn to_opt_u8(v: Option<f32>) -> Option<u8> {
     v.map(|x| x.round().clamp(0.0, 20.0) as u8)
 }
 
-/// Groups suggested at most (Training Assistant FM27 builds up to six).
+/// Most groups the app suggests at once (app choice, not an FM27 limit).
 const MAX_MENTORING_GROUPS: usize = 6;
 
 fn mentoring_member(p: &Player, is_mentor: bool) -> MentoringMember {
@@ -1022,7 +1022,7 @@ fn build_mentoring(
 
         let low_prof = prof.is_some_and(|v| v < 10.0);
         let low_det = det.is_some_and(|v| v < 10.0);
-        // Controversy stirs up the dressing room (Mentoring Optimizer FM27 keep-out rule).
+        // App choice: a high-Controversy senior is not trusted as a mentor.
         let high_con = pers_val(p, "controversy", "con").is_some_and(|v| v >= 15.0);
         let unit = player_unit(p, &slot_by_pid);
 
@@ -1073,7 +1073,7 @@ fn build_mentoring(
             "MID" => l(lang, "Médios", "Midfielders"),
             _ => l(lang, "Avançados", "Attackers"),
         };
-        // FM27 confirms a group only with exactly three players: one mentor, two mentees.
+        // FM27 requires groups of exactly three; the app builds them as one mentor + two mentees.
         for (n, (&(mentor, quality), pair)) in
             mentors.iter().zip(mentees.chunks_exact(2)).enumerate()
         {
@@ -2368,6 +2368,44 @@ mod tests {
             .iter()
             .flat_map(|g| &g.members)
             .all(|m| m.player_id != mentor));
+    }
+
+    #[test]
+    fn mentors_limit_groups_and_each_player_joins_one() {
+        let strong = |id: &str, name: &str| {
+            let mut p = make_player(id, name, &["DC"], 30.0, 130.0, 130.0);
+            p.pers.insert("professionalism".into(), 16.0);
+            p.a.insert(Attr::Det, 16.0);
+            p
+        };
+        // Mentee priority = headroom + youth bonus; headroom 10..=50 ranks m1 lowest.
+        let mentee = |i: u32| {
+            let ca = 100.0;
+            make_player(
+                &format!("m{i}"),
+                &format!("Mentee {i}"),
+                &["DC"],
+                19.0,
+                ca,
+                ca + 10.0 * i as f32,
+            )
+        };
+        let mut players = vec![strong("v1", "Vet One"), strong("v2", "Vet Two")];
+        players.extend((1..=5).map(mentee));
+
+        let (groups, unsafe_mentors) = build_mentoring(&players, &[], Lang::En);
+
+        assert!(unsafe_mentors.is_empty());
+        assert_eq!(groups.len(), 2);
+        let mut ids: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.members.iter().map(|m| m.player_id.as_str()))
+            .collect();
+        assert_eq!(ids.len(), 6);
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 6, "a player appears in two groups");
+        assert!(!ids.contains(&"m1"), "lowest-priority mentee is left out");
     }
 
     #[test]
