@@ -8,6 +8,7 @@ use crate::data::pi_rules::{pi_allowed, pi_conflicts};
 use crate::data::roles::{role_index, ROLES};
 use crate::data::{
     l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role, FORMATIONS,
+    TRAINING_AREAS,
 };
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
@@ -2534,6 +2535,41 @@ pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
     out
 }
 
+/// Familiarity areas of `current` that switching to `new` would change (0..=8): both shapes, then
+/// the team-instruction keys each Tactical Understanding area trains.
+pub fn changed_familiarity_areas(current: &Tactic, new: &Tactic) -> usize {
+    let shapes =
+        usize::from(current.ip_form != new.ip_form) + usize::from(current.oop_form != new.oop_form);
+    let tis = TRAINING_AREAS
+        .iter()
+        .filter(|a| a.ti_keys.iter().any(|k| ti_val(current, k) != ti_val(new, k)))
+        .count();
+    shapes + tis
+}
+
+/// Cost of switching from `current` to `new`, from Right Mate's FM27 study (parts 4–6, FMPortugal):
+/// day one of a new tactic won ~10 fewer matches per 100; one match a week takes ~12 weeks to
+/// relearn, and the two shapes are the slowest areas. `None` when the new tactic keeps every
+/// familiarity area.
+pub fn tactic_change_note(current: &Tactic, new: &Tactic, lang: Lang) -> Option<String> {
+    let changed = changed_familiarity_areas(current, new);
+    if changed == 0 {
+        return None;
+    }
+    let new_shape = current.ip_form != new.ip_form || current.oop_form != new.oop_form;
+    Some(if changed <= 2 && !new_shape {
+        match lang {
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa e mantém as formações: uma tática próxima partilha o treino com a atual (Right Mate, FM27)."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic and keeps both shapes: a close tactic shares training with the current one (Right Mate, FM27)."),
+        }
+    } else {
+        match lang {
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa. Nos testes FM27, uma tática nova perde ~10 vitórias em 100 no primeiro dia e leva ~12 semanas a recuperar com um jogo por semana. Mude cedo (pré-época), faça dela a tática principal e treine-a."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic. In FM27 tests a brand-new tactic won ~10 fewer matches per 100 on day one and took ~12 weeks to relearn at one match a week. Switch early (pre-season), make it your main tactic and train it."),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2810,5 +2846,41 @@ mod tests {
                 mcs.iter().map(|r| r.id).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn tactic_change_note_scales_with_changed_familiarity_areas() {
+        let current = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        assert_eq!(tactic_change_note(&current, &current, Lang::En), None);
+
+        let flipped_trap = (ti_val(&current, "press_trap") + 1) % 2;
+        let warns = |new: &Tactic| {
+            tactic_change_note(&current, new, Lang::En)
+                .unwrap()
+                .contains("~10")
+        };
+
+        let mut close = current.clone();
+        close.ti.insert("press_trap".into(), flipped_trap);
+        assert_eq!(changed_familiarity_areas(&current, &close), 1);
+        assert!(!warns(&close));
+
+        let mut deeper_line = current.clone();
+        deeper_line
+            .ti
+            .insert("dline".into(), (ti_val(&current, "dline") + 1) % 5);
+        assert_eq!(
+            changed_familiarity_areas(&current, &deeper_line),
+            0,
+            "the defensive line is not part of Line of Engagement training"
+        );
+
+        let mut new_shapes = new_tactic("4-2-3-1 DM Wide", "4-4-2", Lang::En);
+        new_shapes.ti = current.ti.clone();
+        assert_eq!(changed_familiarity_areas(&current, &new_shapes), 2);
+        assert!(
+            warns(&new_shapes),
+            "shapes are the slowest areas to relearn"
+        );
     }
 }

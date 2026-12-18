@@ -784,14 +784,14 @@ pub fn tweak_changes_tactic(tw: &TacticalTweakDef, t: &Tactic) -> bool {
 
 /// 8 FM27 Tactical Understanding training areas.
 pub const TRAINING_AREAS: [TrainingAreaDef; 8] = [
-    TrainingAreaDef { key: "ip_shape", name: "In-Possession Shape", session_pt: "Tactical Understanding: posse/estrutura ofensiva" },
-    TrainingAreaDef { key: "oop_shape", name: "Out-of-Possession Shape", session_pt: "Tactical Understanding: estrutura defensiva" },
-    TrainingAreaDef { key: "passing", name: "Passing Style", session_pt: "Tactical Understanding: estilo de passe" },
-    TrainingAreaDef { key: "buildup", name: "Build Up", session_pt: "Tactical Understanding: construção" },
-    TrainingAreaDef { key: "chance", name: "Chance Creation", session_pt: "Tactical Understanding: criação no último terço" },
-    TrainingAreaDef { key: "trigger", name: "Trigger Press", session_pt: "Tactical Understanding: pressing" },
-    TrainingAreaDef { key: "trap", name: "Pressing Trap", session_pt: "Tactical Understanding: pressing" },
-    TrainingAreaDef { key: "loe", name: "Line of Engagement", session_pt: "Tactical Understanding: pressing" },
+    TrainingAreaDef { key: "ip_shape", name: "In-Possession Shape", session_pt: "Tactical Understanding: posse/estrutura ofensiva", ti_keys: &[] },
+    TrainingAreaDef { key: "oop_shape", name: "Out-of-Possession Shape", session_pt: "Tactical Understanding: estrutura defensiva", ti_keys: &[] },
+    TrainingAreaDef { key: "passing", name: "Passing Style", session_pt: "Tactical Understanding: estilo de passe", ti_keys: &["passing", "tempo", "reception"] },
+    TrainingAreaDef { key: "buildup", name: "Build Up", session_pt: "Tactical Understanding: construção", ti_keys: &["buildup", "goal_kicks", "gk_target"] },
+    TrainingAreaDef { key: "chance", name: "Chance Creation", session_pt: "Tactical Understanding: criação no último terço", ti_keys: &["patience", "crossing", "long_shots", "dribbling"] },
+    TrainingAreaDef { key: "trigger", name: "Trigger Press", session_pt: "Tactical Understanding: pressing", ti_keys: &["trigger"] },
+    TrainingAreaDef { key: "trap", name: "Pressing Trap", session_pt: "Tactical Understanding: pressing", ti_keys: &["press_trap"] },
+    TrainingAreaDef { key: "loe", name: "Line of Engagement", session_pt: "Tactical Understanding: pressing", ti_keys: &["loe"] },
 ];
 
 pub fn training_area(key: &str) -> Option<&'static TrainingAreaDef> {

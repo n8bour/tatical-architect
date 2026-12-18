@@ -508,8 +508,12 @@ pub fn training_plan(
             .unwrap_or(0)
     };
 
-    if v("passing") != d("passing") || v("reception") != d("reception") || v("tempo") != d("tempo")
-    {
+    let moved = |area: &str| {
+        crate::data::training_area(area)
+            .is_some_and(|a| a.ti_keys.iter().any(|k| v(k) != d(k)))
+    };
+
+    if moved("passing") {
         push(
             "passing",
             lang.pick(
@@ -520,10 +524,7 @@ pub fn training_plan(
             2,
         );
     }
-    if v("buildup") != d("buildup")
-        || v("goal_kicks") != d("goal_kicks")
-        || v("gk_target") != d("gk_target")
-    {
+    if moved("buildup") {
         push(
             "buildup",
             lang.pick(
@@ -534,11 +535,7 @@ pub fn training_plan(
             2,
         );
     }
-    if v("patience") != d("patience")
-        || v("crossing") != d("crossing")
-        || v("long_shots") != d("long_shots")
-        || v("dribbling") != d("dribbling")
-    {
+    if moved("chance") {
         push(
             "chance",
             lang.pick(
@@ -549,7 +546,7 @@ pub fn training_plan(
             2,
         );
     }
-    if v("trigger") != d("trigger") {
+    if moved("trigger") {
         push(
             "trigger",
             lang.pick(
@@ -560,7 +557,7 @@ pub fn training_plan(
             2 + v("trigger").abs_diff(d("trigger")),
         );
     }
-    if v("press_trap") != d("press_trap") {
+    if moved("trap") {
         push(
             "trap",
             lang.pick("Pressing Trap definida.", "Pressing Trap set.")
@@ -568,7 +565,7 @@ pub fn training_plan(
             2,
         );
     }
-    if v("loe") != d("loe") {
+    if moved("loe") {
         push(
             "loe",
             lang.pick(
