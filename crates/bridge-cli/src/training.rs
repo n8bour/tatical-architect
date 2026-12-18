@@ -11,7 +11,7 @@ use ta_core::planning::training::{
 use ta_core::types::{
     BridgeSeasonApplySummary, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang,
     RestConditionRule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
-    TrainingIntensity, TrainingScheduleTemplate,
+    TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
 };
 
 /// Training commands: read ones need no flag; write commands require `--yes`.
@@ -34,6 +34,9 @@ pub enum TrainingCmd {
         date: String,
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=60))]
         count: u16,
+        /// Read the club's youth team (`Club.YouthTeam`) instead of the first team.
+        #[arg(long)]
+        youth: bool,
     },
     /// Print FM27 training schedule library (custom and built-in schedules).
     Schedules,
@@ -128,6 +131,9 @@ pub enum TrainingCmd {
         monday: String,
         #[arg(value_name = "UID", allow_hyphen_values = true)]
         uid: i64,
+        /// Apply to the club's youth team, even when its training is delegated to youth staff.
+        #[arg(long)]
+        youth: bool,
     },
     /// Plan and apply FM27 weekly schedules across the scanned season (WRITES).
     SeasonApply {
@@ -139,6 +145,9 @@ pub enum TrainingCmd {
         one_match: Option<i64>,
         #[arg(long, value_name = "UID", allow_hyphen_values = true)]
         two_matches: Option<i64>,
+        /// Apply to the club's youth team, even when its training is delegated to youth staff.
+        #[arg(long)]
+        youth: bool,
     },
     /// Batch-import `.fmf` custom training schedules from FM27's open Load dialog or disk folder (WRITES).
     ImportFmf {
@@ -157,7 +166,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
         TrainingCmd::Rest => rest(ctx),
         TrainingCmd::Mentoring => mentoring(ctx),
         TrainingCmd::Calendar => calendar(ctx),
-        TrainingCmd::Weeks { date, count } => weeks(ctx, &date, count),
+        TrainingCmd::Weeks { date, count, youth } => weeks(ctx, &date, count, team_of(youth)),
         TrainingCmd::Schedules => schedules(ctx),
         TrainingCmd::SeasonScan => season_scan(ctx),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
@@ -194,13 +203,23 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             cur_session_id,
             new_session_id,
         } => calendar_set(ctx, &date, slot, cur_session_id, new_session_id),
-        TrainingCmd::WeekSchedule { monday, uid } => week_schedule(ctx, &monday, uid),
+        TrainingCmd::WeekSchedule { monday, uid, youth } => {
+            week_schedule(ctx, &monday, uid, team_of(youth))
+        }
         TrainingCmd::SeasonApply {
             preseason,
             no_match,
             one_match,
             two_matches,
-        } => season_apply(ctx, preseason, no_match, one_match, two_matches),
+            youth,
+        } => season_apply(
+            ctx,
+            preseason,
+            no_match,
+            one_match,
+            two_matches,
+            team_of(youth),
+        ),
         TrainingCmd::ImportFmf { dir, names } => import_fmf(ctx, dir.as_deref(), &names),
     }
 }
@@ -347,11 +366,11 @@ fn calendar(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-fn weeks(ctx: &mut Ctx, date: &str, count: u16) -> Result<()> {
+fn weeks(ctx: &mut Ctx, date: &str, count: u16, team: TrainingTeam) -> Result<()> {
     let first = monday_of_week(date)
         .ok_or_else(|| CliError(format!("invalid date {date} (expected YYYY-MM-DD)")))?;
     let mondays = following_mondays(&first, usize::from(count));
-    let live = ctx.fmb.read_training_weeks(&mondays)?;
+    let live = ctx.fmb.read_training_weeks(&mondays, team)?;
     for (monday, week) in mondays.iter().zip(live) {
         let Some(w) = week.map(|w| w.week) else {
             println!("{monday}  (not resolved)");
@@ -624,9 +643,17 @@ fn calendar_set(
     Ok(())
 }
 
-fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64) -> Result<()> {
+fn team_of(youth: bool) -> TrainingTeam {
+    if youth {
+        TrainingTeam::Youth
+    } else {
+        TrainingTeam::First
+    }
+}
+
+fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64, team: TrainingTeam) -> Result<()> {
     ctx.require_yes(&format!(
-        "apply FM training schedule {uid} to week {monday}"
+        "apply FM training schedule {uid} to {team:?} team week {monday}"
     ))?;
     let c = ctx.context()?;
     let schedules = ctx.fmb.read_fm_schedules(c)?;
@@ -644,6 +671,7 @@ fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64) -> Result<()> {
     };
     ctx.fmb.apply_native_weeks(
         c,
+        team,
         &[(monday.to_string(), sched)],
         &mut summary,
         &mut |msg: &str| println!("  {msg}"),
@@ -693,6 +721,7 @@ fn season_apply(
     no_match: Option<i64>,
     one_match: Option<i64>,
     two_matches: Option<i64>,
+    team: TrainingTeam,
 ) -> Result<()> {
     ctx.require_yes("plan and apply FM training schedules across the season")?;
     let c = ctx.context()?;
@@ -718,7 +747,7 @@ fn season_apply(
     }
     let summary = ctx
         .fmb
-        .apply_season_schedules(&weeks, &templates, |msg| println!("  {msg}"))?;
+        .apply_season_schedules(team, &weeks, &templates, |msg| println!("  {msg}"))?;
     print_season_summary("season-apply", &summary);
     Ok(())
 }

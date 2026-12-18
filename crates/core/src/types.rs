@@ -2757,6 +2757,16 @@ pub struct BridgeCoachEntry {
     pub categories: Vec<BridgeCoachCategory>,
 }
 
+/// Which of the manager's club teams a training-calendar read or apply targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrainingTeam {
+    #[default]
+    First,
+    /// The club's youth team (`Club.YouthTeam`, e.g. U19s). Its training is usually delegated to
+    /// youth staff; FM still applies a schedule sent for such a week and keeps the staff in charge.
+    Youth,
+}
+
 /// FM27 Tactical Effectiveness for the active tactic (0–100 per value; `None` = not in the report), read live from the
 /// Tactical Effectiveness report (`FmbClient::read_tactical_effectiveness`).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
