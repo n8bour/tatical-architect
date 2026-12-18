@@ -121,14 +121,17 @@ Diagnostics (0.3+): `READAT <parentHex|auto> …` (read under FM's own screen no
 `UIKEYS [filter]` · `WRITEUI type|-|prop <json>` · `SEQ 0|1` (full channel log to `bridge_seq.txt`) · experimental (0.4.1):
 `DATAHOOK 1`, `DATA [filter]`, `SETDATA <index:version> <json>` · (0.4.3+): `ECHO`, plus `SI.Core.DateTime` and
 `SI.Core.SmallMessage` (`"b64:"`) serialization for `.fmf` file entries · (0.4.4+): `TREE <json>` (reads the bindings tree
-through own context nodes, no FM screen needed). Full list at the top of `Plugin.cs`.
+through own context nodes, no FM screen needed) · (0.4.5+): split into `Plugin.cs`, `Protocol.cs`, `Server.cs`,
+`TreeReader.cs`, `Patches.cs`; fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race and replaced per-write
+`Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()` (built locally, not yet live-verified in FM27).
+Full list at the top of `Plugin.cs`.
 
 ## After an FM27 patch
 1. Launch FM; check `BepInEx\LogOutput.log` and `bridge.log` — the plugin must load.
 2. Settings › Integrations › *Check connection* → "connected", FM version shown.
 3. On a **test save**: *Place my XI in FM* and compare with the game's tactic screen.
 4. If it fails: send `EVENTS`, do the action by hand in FM, compare the ids FM sent with `FmbIds` in
-   `crates/core/src/live/fmbridge.rs` (every event/property/key id lives there) and update them.
+   `crates/core/src/live/fmbridge/ids.rs` (every event/property/key id lives there) and update them.
 
 ## Capturing a new action
 Settings › Integrations › Tactical Bible Bridge › **Record an action in FM** → change *one* option by hand in FM →
@@ -237,7 +240,7 @@ visible attributes in 5 lists: physical `1095920457`, technical `1198541656`, se
 goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-independent attribute id `1095398731.1768169504`, 0–46).
 30 players (330 properties) read in ~450 ms; preserves `fmsave`-only extras (CA/PA, personality, hidden attributes, contract) by `unique_id`.
 
-### Live targeted scouting refresh (`crates/core/src/live/fmbridge.rs`)
+### Live targeted scouting refresh (`crates/core/src/live/fmbridge/scouting.rs`)
 - **`FmbClient::read_persons(person_ids, default_club)`:** deduplicates non-zero FM `person_id`s in order, batch-reads the 11 core `PersonReference` properties above in one `READ` call, skips incomplete entries (empty name or fewer than 3 attributes), seeds the session `person_ids` cache (`unique_id -> person_id`), and returns `Vec<BridgeLivePerson>`.
 - **`FmbClient::refresh_players_by_uniq(targets, allow_search_lookup, say)`:** resolves each target's `unique_id` through the session `person_ids` cache first (seeded by `read_squad`, `next_opponent`, `find_person`, `read_persons`, and `seed_person_ids`) so warm refreshes issue zero `WRITE` commands. When `allow_search_lookup` is `true`, uncached targets fall back to `find_person` (`WRITE SearchReference` + `unique_id` confirmation); when `false`, uncached targets are returned in `missing` with `search_lookups = 0` and no writes. All resolved `person_id`s are then batch-fetched in one `read_persons` call and can be merged into `ScoutDb` via `merge_live_players_into_scout_db` (updating visible attributes, positions, age, height, foot, name, and club while keeping `fmsave`-only fields intact).
 
@@ -310,7 +313,7 @@ against the screen: each area's feedback text and factor count, the eight TU col
 Up" pointing at the lowest area (39). Per-player values sit in list `926359584` (not read yet).
 
 ### Training (verified on FM27 27.2.1, plugin 0.4.2)
-All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
+All IDs live in `FmbIds` (`crates/core/src/live/fmbridge/ids.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
 
 - **Safety rule (`PlayerTrainingReference`):** **never send `PlayerTrainingReference` with `person_id <= 0` — it crashes FM27.** `FmbClient::validate_player_training_ctx` enforces `person_id > 0`, `team > 0`, and `manager > 0` before every read or `SENDJ`.
 - **Individual Training (`FM.UI.PlayerTrainingReference`, pair type `77`):**
@@ -346,14 +349,14 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised 
   Season months list via `CalendarReference|825241632=0;825307168=9;<session>;1214805357=<manager>;1415930221=<team>` prop `1769027937` (`CAL_PROP_MONTHS`) alongside the 2-week overview `1769563753` for `current_date`.
   Fixtures via `READAT auto TeamReference|…=<my team>|1413904460` (`TEAM_FIXTURE_LIST` / `TFxL`, which yields all season matches when Schedule/Fixtures is open in FM27 and the next 10 otherwise), falling back to `CalendarReference` mode `0` prop `1129607749` (`CAL_GENERAL_KIND_FIRST_TEAM_MATCH = 0`). Each `FixtureReference` yields date `1717859429` (`FIXTURE_PROP_DATE`) and competition `1668246896` (`FIXTURE_PROP_COMP`, resolved via `CompReference|1851878757`).
 
-- **Client timing (`fmbridge.rs`, `bridge.rs`):** the TCP socket sets `TCP_NODELAY`. Fixed sleeps that waited for FM to apply an event are replaced by `FmbClient::poll_until` read-backs where the client already reads the result (move and role confirm, `apply_xi`, `create_tactic`, `find_person`, `create_focus`, calendar commit). Individual Training reads its three props in one batched `READ` and writes only the props that differ; rest intensity skips rules already live; mentoring skips the delete and recreate when the live groups already match by name and members.
+- **Client timing (`live/fmbridge/`, `bridge.rs`):** the TCP socket sets `TCP_NODELAY`. Fixed sleeps that waited for FM to apply an event are replaced by `FmbClient::poll_until` read-backs where the client already reads the result (move and role confirm, `apply_xi`, `create_tactic`, `find_person`, `create_focus`, calendar commit). Individual Training reads its three props in one batched `READ` and writes only the props that differ; rest intensity skips rules already live; mentoring skips the delete and recreate when the live groups already match by name and members.
 
 ## Rules (read before touching the bridge)
 - **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `createTactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.
 - Never patch SetData/AddData/SetTarget at plugin load (crashed FM before the main menu); `DATAHOOK 1` mid-game is fine.
 - `SEQ 1` logs to `bridge_seq.txt` at ~100 MB/min: turn it off (`SEQ 0`) when done; FM can stall past ~0.5–1.5 GB.
 - Don't touch the user's saves; ask before changing a real game; keep port 27029 and the Harmony ids unique.
-- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions are verified with the `fmb` tool (`cargo run -p ta-bridge`, see above); the native client is `crates/core/src/live/fmbridge.rs` (`FmbIds`).
+- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions are verified with the `fmb` tool (`cargo run -p ta-bridge`, see above); the native client is `crates/core/src/live/fmbridge/` (`FmbIds` in `ids.rs`).
 
 ## Open gaps
 1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`fmb enumerate ti` / `fmb enumerate pi` show the technique).

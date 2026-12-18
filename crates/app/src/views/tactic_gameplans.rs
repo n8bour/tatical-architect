@@ -99,6 +99,7 @@ pub fn render_gameplans(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         &app.state.squad,
         kind,
         &app.state.opponent,
+        app.state.fit_mode,
         lang,
     );
 

@@ -1,0 +1,183 @@
+//! Per-view memoization cache keyed by exact input snapshots so GPUI frames
+//! skip recomputing `audit_tactic`, `synergy_report`, `optimize_training`, and
+//! squad `best_roles` on hover, scroll, or toast ticks.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use ta_core::engine::audit::audit_tactic;
+use ta_core::engine::synergy::synergy_report;
+use ta_core::planning::{best_roles, optimize_training};
+use ta_core::types::{
+    AuditReport, FitMode, Lang, LiveTacticalEffectiveness, OptimizedTrainingPlan, Phase, Player,
+    PosGroup, Role, ScheduleMode, SynergyReport, Tactic,
+};
+
+type RoleList = Vec<(PosGroup, &'static Role, u8)>;
+
+struct AuditEntry {
+    tactic: Tactic,
+    squad: Vec<Player>,
+    fit_mode: FitMode,
+    lang: Lang,
+    report: Rc<AuditReport>,
+}
+
+struct SynergyEntry {
+    tactic: Tactic,
+    squad: Vec<Player>,
+    lang: Lang,
+    report: Rc<SynergyReport>,
+}
+
+struct TrainingEntry {
+    tactic: Tactic,
+    squad: Vec<Player>,
+    mode: ScheduleMode,
+    fit_mode: FitMode,
+    live_te: Option<LiveTacticalEffectiveness>,
+    lang: Lang,
+    audit: Rc<AuditReport>,
+    plan: Rc<OptimizedTrainingPlan>,
+}
+
+struct SquadRolesEntry {
+    squad: Vec<Player>,
+    fit_mode: FitMode,
+    by_player: HashMap<String, (RoleList, RoleList)>,
+}
+
+/// Non-persisted memoization cache owned by [`crate::ArchitectApp`].
+#[derive(Default)]
+pub struct RenderCache {
+    audit: RefCell<Option<AuditEntry>>,
+    synergy: RefCell<Option<SynergyEntry>>,
+    training: RefCell<Option<TrainingEntry>>,
+    squad_roles: RefCell<Option<SquadRolesEntry>>,
+}
+
+impl RenderCache {
+    pub fn audit(&self, tactic: &Tactic, squad: &[Player], fit_mode: FitMode, lang: Lang) -> Rc<AuditReport> {
+        {
+            let guard = self.audit.borrow();
+            if let Some(e) = guard.as_ref() {
+                if e.fit_mode == fit_mode
+                    && e.lang == lang
+                    && e.tactic == *tactic
+                    && e.squad.as_slice() == squad
+                {
+                    return Rc::clone(&e.report);
+                }
+            }
+        }
+        let report = Rc::new(audit_tactic(tactic, squad, fit_mode, lang));
+        *self.audit.borrow_mut() = Some(AuditEntry {
+            tactic: tactic.clone(),
+            squad: squad.to_vec(),
+            fit_mode,
+            lang,
+            report: Rc::clone(&report),
+        });
+        report
+    }
+
+    pub fn synergy(&self, tactic: &Tactic, squad: &[Player], lang: Lang) -> Rc<SynergyReport> {
+        {
+            let guard = self.synergy.borrow();
+            if let Some(e) = guard.as_ref() {
+                if e.lang == lang && e.tactic == *tactic && e.squad.as_slice() == squad {
+                    return Rc::clone(&e.report);
+                }
+            }
+        }
+        let report = Rc::new(synergy_report(tactic, squad, lang));
+        *self.synergy.borrow_mut() = Some(SynergyEntry {
+            tactic: tactic.clone(),
+            squad: squad.to_vec(),
+            lang,
+            report: Rc::clone(&report),
+        });
+        report
+    }
+
+    pub fn training(
+        &self,
+        tactic: &Tactic,
+        squad: &[Player],
+        mode: ScheduleMode,
+        fit_mode: FitMode,
+        live_te: Option<&LiveTacticalEffectiveness>,
+        lang: Lang,
+    ) -> (Rc<AuditReport>, Rc<OptimizedTrainingPlan>) {
+        {
+            let guard = self.training.borrow();
+            if let Some(e) = guard.as_ref() {
+                if e.mode == mode
+                    && e.fit_mode == fit_mode
+                    && e.lang == lang
+                    && e.live_te.as_ref() == live_te
+                    && e.tactic == *tactic
+                    && e.squad.as_slice() == squad
+                {
+                    return (Rc::clone(&e.audit), Rc::clone(&e.plan));
+                }
+            }
+        }
+        let audit = self.audit(tactic, squad, fit_mode, lang);
+        let plan = Rc::new(optimize_training(
+            tactic,
+            squad,
+            &audit,
+            mode,
+            fit_mode,
+            live_te,
+            lang,
+        ));
+        *self.training.borrow_mut() = Some(TrainingEntry {
+            tactic: tactic.clone(),
+            squad: squad.to_vec(),
+            mode,
+            fit_mode,
+            live_te: live_te.cloned(),
+            lang,
+            audit: Rc::clone(&audit),
+            plan: Rc::clone(&plan),
+        });
+        (audit, plan)
+    }
+
+    /// Returns cached top-3 `(IP, OOP)` roles for every player in `squad`.
+    pub fn squad_top3_roles(&self, squad: &[Player], fit_mode: FitMode) -> impl Fn(&str) -> (RoleList, RoleList) + '_ {
+        {
+            let guard = self.squad_roles.borrow();
+            let hit = guard
+                .as_ref()
+                .is_some_and(|e| e.fit_mode == fit_mode && e.squad.as_slice() == squad);
+            if !hit {
+                drop(guard);
+                let mut by_player = HashMap::with_capacity(squad.len());
+                for p in squad {
+                    by_player.insert(
+                        p.id.clone(),
+                        (
+                            best_roles(p, Phase::Ip, 3, fit_mode),
+                            best_roles(p, Phase::Oop, 3, fit_mode),
+                        ),
+                    );
+                }
+                *self.squad_roles.borrow_mut() = Some(SquadRolesEntry {
+                    squad: squad.to_vec(),
+                    fit_mode,
+                    by_player,
+                });
+            }
+        }
+        move |pid: &str| {
+            self.squad_roles
+                .borrow()
+                .as_ref()
+                .and_then(|e| e.by_player.get(pid).cloned())
+                .unwrap_or_default()
+        }
+    }
+}

@@ -14,7 +14,7 @@
     <Reference Include="$(GamePath)\BepInEx\core\*.dll" Private="false" />
     <Reference Include="$(GamePath)\BepInEx\interop\*.dll" Private="false" />
   </ItemGroup>
-  <Target Name="CopyToGame" AfterTargets="Build" Condition="Exists('$(GamePath)\BepInEx')">
+  <Target Name="CopyToGame" AfterTargets="Build" Condition="'$(CopyToGame)' != 'false' And Exists('$(GamePath)\BepInEx')">
     <MakeDir Directories="$(GamePath)\BepInEx\plugins\TacticalBibleBridge" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GamePath)\BepInEx\plugins\TacticalBibleBridge" />
   </Target>

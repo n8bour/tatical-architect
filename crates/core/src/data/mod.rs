@@ -172,8 +172,10 @@ mod tests {
         // Must not corrupt Portuguese words containing "No" or "Yes"
         assert_eq!(pt_terms("Nova tática"), "Nova tática");
 
-        let mut tac = Tactic::default();
-        tac.name = "Nova tática".into();
+        let tac = Tactic {
+            name: "Nova tática".into(),
+            ..Tactic::default()
+        };
         assert_eq!(t_name(&tac, Lang::En), "New tactic");
         assert_eq!(t_name(&tac, Lang::Pt), "Nova tática");
 

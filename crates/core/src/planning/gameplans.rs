@@ -10,7 +10,7 @@ use crate::data::{
 };
 use crate::engine::audit::audit_tactic;
 use crate::engine::insights::opponent_report;
-use crate::engine::scoring::{pos_factor, role_score};
+use crate::engine::scoring::{pos_factor, role_score, FitMode};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, GameIntent, GamePlan, GamePlanChange, GamePlanChangeKind, GamePlanOi,
@@ -223,6 +223,7 @@ pub fn game_plan(
     players: &[Player],
     kind: GameStateKind,
     opp: &[Player],
+    mode: FitMode,
     lang: Lang,
 ) -> GamePlan {
     let mut t = base.clone();
@@ -428,7 +429,7 @@ pub fn game_plan(
             .and_then(|id| pm.get(id).copied());
         let fit_of = |rid: &str| -> f64 {
             match (p, role_by_id(rid)) {
-                (Some(pl), Some(r)) => role_score(pl, r, si.group)
+                (Some(pl), Some(r)) => role_score(pl, r, si.group, mode)
                     .map(|rf| rf.score as f64)
                     .unwrap_or(0.0),
                 _ => 50.0,
@@ -1132,7 +1133,7 @@ pub fn game_plan(
                 &|p, si| {
                     let rs = role_by_id(&t.slots[si].ip)
                         .zip(slot_info(&t.ip_form, &t.slots[si].ip_code))
-                        .and_then(|(r, m)| role_score(p, r, m.group))
+                        .and_then(|(r, m)| role_score(p, r, m.group, mode))
                         .map(|rf| rf.score as f64)
                         .unwrap_or(0.0);
                     attack_q(p) + rs / 20.0
@@ -1637,7 +1638,7 @@ pub fn game_plan(
                 &|p, si| {
                     let rs = role_by_id(&t.slots[si].oop)
                         .zip(slot_info(&t.oop_form, &t.slots[si].oop_code))
-                        .and_then(|(r, m)| role_score(p, r, m.group))
+                        .and_then(|(r, m)| role_score(p, r, m.group, mode))
                         .map(|rf| rf.score as f64)
                         .unwrap_or(0.0);
                     defend_q(p) + rs / 20.0
@@ -1934,7 +1935,7 @@ pub fn game_plan(
                 );
             }
             if opp.len() >= 11 {
-                let rep = opponent_report(&t, players, opp, lang);
+                let rep = opponent_report(&t, players, opp, mode, lang);
                 for d in rep.dangers {
                     ois.push(GamePlanOi {
                         player: d.player_name,
@@ -2360,8 +2361,8 @@ pub fn game_plan(
     let after = synergy_report(&t, players, lang);
     let intent_before = game_intent(base);
     let intent_after = game_intent(&t);
-    let audit_before = audit_tactic(base, players, lang);
-    let audit_after = audit_tactic(&t, players, lang);
+    let audit_before = audit_tactic(base, players, mode, lang);
+    let audit_after = audit_tactic(&t, players, mode, lang);
     let tweaks = plan_tweaks(tweaks, &t, lang);
 
     GamePlan {

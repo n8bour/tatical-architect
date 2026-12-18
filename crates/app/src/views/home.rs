@@ -17,7 +17,6 @@ use gpui_kit::*;
 use ta_core::data::{
     l, mentality_name, t, t_name, template_by_id, ti_by_key, ti_name, ti_opt_name,
 };
-use ta_core::engine::audit::audit_tactic;
 use ta_core::engine::insights::opponent_report;
 use ta_core::engine::scoring::suggest_tactics;
 use ta_core::types::{Lang, Severity};
@@ -37,7 +36,7 @@ fn step_card(
         theme.muted
     };
     let badge_fg: Hsla = if done {
-        rgb(0xffffff).into()
+        rgb(pal::WHITE).into()
     } else {
         theme.muted_foreground
     };
@@ -101,7 +100,8 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     let squad = &app.state.squad;
     let opp = &app.state.opponent;
 
-    let audit = audit_tactic(tactic, squad, lang);
+    let fit_mode = app.state.fit_mode;
+    let audit = app.cache.audit(tactic, squad, fit_mode, lang);
     let top_findings: Vec<_> = audit
         .findings
         .iter()
@@ -111,13 +111,13 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         .collect();
 
     let best_sugg = if squad.len() >= 11 {
-        suggest_tactics(squad, lang).into_iter().next()
+        suggest_tactics(squad, fit_mode, lang).into_iter().next()
     } else {
         None
     };
 
     let opp_rep = if !opp.is_empty() {
-        Some(opponent_report(tactic, squad, opp, lang))
+        Some(opponent_report(tactic, squad, opp, fit_mode, lang))
     } else {
         None
     };

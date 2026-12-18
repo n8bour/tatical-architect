@@ -17,7 +17,7 @@ impl BridgeTransport for CliTransport {
     fn call(&mut self, cmd: &str, timeout_ms: u64) -> std::result::Result<String, BridgeError> {
         self.client
             .call(cmd, self.timeout_override.unwrap_or(timeout_ms))
-            .map_err(BridgeError::Transport)
+            .map_err(|e| BridgeError::Transport(e.to_string()))
     }
 
     fn sleep_ms(&self, ms: u64) {

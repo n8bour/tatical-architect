@@ -1,0 +1,276 @@
+use super::*;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+
+// ============================================================================
+// Tactic, Player, and Squad Types (Serde-compatible with `fm27tb.v1`)
+// ============================================================================
+
+/// Flexible deserializer accepting either JSON string or number as `Option<String>`.
+fn de_opt_string_or_num<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => {
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        }
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        Some(serde_json::Value::Bool(b)) => Some(b.to_string()),
+        Some(other) => Some(other.to_string()),
+    })
+}
+
+/// Flexible deserializer accepting JSON number or numeric string as `Option<f32>`.
+fn de_opt_f32_or_str<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(n)) => n.as_f64().map(|v| v as f32),
+        Some(serde_json::Value::String(s)) => s.trim().replace(',', ".").parse::<f32>().ok(),
+        _ => None,
+    })
+}
+
+/// Flexible deserializer accepting JSON number or numeric string as `Option<f64>`.
+fn de_opt_f64_or_str<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(n)) => n.as_f64(),
+        Some(serde_json::Value::String(s)) => s.trim().replace(',', ".").parse::<f64>().ok(),
+        _ => None,
+    })
+}
+
+/// One of the 11 tactical slots linking an IP position+role, OOP position+role, player, and PIs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SlotAssignment {
+    pub ip_code: String,
+    pub oop_code: String,
+    pub ip: String,
+    pub oop: String,
+    pub pid: Option<String>,
+    pub pis: Vec<String>,
+}
+
+/// Complete tactic definition (compatible with JS `ST.tactic` and `.fm27tb.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Tactic {
+    pub name: String,
+    pub ment: Mentality,
+    pub ip_form: String,
+    pub oop_form: String,
+    pub slots: Vec<SlotAssignment>,
+    pub ti: BTreeMap<String, usize>,
+    pub ois: usize,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<String>,
+}
+
+/// Extra metadata columns imported from FM View Exporter / fmsave.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayerMeta {
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub best_pos: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub best_role: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub ability: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub potential: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub ca: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub pa: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub uid: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub personality: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub club: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub foot: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub height: Option<String>,
+}
+
+/// Squad / opponent player with full attributes, position proficiencies, and optional fmsave fields.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Player {
+    pub id: String,
+    pub name: String,
+    /// Position tokens such as `"DC"`, `"D_LR"`, `"D_LR:L"`, `"ST"`.
+    pub pos: Vec<String>,
+    pub pos_raw: String,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub age: Option<f32>,
+    pub a: BTreeMap<Attr, f32>,
+    pub meta: PlayerMeta,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pos_r: BTreeMap<String, f32>,
+    // Optional rich fields from fmsave / live bridge
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub ca: Option<f32>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub pa: Option<f32>,
+    pub pa_range: Option<[u16; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pers: BTreeMap<String, f32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hid: BTreeMap<String, f32>,
+    #[serde(default, deserialize_with = "de_opt_f64_or_str")]
+    pub value: Option<f64>,
+    #[serde(default, deserialize_with = "de_opt_f64_or_str")]
+    pub wage: Option<f64>,
+    pub end: Option<String>,
+    pub status: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub rep: Option<f32>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub wrep: Option<f32>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub club_rep: Option<f32>,
+    pub club_nat: Option<i32>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub height: Option<f32>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub lf: Option<f32>,
+    #[serde(default, deserialize_with = "de_opt_f32_or_str")]
+    pub rf: Option<f32>,
+    pub foot: Option<Foot>,
+    pub loan: Option<bool>,
+    pub loan_from: Option<String>,
+    pub nat: Option<i32>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub uid: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string_or_num")]
+    pub uniq: Option<String>,
+    pub club: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nat_pos: Vec<String>,
+}
+
+/// Shared read-only view over player attributes/positions/foot so scoring formulas work
+/// identically on `Player` and compact `ScoutPlayer` with zero allocations.
+pub trait AttrLookup {
+    fn attr(&self, attr: Attr) -> Option<f32>;
+    fn has_pos_group(&self, group: PosGroup) -> bool;
+    fn has_pos_side(&self, group: PosGroup, side: Side) -> bool;
+    fn has_any_pos(&self) -> bool;
+    fn is_only_gk(&self) -> bool;
+    fn foot_side(&self) -> Option<Foot>;
+    fn height_cm(&self) -> Option<f32>;
+    fn age_years(&self) -> Option<f32>;
+}
+
+impl AttrLookup for Player {
+    #[inline]
+    fn attr(&self, attr: Attr) -> Option<f32> {
+        self.a.get(&attr).copied()
+    }
+
+    #[inline]
+    fn has_pos_group(&self, group: PosGroup) -> bool {
+        let code = group.code();
+        self.pos.iter().any(|p| p == code)
+    }
+
+    #[inline]
+    fn has_pos_side(&self, group: PosGroup, side: Side) -> bool {
+        match side {
+            Side::C => self.has_pos_group(group),
+            Side::L | Side::R => {
+                let g = group.code();
+                let s = side.code();
+                self.pos.iter().any(|p| {
+                    p.len() == g.len() + 2
+                        && p.starts_with(g)
+                        && p.as_bytes()[g.len()] == b':'
+                        && &p[g.len() + 1..] == s
+                })
+            }
+        }
+    }
+
+    #[inline]
+    fn has_any_pos(&self) -> bool {
+        !self.pos.is_empty()
+    }
+
+    #[inline]
+    fn is_only_gk(&self) -> bool {
+        self.pos.len() == 1 && self.pos[0] == "GK"
+    }
+
+    fn foot_side(&self) -> Option<Foot> {
+        if let Some(f) = self.foot {
+            return Some(f);
+        }
+        self.meta.foot.as_deref().and_then(Foot::parse_label)
+    }
+
+    fn height_cm(&self) -> Option<f32> {
+        if self.height.is_some() {
+            return self.height;
+        }
+        self.meta
+            .height
+            .as_deref()
+            .and_then(|s| s.trim().replace(',', ".").parse::<f32>().ok())
+    }
+
+    #[inline]
+    fn age_years(&self) -> Option<f32> {
+        self.age
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MappedColumn {
+    pub h: String,
+    pub k: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SquadPack {
+    pub players: Vec<Player>,
+    pub source: String,
+    pub warnings: Vec<String>,
+    pub mapped: Vec<MappedColumn>,
+    pub at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fm_team: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ParsedSquad {
+    pub players: Vec<Player>,
+    pub warnings: Vec<String>,
+    pub mapped: Vec<MappedColumn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MajorityClub {
+    pub club: Option<String>,
+    pub share: f32,
+}
+

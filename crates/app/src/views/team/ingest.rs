@@ -1,0 +1,301 @@
+use super::*;
+use crate::state::{BackendBridgeTransport, ToastKind};
+use crate::ArchitectApp;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use ta_core::data::l;
+use ta_core::engine::hungarian::auto_pick_xi;
+use ta_core::types::{
+    Lang, Player,
+};
+
+
+pub(super) fn flatten_json_players_to_tsv(raw: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let arr = val
+        .as_array()
+        .or_else(|| val.get("players").and_then(|v| v.as_array()))?;
+    if arr.is_empty() {
+        return None;
+    }
+
+    fn flatten_obj(
+        v: &serde_json::Value,
+        prefix: &str,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        if let Some(map) = v.as_object() {
+            for (k, child) in map {
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{}_{}", prefix, k)
+                };
+                if child.is_object() {
+                    flatten_obj(child, &key, out);
+                } else if let Some(a) = child.as_array() {
+                    let joined: Vec<String> = a
+                        .iter()
+                        .map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string()))
+                        .collect();
+                    out.insert(key, joined.join(", "));
+                } else if let Some(s) = child.as_str() {
+                    out.insert(key, s.replace('\t', " "));
+                } else if !child.is_null() {
+                    out.insert(key, child.to_string());
+                }
+            }
+        }
+    }
+
+    let mut rows = Vec::with_capacity(arr.len());
+    let mut keys = Vec::new();
+    let mut key_set = HashSet::new();
+    for item in arr {
+        let mut flat = BTreeMap::new();
+        flatten_obj(item, "", &mut flat);
+        for k in flat.keys() {
+            if key_set.insert(k.clone()) {
+                keys.push(k.clone());
+            }
+        }
+        rows.push(flat);
+    }
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(keys.join("\t"));
+    for r in rows {
+        let cols: Vec<String> = keys
+            .iter()
+            .map(|k| r.get(k).cloned().unwrap_or_default())
+            .collect();
+        lines.push(cols.join("\t"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// Fetches the live managed-club squad from FM27 via `FmbClient::read_squad` on a background thread.
+pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    app.state.set_busy(
+        l(lang, "A ler o plantel do FM…", "Reading squad from FM…"),
+        Some(0.4),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let mut client = BackendBridgeTransport::client(lang);
+                let squad_res = client.read_squad(|_| {});
+                let person_ids = client.person_id_cache().clone();
+                (squad_res, person_ids)
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                (Ok(mut r), person_ids) if !r.players.is_empty() => {
+                    this.state.bridge_person_ids.extend(person_ids);
+                    // Keep fmsave-only extras by unique_id: previous squad first, then scout DB.
+                    fill_save_extras(&mut r.players, &this.state.squad, false);
+                    if let Some(db) = &this.state.scout_db {
+                        let uniqs: HashSet<&str> =
+                            r.players.iter().filter_map(|p| p.uniq.as_deref()).collect();
+                        let extras: Vec<Player> = db
+                            .players
+                            .iter()
+                            .filter(|sp| sp.uniq.as_deref().is_some_and(|u| uniqs.contains(u)))
+                            .map(|sp| sp.to_player())
+                            .collect();
+                        fill_save_extras(&mut r.players, &extras, false);
+                    }
+                    let count = r.players.len();
+                    let club = r.club.clone();
+                    replace_squad(
+                        this,
+                        r.players,
+                        l(lang, "FM ao vivo (ponte)", "FM live (bridge)").to_string(),
+                        Some(club.clone()),
+                        cx,
+                    );
+                    this.state.persist();
+                    let suffix = if club.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", club)
+                    };
+                    this.state.set_toast(
+                        match lang {
+                            Lang::Pt => format!("Plantel atualizado do FM{}: {} jogadores.", suffix, count),
+                            Lang::En => format!("Squad refreshed from FM{}: {} players.", suffix, count),
+                        },
+                        ToastKind::Success,
+                    );
+                }
+                (Ok(_), person_ids) => {
+                    this.state.bridge_person_ids.extend(person_ids);
+                    this.state.set_toast(
+                        l(
+                            lang,
+                            "Nenhum jogador com atributos foi lido do FM.",
+                            "No players with attributes were read from FM.",
+                        ),
+                        ToastKind::Warn,
+                    );
+                }
+                (Err(err), _) => {
+                    this.state.set_toast(err.to_string(), ToastKind::Error);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Fetches the next scheduled opponent from FM27 via `FmbClient::next_opponent` and matches
+/// player `unique_id`s against the loaded Scouting DB.
+pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    app.state.set_busy(
+        l(
+            lang,
+            "A procurar o próximo adversário no FM…",
+            "Finding the next opponent in FM…",
+        ),
+        Some(0.4),
+    );
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let mut client = BackendBridgeTransport::client(lang);
+                let next_res = client.next_opponent();
+                let person_ids = client.person_id_cache().clone();
+                (next_res, person_ids)
+            })
+            .await;
+
+        let _ = this.update(cx, |this, cx| {
+            this.state.clear_busy();
+            let lang = this.state.lang;
+            match res {
+                (Ok(None), person_ids) => {
+                    this.state.bridge_person_ids.extend(person_ids);
+                    this.state.set_toast(
+                        l(
+                            lang,
+                            "O FM não tem um próximo jogo marcado.",
+                            "FM has no next match scheduled.",
+                        ),
+                        ToastKind::Warn,
+                    );
+                }
+                (Ok(Some(nx)), person_ids) => {
+                    this.state.bridge_person_ids.extend(person_ids);
+                    let Some(db) = &this.state.scout_db else {
+                        this.state.set_toast(
+                            format!(
+                                "{}: {} — {}",
+                                l(lang, "Próximo adversário detetado", "Next opponent detected"),
+                                nx.name,
+                                l(
+                                    lang,
+                                    "carregue a base de dados em Prospeção primeiro (ou importe o CSV deles).",
+                                    "load the Scouting database first (or import their CSV)."
+                                )
+                            ),
+                            ToastKind::Warn,
+                        );
+                        cx.notify();
+                        return;
+                    };
+                    let by_uid: HashMap<&str, usize> = db
+                        .players
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, p)| p.uniq.as_deref().map(|u| (u, i)))
+                        .collect();
+                    let matched: Vec<Player> = nx
+                        .uniqs
+                        .iter()
+                        .filter_map(|u| by_uid.get(u.as_str()).copied())
+                        .map(|idx| {
+                            let mut p = db.players[idx].to_player();
+                            p.club = Some(nx.name.clone());
+                            p.meta.club = Some(nx.name.clone());
+                            p
+                        })
+                        .collect();
+                    if matched.len() < 11 {
+                        this.state.set_toast(
+                            match lang {
+                                Lang::Pt => format!(
+                                    "Só encontrei {} jogadores do {} na base de dados do save.",
+                                    matched.len(),
+                                    nx.name
+                                ),
+                                Lang::En => format!(
+                                    "Only found {} {} players in the save database.",
+                                    matched.len(),
+                                    nx.name
+                                ),
+                            },
+                            ToastKind::Warn,
+                        );
+                    } else {
+                        let count = matched.len();
+                        this.state.opponent = matched;
+                        this.state.opponent_source = format!(
+                            "{}{}",
+                            nx.name,
+                            l(lang, " (próximo jogo, do FM)", " (next match, from FM)")
+                        );
+                        this.state.persist();
+                        this.state.set_toast(
+                            match lang {
+                                Lang::Pt => format!("Próximo adversário: {} ({} jogadores).", nx.name, count),
+                                Lang::En => format!("Next opponent: {} ({} players).", nx.name, count),
+                            },
+                            ToastKind::Success,
+                        );
+                    }
+                }
+                (Err(err), _) => {
+                    this.state.set_toast(err.to_string(), ToastKind::Error);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Loads the deterministic 22-player sample squad into `app.state.squad` and auto-picks the XI.
+pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    let lang = app.state.lang;
+    let ps = make_sample_squad();
+    app.state.squad = ps;
+    app.training_ui.live_te = None;
+    app.state.squad_source = l(lang, "exemplo (fictício)", "sample (fictional)").to_string();
+    app.state.my_club.clear();
+    auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
+    sync_animated_pitch(app, cx);
+    app.state.persist();
+    app.state.set_toast(
+        l(
+            lang,
+            "Plantel de exemplo carregado (22 jogadores fictícios).",
+            "Sample squad loaded (22 fictional players).",
+        ),
+        ToastKind::Success,
+    );
+    cx.notify();
+}
+
+

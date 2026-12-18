@@ -6,6 +6,22 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+/// Typed errors returned by [`StateStore`] and legacy backup importers.
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid JSON: {0}")]
+    InvalidJson(#[from] serde_json::Error),
+    #[error("Backup file must be a JSON object")]
+    ExpectedObject,
+    #[error("Unsupported backup format: {0}")]
+    UnsupportedFormat(String),
+    #[error("Unrecognized FM27 Tactical Architect / fm27tb.v1 backup JSON")]
+    UnrecognizedBackup,
+}
 
 /// Returns the OS-appropriate persistent config/state directory for FM27 Tactical Architect.
 pub fn app_data_dir() -> PathBuf {
@@ -65,39 +81,37 @@ impl StateStore {
         &self.path
     }
 
-    pub fn load_raw(&self) -> Result<Option<Value>, String> {
+    pub fn load_raw(&self) -> Result<Option<Value>, StorageError> {
         if !self.path.is_file() {
             return Ok(None);
         }
-        let text = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        let val: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(&self.path)?;
+        let val: Value = serde_json::from_str(&text)?;
         Ok(Some(val))
     }
 
-    pub fn save_raw(&self, val: &Value) -> Result<(), String> {
+    pub fn save_raw(&self, val: &Value) -> Result<(), StorageError> {
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string_pretty(val)?;
         let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        fs::write(&tmp, json)?;
         fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = fs::remove_file(&tmp);
-            e.to_string()
+            StorageError::Io(e)
         })
     }
 
-    pub fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, String> {
+    pub fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, StorageError> {
         match self.load_raw()? {
-            Some(val) => serde_json::from_value(val)
-                .map(Some)
-                .map_err(|e| e.to_string()),
+            Some(val) => Ok(Some(serde_json::from_value(val)?)),
             None => Ok(None),
         }
     }
 
-    pub fn save<T: Serialize>(&self, data: &T) -> Result<(), String> {
-        let val = serde_json::to_value(data).map_err(|e| e.to_string())?;
+    pub fn save<T: Serialize>(&self, data: &T) -> Result<(), StorageError> {
+        let val = serde_json::to_value(data)?;
         self.save_raw(&val)
     }
 }
@@ -112,11 +126,9 @@ pub enum LegacyBackup {
 }
 
 /// Parses a legacy `.fm27tb.json` backup or raw `fm27tb.v1` JSON snapshot.
-pub fn parse_legacy_backup(json_text: &str) -> Result<LegacyBackup, String> {
-    let val: Value = serde_json::from_str(json_text).map_err(|e| format!("JSON inválido: {}", e))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| "Ficheiro de cópia deve ser um objeto JSON".to_string())?;
+pub fn parse_legacy_backup(json_text: &str) -> Result<LegacyBackup, StorageError> {
+    let val: Value = serde_json::from_str(json_text)?;
+    let obj = val.as_object().ok_or(StorageError::ExpectedObject)?;
 
     if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
         match kind {
@@ -129,7 +141,7 @@ pub fn parse_legacy_backup(json_text: &str) -> Result<LegacyBackup, String> {
                 return Ok(LegacyBackup::FullState(state));
             }
             other => {
-                return Err(format!("Formato de cópia não suportado: {}", other));
+                return Err(StorageError::UnsupportedFormat(other.to_string()));
             }
         }
     }
@@ -143,12 +155,12 @@ pub fn parse_legacy_backup(json_text: &str) -> Result<LegacyBackup, String> {
         return Ok(LegacyBackup::FullState(val));
     }
 
-    Err("JSON não reconhecido como cópia FM27 Tactical Architect / fm27tb.v1".into())
+    Err(StorageError::UnrecognizedBackup)
 }
 
 /// Reads and parses a legacy `.fm27tb.json` / `fm27tb.v1` file from disk.
-pub fn import_legacy_file(path: &Path) -> Result<LegacyBackup, String> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+pub fn import_legacy_file(path: &Path) -> Result<LegacyBackup, StorageError> {
+    let text = fs::read_to_string(path)?;
     parse_legacy_backup(&text)
 }
 

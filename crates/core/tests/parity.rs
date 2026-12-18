@@ -382,7 +382,7 @@ fn parity_04_templates_applied_valid_and_audited() {
             let def = ti_by_key(k).unwrap();
             assert!(v < def.opts.len());
         }
-        let au = audit_tactic(&tac, &[], Lang::En);
+        let au = audit_tactic(&tac, &[], ta_core::types::FitMode::Pure, Lang::En);
         assert!(au.overall <= 100);
     }
 }
@@ -619,7 +619,7 @@ fn parity_12_14_17_19_23_engine_insights_synergy_and_partial_csv() {
 
     // #12 insights
     let mut tac = tactic_from_template(&TEMPLATES[0]);
-    auto_pick_xi(&mut tac, &me);
+    auto_pick_xi(&mut tac, &me, ta_core::types::FitMode::Pure);
     for s in &tac.slots {
         let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
         let grp = slot_info(&tac.ip_form, &s.ip_code).unwrap().group;
@@ -639,15 +639,15 @@ fn parity_12_14_17_19_23_engine_insights_synergy_and_partial_csv() {
         .iter()
         .any(|r| r.pi == "Attack the Defensive Line"));
 
-    let rep = opponent_report(&tac, &me, &them, Lang::En);
+    let rep = opponent_report(&tac, &me, &them, ta_core::types::FitMode::Pure, Lang::En);
     assert_eq!(rep.them.len(), 11);
     assert_eq!(rep.sectors.len(), 9);
     assert_eq!(rep.dangers.len(), 3);
-    assert!(opponent_report(&tac, &[], &them, Lang::En)
+    assert!(opponent_report(&tac, &[], &them, ta_core::types::FitMode::Pure, Lang::En)
         .sectors
         .iter()
         .all(|s| s.us_val.is_none()));
-    assert_eq!(bench_and_successors(&tac, &me).len(), 11);
+    assert_eq!(bench_and_successors(&tac, &me, ta_core::types::FitMode::Pure).len(), 11);
     assert_eq!(majority_club(&me).club.as_deref(), Some("Clube"));
     assert_eq!(surname("Kevin De Bruyne"), "De Bruyne");
 
@@ -657,7 +657,7 @@ fn parity_12_14_17_19_23_engine_insights_synergy_and_partial_csv() {
         let opp_slice = opp.map(Vec::as_slice).unwrap_or(&empty);
         for tp in &TEMPLATES {
             let t = tactic_from_template(tp);
-            let plan = set_piece_plan(&t, mine, opp_slice, Lang::En).unwrap();
+            let plan = set_piece_plan(&t, mine, opp_slice, ta_core::types::FitMode::Pure, Lang::En).unwrap();
             let a_ids: HashSet<&str> = plan.attack.iter().map(|r| r.player_id.as_str()).collect();
             let d_ids: HashSet<&str> = plan.defend.iter().map(|r| r.player_id.as_str()).collect();
             assert_eq!(a_ids.len(), plan.attack.len());
@@ -729,11 +729,11 @@ fn parity_12_14_17_19_23_engine_insights_synergy_and_partial_csv() {
     assert_eq!(ps.len(), 16);
     for tp in &TEMPLATES {
         let mut t = tactic_from_template(tp);
-        auto_pick_xi(&mut t, &ps);
-        let au = audit_tactic(&t, &ps, Lang::En);
+        auto_pick_xi(&mut t, &ps, ta_core::types::FitMode::Pure);
+        let au = audit_tactic(&t, &ps, ta_core::types::FitMode::Pure, Lang::En);
         let _ = training_plan(&t, &ps, &au, Lang::En);
     }
-    assert_eq!(suggest_tactics(&ps, Lang::En).len(), 8);
+    assert_eq!(suggest_tactics(&ps, ta_core::types::FitMode::Pure, Lang::En).len(), 8);
 }
 
 // ============================================================================
@@ -778,8 +778,8 @@ fn parity_15_generator_3_squads_x_3_expectations() {
             if ex == Expectation::Low {
                 assert_eq!(res.main.tactic.ment, Mentality::Cautious);
             }
-            assert_eq!(depth_chart(&res.main.tactic, &ps, 3).len(), 11);
-            let _ = weak_spots(&res.main.tactic, &ps);
+            assert_eq!(depth_chart(&res.main.tactic, &ps, 3, ta_core::types::FitMode::Pure).len(), 11);
+            let _ = weak_spots(&res.main.tactic, &ps, ta_core::types::FitMode::Pure);
         }
     }
 }
@@ -835,7 +835,7 @@ fn parity_20_game_plans_3_squads_x_5_scenarios() {
         .tactic;
 
         for kind in GameStateKind::ALL {
-            let plan = game_plan(&base, &ps, kind, &opp, Lang::En);
+            let plan = game_plan(&base, &ps, kind, &opp, ta_core::types::FitMode::Pure, Lang::En);
             for s in &plan.tactic.slots {
                 let a = slot_info(&plan.tactic.ip_form, &s.ip_code).unwrap();
                 let b = slot_info(&plan.tactic.oop_form, &s.oop_code).unwrap();
@@ -909,7 +909,7 @@ fn parity_21_scouting_columns_5k_presets_filters_and_100k_benchmark() {
 
     let squad = parse_squad(&read_fixture_text("fmsave_players.csv"), Lang::En).players;
     let mut tac = tactic_from_template(&TEMPLATES[0]);
-    auto_pick_xi(&mut tac, &squad);
+    auto_pick_xi(&mut tac, &squad, ta_core::types::FitMode::Pure);
     let ctx = ScoutContext {
         date: Some(&date),
         my_club: Some(""),
@@ -983,7 +983,7 @@ fn parity_21_scouting_columns_5k_presets_filters_and_100k_benchmark() {
     }));
 
     let star_p = db.players.iter().find(|x| x.ca.unwrap_or(0) > 150).unwrap();
-    let gain = best_gain(star_p, &tac, &squad).unwrap();
+    let gain = best_gain(star_p, &tac, &squad, ta_core::types::FitMode::Pure).unwrap();
     assert!(!gain.code.is_empty());
 
     // 100k-player benchmark
@@ -1404,10 +1404,10 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
 
     for tp in &TEMPLATES {
         let mut tac = tactic_from_template(tp);
-        auto_pick_xi(&mut tac, &me);
+        auto_pick_xi(&mut tac, &me, ta_core::types::FitMode::Pure);
 
         // Audit findings
-        let au = audit_tactic(&tac, &me, Lang::En);
+        let au = audit_tactic(&tac, &me, ta_core::types::FitMode::Pure, Lang::En);
         check("audit:cx_level", &au.complexity.level);
         for (lbl, _) in &au.complexity.parts {
             check("audit:cx_part", lbl);
@@ -1452,7 +1452,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
         }
 
         // Set pieces
-        let sp = set_piece_plan(&tac, &me, &them, Lang::En).unwrap();
+        let sp = set_piece_plan(&tac, &me, &them, ta_core::types::FitMode::Pure, Lang::En).unwrap();
         check("sp:system", &sp.system);
         for r in sp.attack.iter().chain(sp.defend.iter()) {
             check("sp:label", &r.label);
@@ -1465,7 +1465,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
 
     // PIs & opponent report
     let mut tac0 = tactic_from_template(&TEMPLATES[0]);
-    auto_pick_xi(&mut tac0, &me);
+    auto_pick_xi(&mut tac0, &me, ta_core::types::FitMode::Pure);
     for s in &tac0.slots {
         let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
         let grp = slot_info(&tac0.ip_form, &s.ip_code).unwrap().group;
@@ -1473,7 +1473,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
             check("pi:rec", &rec.why);
         }
     }
-    let orep = opponent_report(&tac0, &me, &them, Lang::En);
+    let orep = opponent_report(&tac0, &me, &them, ta_core::types::FitMode::Pure, Lang::En);
     for s in &orep.sectors {
         check("opp:sector", &t(Lang::En, s.name_pt));
     }
@@ -1494,7 +1494,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
         check(&format!("gen:ti:{k}"), why);
     }
     for kind in GameStateKind::ALL {
-        let gp = game_plan(&gen_res.main.tactic, &me, kind, &them, Lang::En);
+        let gp = game_plan(&gen_res.main.tactic, &me, kind, &them, ta_core::types::FitMode::Pure, Lang::En);
         check("gp:title", &gp.title);
         check("gp:desc", &gp.desc);
         for ch in &gp.changes {
