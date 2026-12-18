@@ -12,7 +12,7 @@ use crate::data::{
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::insights::sp_aerial;
-use crate::engine::scoring::{complexity_of, foot_factor, pos_factor, role_score, slot_score};
+use crate::engine::scoring::{complexity_of, foot_factor, role_score, slot_pos_factor, slot_score};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
@@ -95,22 +95,22 @@ impl<'a> Scorer<'a> {
     fn new(players: &'a [Player]) -> Self {
         Self {
             players,
-            cache: vec![f64::NAN; players.len() * ROLES.len()],
+            cache: vec![f64::NAN; players.len() * ROLES.len() * PosGroup::COUNT],
         }
     }
 
-    fn rs(&mut self, pi: usize, role: &'static Role) -> f64 {
+    fn rs(&mut self, pi: usize, role: &'static Role, group: PosGroup) -> f64 {
         let Some(ri) = role_index(role) else {
-            return role_score(&self.players[pi], role)
+            return role_score(&self.players[pi], role, group)
                 .map(|rf| rf.score as f64)
                 .unwrap_or(0.0);
         };
-        let idx = pi * ROLES.len() + ri;
+        let idx = (pi * ROLES.len() + ri) * PosGroup::COUNT + group as usize;
         let cached = self.cache[idx];
         if !cached.is_nan() {
             return cached;
         }
-        let v = role_score(&self.players[pi], role)
+        let v = role_score(&self.players[pi], role, group)
             .map(|rf| rf.score as f64)
             .unwrap_or(0.0);
         self.cache[idx] = v;
@@ -126,8 +126,8 @@ impl<'a> Scorer<'a> {
         ro: &'static Role,
     ) -> f64 {
         let p = &self.players[pi];
-        let base = self.rs(pi, ri) * 0.55 + self.rs(pi, ro) * 0.45;
-        let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
+        let base = self.rs(pi, ri, a.group) * 0.55 + self.rs(pi, ro, b.group) * 0.45;
+        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
         let ff = foot_factor(p, a, ri) as f64;
         base * pf * ff
     }
@@ -386,13 +386,13 @@ pub fn generate_tactic(
             for (pi, p) in players.iter().enumerate() {
                 let bi = ip_roles
                     .iter()
-                    .map(|r| scorer.rs(pi, r))
+                    .map(|r| scorer.rs(pi, r, a.group))
                     .fold(0.0f64, f64::max);
                 let bo = op_roles
                     .iter()
-                    .map(|r| scorer.rs(pi, r))
+                    .map(|r| scorer.rs(pi, r, b.group))
                     .fold(0.0f64, f64::max);
-                let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
+                let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                 let bp = (bi * 0.55 + bo * 0.45) * pf;
                 best_table[si][pi] = bp;
                 let must_pen = if must.contains(p.id.as_str()) {
@@ -529,14 +529,13 @@ pub fn generate_tactic(
                         let p = &players[pi];
                         let bi = ip_roles
                             .iter()
-                            .map(|r| scorer.rs(pi, r) * foot_factor(p, &a, r) as f64)
+                            .map(|r| scorer.rs(pi, r, a.group) * foot_factor(p, &a, r) as f64)
                             .fold(0.0f64, f64::max);
                         let bo = oop_roles
                             .iter()
-                            .map(|r| scorer.rs(pi, r))
+                            .map(|r| scorer.rs(pi, r, b.group))
                             .fold(0.0f64, f64::max);
-                        let pf = pos_factor(p, a.group, a.side)
-                            .min(pos_factor(p, b.group, b.side)) as f64;
+                        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                         ((bi * 0.55 + bo * 0.45) * pf, pi)
                     })
                     .collect();

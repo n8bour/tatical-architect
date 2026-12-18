@@ -1182,7 +1182,7 @@ pub fn best_roles(
         }
         for r in roles_for(g, phase, None, g == PosGroup::Dc) {
             if seen.insert(r.id) {
-                let sc = role_score(p, r).map(|f| f.score).unwrap_or(0);
+                let sc = role_score(p, r, g).map(|f| f.score).unwrap_or(0);
                 out.push((g, r, sc));
             }
         }
@@ -1416,7 +1416,7 @@ pub fn scout_filter(
             }
             for m in &mut matches {
                 m.role_score = Some(
-                    role_score(&db.players[m.index], role)
+                    role_score(&db.players[m.index], role, role.groups[0])
                         .map(|rf| rf.score)
                         .unwrap_or(0),
                 );
