@@ -3455,8 +3455,8 @@ fn render_mentoring_card(
                     "{}: {}",
                     l(
                         lang,
-                        "Veteranos excluídos por baixa Determinação ou Profissionalismo",
-                        "Veterans excluded for low Determination or Professionalism",
+                        "Veteranos excluídos por baixa Determinação, Profissionalismo ou Controvérsia alta",
+                        "Veterans excluded for low Determination, low Professionalism or high Controversy",
                     ),
                     plan.unsafe_mentors.join(", ")
                 )),
