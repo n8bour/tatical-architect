@@ -39,10 +39,10 @@ pub enum TrainingCmd {
     SeasonScan,
     /// Suggest friendly days to book by hand (read-only): 1-8 friendlies, 2-10 days apart.
     Friendlies {
-        #[arg(long, default_value_t = 3)]
-        count: usize,
-        #[arg(long, default_value_t = 4)]
-        gap: i64,
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=8))]
+        count: u8,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(2..=10))]
+        gap: u8,
     },
 
     /// Set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) (WRITES).
@@ -356,10 +356,10 @@ fn weeks(ctx: &mut Ctx, date: &str, count: u16) -> Result<()> {
     Ok(())
 }
 
-fn friendlies(ctx: &mut Ctx, count: usize, gap: i64) -> Result<()> {
+fn friendlies(ctx: &mut Ctx, count: u8, gap: u8) -> Result<()> {
     let c = ctx.context()?;
     let scan = ctx.fmb.read_season_fixtures(c)?;
-    let (days, missing) = suggest_friendly_days(&scan, count, gap);
+    let (days, missing) = suggest_friendly_days(&scan, count.into(), gap.into());
     for day in &days {
         println!("{day}");
     }
