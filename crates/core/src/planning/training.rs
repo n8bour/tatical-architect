@@ -538,22 +538,6 @@ fn rest_intensity_label(intensity_id: i32) -> &'static str {
     }
 }
 
-fn squad_avg_attr(players: &[Player], attr: Attr, default: f32) -> f32 {
-    let mut sum = 0.0_f32;
-    let mut n = 0_usize;
-    for p in players {
-        if let Some(v) = p.attr(attr) {
-            sum += v;
-            n += 1;
-        }
-    }
-    if n > 0 {
-        sum / n as f32
-    } else {
-        default
-    }
-}
-
 fn squad_avg_hid(players: &[Player], key: &str, default: f32) -> f32 {
     let mut sum = 0.0_f32;
     let mut n = 0_usize;
@@ -570,103 +554,47 @@ fn squad_avg_hid(players: &[Player], key: &str, default: f32) -> f32 {
     }
 }
 
+/// FM27 rest rule (ZaZ's schedules, FMPortugal training guide): Double Intensity for players in
+/// good or excellent condition, no pitch or gym work below that. Training injuries are only rolled
+/// on training days, and FM27's training load is low enough to train hard at good condition.
+/// The one exception: an extreme pressing/tempo tactic with an injury-prone squad caps at Normal.
 fn build_rest_rules(tactic: &Tactic, players: &[Player], lang: Lang) -> Vec<RestConditionRule> {
     let trigger = ti_val(tactic, "trigger") as i32;
     let tempo = ti_val(tactic, "tempo") as i32;
     let def_trans = ti_val(tactic, "def_trans");
-    let demand_score = (trigger - 2) + (tempo - 2) + if def_trans == 2 { 1 } else { 0 };
+    let demand_score = (trigger - 2) + (tempo - 2) + i32::from(def_trans == 2);
+    let fragile = demand_score >= 3 && squad_avg_hid(players, "inj", 10.0) >= 12.5;
 
-    let avg_sta = squad_avg_attr(players, Attr::Sta, 12.0);
-    let avg_inj = squad_avg_hid(players, "inj", 10.0);
-    let demanding = demand_score >= 2 || avg_sta < 11.5 || avg_inj >= 12.0;
-
-    let tier1_id = if demand_score >= 1 || avg_inj >= 11.5 || avg_sta < 12.0 {
-        0
-    } else {
-        1
-    };
-    let tier2_id = if demanding { 1 } else { 2 };
-    let tier4_id = if demand_score >= 3 && avg_inj >= 12.5 {
-        2
-    } else {
-        3
-    };
-
-    let spec = [
-        (
-            0,
-            0,
-            l(
-                lang,
-                "Condição muito baixa: proteção total contra lesões e fadiga.",
-                "Very low condition: full protection against fatigue and muscle injuries.",
-            )
-            .to_string(),
-        ),
-        (
-            1,
-            tier1_id,
-            if tier1_id == 0 {
-                l(
-                    lang,
-                    "Condição baixa com exigência física/pressing alta: descanso completo.",
-                    "Low condition under high pressing/tempo or fragile squad: no pitch or gym work.",
-                )
-            } else {
-                l(
-                    lang,
-                    "Condição baixa com exigência moderada: meia intensidade para recuperar ritmo.",
-                    "Low condition under moderate tactical load: half intensity to restore sharpness.",
-                )
-            }
-            .to_string(),
-        ),
+    let rest = l(
+        lang,
+        "Abaixo de boa condição: sem treino de campo nem ginásio (as lesões de treino só se sorteiam em dias de treino).",
+        "Below good condition: no pitch or gym work (training injuries are only rolled on training days).",
+    );
+    let (fit_id, fit_reason) = if fragile {
         (
             2,
-            tier2_id,
-            if tier2_id == 1 {
-                l(
-                    lang,
-                    "Condição média com tática exigente ou resistência reduzida: meia intensidade.",
-                    "Moderate condition with demanding pressing/tempo or lower stamina: half intensity.",
-                )
-            } else {
-                l(
-                    lang,
-                    "Condição média com carga tática controlada: intensidade normal.",
-                    "Moderate condition with controlled tactical demand: normal intensity.",
-                )
-            }
-            .to_string(),
-        ),
+            l(
+                lang,
+                "Boa condição, mas pressão extrema e plantel propenso a lesões: manter normal.",
+                "Good condition, but extreme pressing with an injury-prone squad: cap at normal.",
+            ),
+        )
+    } else {
         (
             3,
-            2,
             l(
                 lang,
-                "Boa condição física: trabalho normal sem desgaste excessivo.",
-                "Good condition: normal training intensity without excessive fatigue.",
-            )
-            .to_string(),
-        ),
-        (
-            4,
-            tier4_id,
-            if tier4_id == 3 {
-                l(
-                    lang,
-                    "Condição máxima: dupla intensidade para maximizar a evolução.",
-                    "Peak condition: double intensity to maximize attribute development.",
-                )
-            } else {
-                l(
-                    lang,
-                    "Condição máxima mas pressão extrema e plantel frágil: manter normal.",
-                    "Peak condition but extreme pressing with injury-prone squad: cap at normal.",
-                )
-            }
-            .to_string(),
-        ),
+                "Boa ou excelente condição: dupla intensidade, como nos planos de ZaZ para o FM27.",
+                "Good or excellent condition: double intensity, as in ZaZ's FM27 schedules.",
+            ),
+        )
+    };
+    let spec = [
+        (0, 0, rest),
+        (1, 0, rest),
+        (2, 0, rest),
+        (3, fit_id, fit_reason),
+        (4, fit_id, fit_reason),
     ];
 
     spec.into_iter()
@@ -674,7 +602,7 @@ fn build_rest_rules(tactic: &Tactic, players: &[Player], lang: Lang) -> Vec<Rest
             tier,
             intensity_id,
             intensity_label: rest_intensity_label(intensity_id),
-            reason,
+            reason: reason.to_string(),
         })
         .collect()
 }
@@ -2294,7 +2222,8 @@ mod tests {
             assert_eq!(plan.rest_rules.len(), 5);
             for (idx, rr) in plan.rest_rules.iter().enumerate() {
                 assert_eq!(rr.tier, idx as i32);
-                assert!((0..=3).contains(&rr.intensity_id));
+                let expected = if idx < 3 { 0..=0 } else { 2..=3 };
+                assert!(expected.contains(&rr.intensity_id), "tier {idx}");
             }
         }
 
