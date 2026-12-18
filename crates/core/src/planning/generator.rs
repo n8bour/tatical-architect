@@ -12,7 +12,7 @@ use crate::data::{
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::insights::sp_aerial;
-use crate::engine::scoring::{complexity_of, foot_factor, pos_factor, role_score, slot_score};
+use crate::engine::scoring::{complexity_of, foot_factor, role_score, slot_pos_factor, slot_score};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
@@ -127,7 +127,7 @@ impl<'a> Scorer<'a> {
     ) -> f64 {
         let p = &self.players[pi];
         let base = self.rs(pi, ri) * 0.55 + self.rs(pi, ro) * 0.45;
-        let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
+        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
         let ff = foot_factor(p, a, ri) as f64;
         base * pf * ff
     }
@@ -392,7 +392,7 @@ pub fn generate_tactic(
                     .iter()
                     .map(|r| scorer.rs(pi, r))
                     .fold(0.0f64, f64::max);
-                let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
+                let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                 let bp = (bi * 0.55 + bo * 0.45) * pf;
                 best_table[si][pi] = bp;
                 let must_pen = if must.contains(p.id.as_str()) {
@@ -535,8 +535,7 @@ pub fn generate_tactic(
                             .iter()
                             .map(|r| scorer.rs(pi, r))
                             .fold(0.0f64, f64::max);
-                        let pf = pos_factor(p, a.group, a.side)
-                            .min(pos_factor(p, b.group, b.side)) as f64;
+                        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                         ((bi * 0.55 + bo * 0.45) * pf, pi)
                     })
                     .collect();

@@ -52,10 +52,12 @@ pub fn role_score(p: &impl AttrLookup, role: &Role) -> Option<RoleFit> {
 /// attributes (ME weight x role relevance 1.35 key / 1.1 preferred / 0.75 other), mapped from
 /// `[12 - 8, 12 + 8]` to `[-12, +12]`. Missing attributes are skipped; 0 when none are known.
 fn me_bonus(p: &impl AttrLookup, role: &Role) -> f32 {
-    let is_gk = role.groups.contains(&PosGroup::Gk);
+    let Some(&group) = role.groups.first() else {
+        return 0.0;
+    };
     let mut num = 0.0_f32;
     let mut den = 0.0_f32;
-    for spec in me_weights_for(is_gk) {
+    for spec in me_weights_for(group) {
         let Some(v) = p.attr(spec.attr) else { continue };
         let relevance = if role.key.contains(&spec.attr) {
             1.35
@@ -65,7 +67,7 @@ fn me_bonus(p: &impl AttrLookup, role: &Role) -> f32 {
             0.75
         };
         let w = spec.weight * relevance;
-        num += v.clamp(1.0, 20.0) * w;
+        num += spec.curve.apply(v.clamp(1.0, 20.0)) * w;
         den += w;
     }
     if den == 0.0 {
@@ -161,6 +163,18 @@ pub fn pos_factor(p: &impl AttrLookup, group: PosGroup, side: Side) -> f32 {
     0.6
 }
 
+/// Share of the out-of-possession familiarity loss that counts. FM27 tests (DeliciousFM,
+/// harvestgreen22, Dec 2026): a rating of 1 out of possession only cost 0.3–0.6 points, in
+/// possession only 2–3, both 5–6. So the in-possession position drives the factor.
+const OOP_POS_SHARE: f32 = 0.1;
+
+/// Positional familiarity for a slot that plays `ip` in possession and `oop` out of possession.
+pub fn slot_pos_factor(p: &impl AttrLookup, ip: (PosGroup, Side), oop: (PosGroup, Side)) -> f32 {
+    let ip_pf = pos_factor(p, ip.0, ip.1);
+    let oop_pf = pos_factor(p, oop.0, oop.1);
+    (ip_pf - OOP_POS_SHARE * (1.0 - oop_pf)).max(0.0)
+}
+
 /// Preferred-foot multiplier for wide slots (inverted roles prefer opposite foot, wide roles prefer same foot).
 pub fn foot_factor(p: &impl AttrLookup, slot: &SlotMeta, role: &Role) -> f32 {
     if !slot.group.is_wide_group() || !matches!(slot.side, Side::L | Side::R) {
@@ -201,7 +215,7 @@ pub fn slot_score(p: &impl AttrLookup, t: &Tactic, slot: &SlotAssignment) -> u8 
         (None, Some(o)) => o.score as f32,
         (None, None) => return 0,
     };
-    let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side));
+    let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side));
     let ff = ip_role.map(|r| foot_factor(p, &a, r)).unwrap_or(1.0);
     (base * pf * ff).round().clamp(0.0, 100.0) as u8
 }
