@@ -6,11 +6,12 @@ use crate::data::{attr_name, l, role_by_id, ti_val};
 use crate::engine::scoring::{slot_score, training_plan};
 use crate::types::{
     AdditionalFocusSpec, Attr, AttrLookup, AuditReport, BridgeCalendarDay, BridgeCoachAssignments,
-    BridgeCoachEntry, BridgeFmSchedule, BridgeSeasonFixture, CalendarSlotEdit, CoachAssignmentPlan,
-    CoachCategoryChange, IndividualTrainingRec, Lang, LiveTacticalEffectiveness, MentoringGroupRec,
-    MentoringMember, OptimizedTrainingPlan, Player, PosGroup, RestConditionRule, Role,
-    ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules, SeasonWeekPlan, SlotAssignment,
-    Tactic, TrainingAreaPriority, TrainingIntensity, TrainingScheduleTemplate, TrainingSessionSpec,
+    BridgeCoachEntry, BridgeFmSchedule, BridgeSeasonFixture, BridgeSeasonScan, CalendarSlotEdit,
+    CoachAssignmentPlan, CoachCategoryChange, IndividualTrainingRec, Lang,
+    LiveTacticalEffectiveness, MentoringGroupRec, MentoringMember, OptimizedTrainingPlan, Player,
+    PosGroup, RestConditionRule, Role, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
+    SeasonWeekPlan, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity,
+    TrainingScheduleTemplate, TrainingSessionSpec,
     WeeklyDayPlan,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1332,6 +1333,113 @@ pub fn optimize_coach_assignments(
         total_categories,
         notes,
     }
+}
+
+/// Friendly days to arrange by hand in FM, after FMGHub Friendly Planner's rules (FMPortugal):
+/// spread `count` friendlies (1–8) from a few training days after `today` up to the first
+/// competitive match (or six weeks), at least `min_gap` days (2–10) apart and from existing
+/// friendlies, never on or next to a competitive match day, preferring Saturday, then Sunday and
+/// Wednesday. Returns the chosen days and how many did not fit.
+pub fn suggest_friendly_days(
+    scan: &BridgeSeasonScan,
+    count: usize,
+    min_gap: i64,
+) -> (Vec<String>, usize) {
+    const LEAD_DAYS: i64 = 3;
+    const WINDOW_DAYS: i64 = 42;
+    let (count, min_gap) = (count.clamp(1, 8), min_gap.clamp(2, 10));
+    let day_of = |s: &str| parse_ymd(s).map(|(y, m, d)| ymd_to_days(y, m, d));
+    let Some(today) = day_of(&scan.current_date) else {
+        return (Vec::new(), count);
+    };
+    let days = |friendly: bool| -> Vec<i64> {
+        scan.fixtures
+            .iter()
+            .filter(|f| f.is_friendly == friendly)
+            .filter_map(|f| day_of(&f.date))
+            .collect()
+    };
+    let (competitive, taken) = (days(false), days(true));
+    let start = today + LEAD_DAYS;
+    let end = competitive
+        .iter()
+        .copied()
+        .filter(|&d| d >= today)
+        .min()
+        .unwrap_or(today + WINDOW_DAYS)
+        .min(today + WINDOW_DAYS);
+    if end <= start + 1 {
+        return (Vec::new(), count);
+    }
+    let mut chosen = spread_friendlies(start, end, count, min_gap, &competitive, taken);
+    chosen.sort_unstable();
+    let missing = count - chosen.len();
+    let dates = chosen
+        .into_iter()
+        .map(|d| {
+            let (y, m, dd) = days_to_ymd(d);
+            format_ymd(y, m, dd)
+        })
+        .collect();
+    (dates, missing)
+}
+
+/// Pick up to `count` days in `start..end`, at least `min_gap` from each other and from `taken`,
+/// one per equal-width bucket (Saturday first), then any free day left in the window. A day is
+/// only accepted if the friendlies still to place can fit after it.
+fn spread_friendlies(
+    start: i64,
+    end: i64,
+    count: usize,
+    min_gap: i64,
+    competitive: &[i64],
+    mut taken: Vec<i64>,
+) -> Vec<i64> {
+    let free = |d: i64, taken: &[i64]| {
+        competitive.iter().all(|&c| (d - c).abs() > 1)
+            && taken.iter().all(|&t| (d - t).abs() >= min_gap)
+    };
+    let preference = |d: i64| match weekday_mon0_from_days(d) {
+        5 => 0,
+        6 => 1,
+        2 => 2,
+        _ => 3,
+    };
+    // Earliest-first packing is optimal for "do `remaining` more days fit around `taken`?".
+    let fits = |taken: &[i64], remaining: usize| {
+        let mut taken = taken.to_vec();
+        (0..remaining).all(|_| match (start..end).find(|&d| free(d, &taken)) {
+            Some(d) => {
+                taken.push(d);
+                true
+            }
+            None => false,
+        })
+    };
+    let best = |lo: i64, hi: i64, taken: &[i64], remaining: usize| {
+        (lo..hi)
+            .filter(|&d| free(d, taken))
+            .filter(|&d| fits(&[taken, &[d]].concat(), remaining))
+            .min_by_key(|&d| (preference(d), d))
+    };
+    let (span, n) = (end - start, count as i64);
+    let mut chosen = Vec::new();
+    for i in 0..n {
+        let (lo, hi) = (start + span * i / n, start + span * (i + 1) / n);
+        let remaining = count - chosen.len() - 1;
+        if let Some(d) = best(lo, hi.max(lo + 1), &taken, remaining) {
+            taken.push(d);
+            chosen.push(d);
+        }
+    }
+    while chosen.len() < count {
+        let Some(d) = best(start, end, &taken, count - chosen.len() - 1) else {
+            break;
+        };
+        taken.push(d);
+        chosen.push(d);
+    }
+    chosen
 }
 
 /// Convert a Gregorian date `(year, month, day)` to days since `1970-01-01`.
@@ -2915,6 +3023,99 @@ mod tests {
         assert_eq!(rules.override_for_week("2026-08-17"), Some("fm:custom:999999"));
         rules.clear_all_week_overrides();
         assert!(rules.week_overrides.is_empty());
+    }
+
+    #[test]
+    fn friendly_days_avoid_match_neighbours_keep_the_gap_and_prefer_saturdays() {
+        let fixture = |date: &str, is_friendly| BridgeSeasonFixture {
+            date: date.into(),
+            comp_id: 0,
+            comp_name: String::new(),
+            is_friendly,
+            home_team_id: 0,
+            away_team_id: 0,
+        };
+        let scan = BridgeSeasonScan {
+            current_date: "2026-07-08".into(),
+            fixtures: vec![
+                fixture("2026-07-11", true),
+                fixture("2026-08-08", false),
+                fixture("2026-08-15", false),
+            ],
+            ..Default::default()
+        };
+        let (days, missing) = suggest_friendly_days(&scan, 3, 5);
+        assert_eq!(missing, 0);
+        let as_days: Vec<i64> = days
+            .iter()
+            .map(|s| {
+                let (y, m, d) = parse_ymd(s).unwrap();
+                ymd_to_days(y, m, d)
+            })
+            .collect();
+        let league = ymd_to_days(2026, 8, 8);
+        let existing = ymd_to_days(2026, 7, 11);
+        assert!(as_days.iter().all(|&d| d < league - 1), "{days:?}");
+        assert!(
+            as_days.iter().all(|&d| (d - existing).abs() >= 5),
+            "{days:?}"
+        );
+        assert!(as_days.windows(2).all(|w| w[1] - w[0] >= 5), "{days:?}");
+        assert!(days.iter().any(|s| {
+            let (y, m, d) = parse_ymd(s).unwrap();
+            weekday_mon0(y, m, d) == 5
+        }));
+
+        let (_, missing) = suggest_friendly_days(&scan, 8, 10);
+        assert!(
+            missing > 0,
+            "eight friendlies 10 days apart cannot fit before the league"
+        );
+
+        // An imminent competitive match (within LEAD_DAYS) means the season has started: do not
+        // skip past it and suggest friendlies between later fixtures.
+        let in_season = BridgeSeasonScan {
+            current_date: "2026-08-06".into(),
+            fixtures: vec![fixture("2026-08-08", false), fixture("2026-08-22", false)],
+            ..Default::default()
+        };
+        assert_eq!(suggest_friendly_days(&in_season, 3, 4), (Vec::new(), 3));
+
+        // Blocking the middle equal-width bucket with an existing friendly must still fit all
+        // requested friendlies when other days in the window remain free.
+        let blocked_middle = BridgeSeasonScan {
+            current_date: "2026-07-08".into(),
+            fixtures: vec![fixture("2026-07-21", true), fixture("2026-08-01", false)],
+            ..Default::default()
+        };
+        let (days, missing) = suggest_friendly_days(&blocked_middle, 3, 4);
+        assert_eq!(missing, 0, "expected 3 days to fit, got {days:?}");
+        assert_eq!(days.len(), 3);
+
+        // An opener inside the lead window blocks every suggestion: never skip past it to a gap
+        // between later fixtures.
+        let opener_in_lead = BridgeSeasonScan {
+            current_date: "2026-07-01".into(),
+            fixtures: vec![
+                fixture("2026-07-04", false),
+                fixture("2026-07-11", false),
+                fixture("2026-07-18", false),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(suggest_friendly_days(&opener_in_lead, 3, 4), (Vec::new(), 3));
+
+        // A Saturday pick in the first slice must not starve the second: 07-11 would leave no
+        // day 7 days later before the 07-18 match, so the picker takes Wednesdays instead.
+        let needs_lookahead = BridgeSeasonScan {
+            current_date: "2026-07-03".into(),
+            fixtures: vec![fixture("2026-07-18", false)],
+            ..Default::default()
+        };
+        assert_eq!(
+            suggest_friendly_days(&needs_lookahead, 2, 7),
+            (vec!["2026-07-08".to_string(), "2026-07-15".to_string()], 0)
+        );
     }
 
     #[test]

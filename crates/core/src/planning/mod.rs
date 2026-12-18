@@ -18,8 +18,8 @@ pub use scouting::{
 };
 pub use training::{
     additional_focus, area_key_to_session_id, build_calendar_week_edits, oop_role_to_training_id,
-    optimize_coach_assignments, optimize_training, training_session, ADDITIONAL_FOCUSES,
-    TRAINING_SESSIONS,
+    optimize_coach_assignments, optimize_training, suggest_friendly_days, training_session,
+    ADDITIONAL_FOCUSES, TRAINING_SESSIONS,
 };
 
 #[cfg(test)]
