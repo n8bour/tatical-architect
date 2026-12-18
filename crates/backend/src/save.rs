@@ -167,11 +167,16 @@ pub fn latest_save(custom_dir: Option<&str>) -> Option<SaveInfo> {
     latest_save_in_dirs(&dirs)
 }
 
+#[cfg(windows)]
 fn hidden_command(exe: &str) -> Command {
     let mut cmd = Command::new(exe);
-    #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     cmd
+}
+
+#[cfg(not(windows))]
+fn hidden_command(exe: &str) -> Command {
+    Command::new(exe)
 }
 
 fn runner_label(exe: &str, prefix: &[&str]) -> String {
@@ -182,7 +187,7 @@ fn stderr_tail(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .lines()
         .rfind(|l| !l.trim().is_empty())
-        .unwrap_or("falhou")
+        .unwrap_or("failed")
         .to_string()
 }
 
