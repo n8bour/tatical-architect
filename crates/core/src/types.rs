@@ -1591,6 +1591,17 @@ impl PlanStyle {
     }
 }
 
+/// How `role_score` rates a player for a role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FitMode {
+    /// Plain weighted attribute average (key x2, preferred x1).
+    #[default]
+    Pure,
+    /// Pure average plus the FM27 match-engine bonus (Pace/Acceleration etc. weigh more).
+    Me,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneratorConfig {
@@ -1601,6 +1612,7 @@ pub struct GeneratorConfig {
     pub depth: usize,
     pub use_synergy: bool,
     pub style: PlanStyle,
+    pub fit_mode: FitMode,
 }
 
 impl Default for GeneratorConfig {
@@ -1613,6 +1625,7 @@ impl Default for GeneratorConfig {
             depth: 10,
             use_synergy: true,
             style: PlanStyle::Auto,
+            fit_mode: FitMode::Pure,
         }
     }
 }
@@ -2286,6 +2299,7 @@ pub struct ScoutContext<'a> {
     pub cheap_value: Option<i64>,
     pub bargain_value: Option<i64>,
     pub my_rep: Option<i32>,
+    pub fit_mode: FitMode,
 }
 
 impl Default for ScoutContext<'_> {
@@ -2299,6 +2313,7 @@ impl Default for ScoutContext<'_> {
             cheap_value: None,
             bargain_value: None,
             my_rep: None,
+            fit_mode: FitMode::Pure,
         }
     }
 }

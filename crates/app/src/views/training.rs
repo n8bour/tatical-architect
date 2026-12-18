@@ -2074,6 +2074,7 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
+    let fit_mode = app.state.fit_mode;
     let live_te = app.training_ui.live_te_for(&tactic).cloned();
     let lang = app.state.lang;
     app.training_ui.bridge_running = true;
@@ -2099,8 +2100,8 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                         *g = Some((l(lang, pt, en).to_string(), pct));
                     }
                 };
-                let audit = audit_tactic(&tactic, &squad, lang);
-                let plan = optimize_training(&tactic, &squad, &audit, mode, live_te.as_ref(), lang);
+                let audit = audit_tactic(&tactic, &squad, fit_mode, lang);
+                let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, live_te.as_ref(), lang);
                 let mut client = BackendBridgeTransport::client(lang);
                 let c = client.context()?;
 
@@ -2293,14 +2294,15 @@ fn spawn_apply_week(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
+    let fit_mode = app.state.fit_mode;
     let live_te = app.training_ui.live_te_for(&tactic).cloned();
     spawn_training_job(
         app,
         "A aplicar semana de treino no FM…",
         "Applying weekly schedule in FM…",
         move |lang| {
-            let audit = audit_tactic(&tactic, &squad, lang);
-            let plan = optimize_training(&tactic, &squad, &audit, mode, live_te.as_ref(), lang);
+            let audit = audit_tactic(&tactic, &squad, fit_mode, lang);
+            let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, live_te.as_ref(), lang);
             let mut client = BackendBridgeTransport::client(lang);
             let c = client.context()?;
             let days = client.read_training_calendar(c)?;
@@ -2498,9 +2500,10 @@ fn spawn_apply_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>)
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
+    let fit_mode = app.state.fit_mode;
     let lang = app.state.lang;
-    let audit = audit_tactic(&tactic, &squad, lang);
-    let plan = optimize_training(&tactic, &squad, &audit, mode, None, lang);
+    let audit = audit_tactic(&tactic, &squad, fit_mode, lang);
+    let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, None, lang);
     if plan.mentoring_groups.is_empty() {
         app.state.set_toast(
             l(
@@ -3284,7 +3287,7 @@ fn render_indiv_card(
                     .small()
                     .label(l(lang, "Escolher XI automaticamente", "Auto-pick XI"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        auto_pick_xi(&mut this.state.tactic, &this.state.squad);
+                        auto_pick_xi(&mut this.state.tactic, &this.state.squad, this.state.fit_mode);
                         sync_animated_pitch(this, cx);
                         this.state.persist();
                         this.state.set_toast(
@@ -3743,12 +3746,14 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
     let tactic = &app.state.tactic;
     let squad = &app.state.squad;
 
-    let audit = audit_tactic(tactic, squad, lang);
+    let fit_mode = app.state.fit_mode;
+    let audit = audit_tactic(tactic, squad, fit_mode, lang);
     let plan = optimize_training(
         tactic,
         squad,
         &audit,
         app.training_ui.mode,
+        fit_mode,
         app.training_ui.live_te_for(tactic),
         lang,
     );
@@ -3900,13 +3905,14 @@ mod tests {
         let csv = include_str!("../../../../tests/fixtures/fmsave_players.csv");
         let squad = parse_squad(csv, Lang::En).players;
         let mut tactic = tactic_from_template(&TEMPLATES[0]);
-        auto_pick_xi(&mut tactic, &squad);
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        auto_pick_xi(&mut tactic, &squad, ta_core::types::FitMode::Pure);
+        let audit = audit_tactic(&tactic, &squad, ta_core::types::FitMode::Pure, Lang::En);
         let plan = optimize_training(
             &tactic,
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            ta_core::types::FitMode::Pure,
             None,
             Lang::En,
         );
@@ -3999,7 +4005,7 @@ mod tests {
             let mut state = AppState::load_from(StateStore::new(dir.join("state.json")));
             state.lang = lang;
             state.squad = squad.clone();
-            auto_pick_xi(&mut state.tactic, &state.squad);
+            auto_pick_xi(&mut state.tactic, &state.squad, ta_core::types::FitMode::Pure);
 
             let (handle, app) = cx.update(|cx| {
                 gpui_kit::open_window(

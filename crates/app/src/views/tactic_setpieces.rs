@@ -279,7 +279,7 @@ fn spawn_apply_set_pieces(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>
         return;
     }
     let squad = app.state.squad.clone();
-    let Some(plan) = set_piece_plan(&app.state.tactic, &squad, &app.state.opponent, lang) else {
+    let Some(plan) = set_piece_plan(&app.state.tactic, &squad, &app.state.opponent, app.state.fit_mode, lang) else {
         app.state.set_toast(
             l(lang, "Escolha o XI primeiro (Tática › Analisar).", "Pick the XI first (Tactic › Analyse)."),
             ToastKind::Warn,
@@ -417,7 +417,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             .into_any_element();
     }
 
-    let Some(r) = set_piece_plan(&app.state.tactic, ps, &app.state.opponent, lang) else {
+    let Some(r) = set_piece_plan(&app.state.tactic, ps, &app.state.opponent, app.state.fit_mode, lang) else {
         return div()
             .child(empty_state_card(
                 l(lang, "Não consegui montar o XI", "Couldn't build the XI"),
@@ -936,7 +936,7 @@ pub fn render_setpiece_guide(app: &ArchitectApp, cx: &mut Context<ArchitectApp>)
         return None;
     }
     let lang = app.state.lang;
-    let r = set_piece_plan(&app.state.tactic, &app.state.squad, &app.state.opponent, lang)?;
+    let r = set_piece_plan(&app.state.tactic, &app.state.squad, &app.state.opponent, app.state.fit_mode, lang)?;
     let theme = cx.theme().clone();
     let pt_names = lang == Lang::Pt && app.state.sheet_names_pt;
     let term = move |s: &str| if pt_names { pt_terms(s) } else { s.to_string() };

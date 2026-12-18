@@ -1242,14 +1242,14 @@ mod tests {
     fn audit_reports_coverage_only_as_warnings_or_tips() {
         use crate::engine::audit::audit_tactic;
         let t = tactic("4-4-2", "4-4-2");
-        let en = audit_tactic(&t, &[], Lang::En);
+        let en = audit_tactic(&t, &[], crate::types::FitMode::Pure, Lang::En);
         let cov: Vec<_> = en.findings.iter().filter(|f| f.title.starts_with("Coverage (")).collect();
         assert!(!cov.is_empty(), "4-4-2 has thin wings, so coverage tips are expected");
         for f in &cov {
             assert!(matches!(f.sev, Severity::Warn | Severity::Info), "{}", f.title);
             assert!(f.fix.as_deref().is_some_and(|s| !s.is_empty()), "{}", f.title);
         }
-        let pt = audit_tactic(&t, &[], Lang::Pt);
+        let pt = audit_tactic(&t, &[], crate::types::FitMode::Pure, Lang::Pt);
         assert_eq!(
             pt.findings.iter().filter(|f| f.title.starts_with("Cobertura (")).count(),
             cov.len()

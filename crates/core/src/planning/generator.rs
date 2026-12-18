@@ -13,7 +13,9 @@ use crate::data::{
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::insights::sp_aerial;
-use crate::engine::scoring::{complexity_of, foot_factor, role_score, slot_pos_factor, slot_score};
+use crate::engine::scoring::{
+    complexity_of, foot_factor, role_score, slot_pos_factor, slot_score, FitMode,
+};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
@@ -89,20 +91,22 @@ pub fn formation_pairs(per_ip: usize) -> Vec<FormationPair> {
 /// Memoized player × role scorer for fast inner-loop coordinate descent.
 struct Scorer<'a> {
     players: &'a [Player],
+    fit_mode: FitMode,
     cache: Vec<f64>,
 }
 
 impl<'a> Scorer<'a> {
-    fn new(players: &'a [Player]) -> Self {
+    fn new(players: &'a [Player], fit_mode: FitMode) -> Self {
         Self {
             players,
+            fit_mode,
             cache: vec![f64::NAN; players.len() * ROLES.len() * PosGroup::COUNT],
         }
     }
 
     fn rs(&mut self, pi: usize, role: &'static Role, group: PosGroup) -> f64 {
         let Some(ri) = role_index(role) else {
-            return role_score(&self.players[pi], role, group)
+            return role_score(&self.players[pi], role, group, self.fit_mode)
                 .map(|rf| rf.score as f64)
                 .unwrap_or(0.0);
         };
@@ -111,7 +115,7 @@ impl<'a> Scorer<'a> {
         if !cached.is_nan() {
             return cached;
         }
-        let v = role_score(&self.players[pi], role, group)
+        let v = role_score(&self.players[pi], role, group, self.fit_mode)
             .map(|rf| rf.score as f64)
             .unwrap_or(0.0);
         self.cache[idx] = v;
@@ -340,7 +344,7 @@ pub fn generate_tactic(
         .to_string(),
     });
 
-    let mut scorer = Scorer::new(players);
+    let mut scorer = Scorer::new(players, cfg.fit_mode);
     let bonus = |p: &Player| -> f64 {
         if youth.contains(p.id.as_str()) {
             6.0
@@ -492,7 +496,7 @@ pub fn generate_tactic(
             wsum += w;
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
-        let au = audit_tactic(t, players, lang);
+        let au = audit_tactic(t, players, cfg.fit_mode, lang);
         let bal = au.overall as f64;
         let sr = synergy_report(t, players, lang);
         let pen = team_penalty(t, players, &sr, &au, &slot_fits);
@@ -730,7 +734,7 @@ pub fn generate_tactic(
             score_v,
             reasons: BTreeMap::new(),
             ment_why: String::new(),
-            audit: audit_tactic(&new_tactic(pr.ip, pr.oop, lang), &[], lang),
+            audit: audit_tactic(&new_tactic(pr.ip, pr.oop, lang), &[], cfg.fit_mode, lang),
             synergy: synergy_report(&new_tactic(pr.ip, pr.oop, lang), &[], lang),
         });
     }
@@ -824,7 +828,7 @@ pub fn generate_tactic(
         r.score_v = score_v;
         r.fit_avg = fit_avg.round() as u8;
         r.balance = bal.round() as u8;
-        r.audit = audit_tactic(&r.tactic, players, lang);
+        r.audit = audit_tactic(&r.tactic, players, cfg.fit_mode, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
         r.total = (r.fit_avg as f64 * 0.34
@@ -2469,7 +2473,7 @@ fn assign_limitation_pis(t: &mut Tactic, players: &[Player]) {
 // ============================================================================
 
 /// Top `n` candidates in the squad for each tactical slot.
-pub fn depth_chart(t: &Tactic, players: &[Player], n: usize) -> Vec<DepthSlot> {
+pub fn depth_chart(t: &Tactic, players: &[Player], n: usize, mode: FitMode) -> Vec<DepthSlot> {
     t.slots
         .iter()
         .map(|s| {
@@ -2479,7 +2483,7 @@ pub fn depth_chart(t: &Tactic, players: &[Player], n: usize) -> Vec<DepthSlot> {
                     player_id: p.id.clone(),
                     player_name: p.name.clone(),
                     age: p.age,
-                    score: slot_score(p, t, s),
+                    score: slot_score(p, t, s, mode),
                 })
                 .collect();
             list.sort_by_key(|a| std::cmp::Reverse(a.score));
@@ -2493,7 +2497,7 @@ pub fn depth_chart(t: &Tactic, players: &[Player], n: usize) -> Vec<DepthSlot> {
 }
 
 /// Urgent recruitment/training spots where starter `< 55` or best alternative `< 45`.
-pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
+pub fn weak_spots(t: &Tactic, players: &[Player], mode: FitMode) -> Vec<WeakSpot> {
     let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut out: Vec<WeakSpot> = t
         .slots
@@ -2501,11 +2505,11 @@ pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
         .filter_map(|s| {
             let ri = role_by_id(&s.ip)?;
             let p = s.pid.as_deref().and_then(|id| pm.get(id).copied());
-            let sc = p.map(|x| slot_score(x, t, s)).unwrap_or(0);
+            let sc = p.map(|x| slot_score(x, t, s, mode)).unwrap_or(0);
             let alt = players
                 .iter()
                 .filter(|q| s.pid.as_deref() != Some(q.id.as_str()))
-                .map(|q| slot_score(q, t, s))
+                .map(|q| slot_score(q, t, s, mode))
                 .max()
                 .unwrap_or(0);
             let mut lack: Vec<(Attr, f32)> = p

@@ -86,8 +86,8 @@ pub fn stars_for_ca(ca: u16) -> f32 {
 
 /// Starter slots with the weakest cover: the tactic's urgent weak spots, else the two lowest
 /// scored XI slots. Slot codes are the tactic's IP codes, weakest first.
-pub fn weakest_slot_codes(t: &Tactic, squad: &[Player]) -> Vec<String> {
-    let weak = weak_spots(t, squad);
+pub fn weakest_slot_codes(t: &Tactic, squad: &[Player], fit_mode: ta_core::types::FitMode) -> Vec<String> {
+    let weak = weak_spots(t, squad, fit_mode);
     if !weak.is_empty() {
         return weak.into_iter().map(|w| w.code).collect();
     }
@@ -97,7 +97,7 @@ pub fn weakest_slot_codes(t: &Tactic, squad: &[Player]) -> Vec<String> {
         .iter()
         .filter_map(|s| {
             let p = pm.get(s.pid.as_deref()?)?;
-            Some((slot_score(*p, t, s), s.ip_code.as_str()))
+            Some((slot_score(*p, t, s, fit_mode), s.ip_code.as_str()))
         })
         .collect();
     scored.sort();
@@ -629,7 +629,7 @@ pub fn apply_preset(
         (ctx.xi_ca, search_name)
     };
     let weak: Vec<&'static str> = if has_xi(app) {
-        let codes = weakest_slot_codes(&app.state.tactic, &app.state.squad);
+        let codes = weakest_slot_codes(&app.state.tactic, &app.state.squad, app.state.fit_mode);
         pitch_codes(&app.state.tactic, Some(&codes), false)
     } else {
         Vec::new()
@@ -1205,7 +1205,7 @@ pub fn render_focus_modal(
                         .label(lang.pick("Posições mais fracas", "Weakest slots"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let oop = this.scout_ui.focus_modal.as_ref().is_some_and(|m| m.oop);
-                            let weak = weakest_slot_codes(&this.state.tactic, &this.state.squad);
+                            let weak = weakest_slot_codes(&this.state.tactic, &this.state.squad, this.state.fit_mode);
                             let codes = pitch_codes(&this.state.tactic, Some(&weak), oop);
                             edit(this, cx, |m| m.set_positions(&codes));
                         })),

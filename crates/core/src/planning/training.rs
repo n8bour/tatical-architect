@@ -3,7 +3,7 @@
 //! mentoring groups, live calendar edits, and coaching assignments.
 
 use crate::data::{attr_name, l, role_by_id, ti_val};
-use crate::engine::scoring::{slot_score, training_plan};
+use crate::engine::scoring::{slot_score, training_plan, FitMode};
 use crate::types::{
     AdditionalFocusSpec, Attr, AttrLookup, AuditReport, BridgeCalendarDay, BridgeCoachAssignments,
     BridgeCoachEntry, BridgeFmSchedule, BridgeSeasonFixture, BridgeSeasonScan, CalendarSlotEdit,
@@ -430,6 +430,7 @@ pub fn optimize_training(
     players: &[Player],
     audit: &AuditReport,
     mode: ScheduleMode,
+    fit_mode: FitMode,
     live_te: Option<&LiveTacticalEffectiveness>,
     lang: Lang,
 ) -> OptimizedTrainingPlan {
@@ -442,7 +443,7 @@ pub fn optimize_training(
 
     let week = build_week_plan(&areas, cohesion_needed, mode);
     let rest_rules = build_rest_rules(tactic, players, lang);
-    let individual = build_individual_recs(tactic, players, lang);
+    let individual = build_individual_recs(tactic, players, fit_mode, lang);
     let (mentoring_groups, unsafe_mentors) = build_mentoring(players, &individual, lang);
 
     OptimizedTrainingPlan {
@@ -644,7 +645,11 @@ fn build_rest_rules(tactic: &Tactic, players: &[Player], lang: Lang) -> Vec<Rest
         .collect()
 }
 
-fn best_slot_for_non_starter<'a>(player: &Player, tactic: &'a Tactic) -> Option<&'a SlotAssignment> {
+fn best_slot_for_non_starter<'a>(
+    player: &Player,
+    tactic: &'a Tactic,
+    fit_mode: FitMode,
+) -> Option<&'a SlotAssignment> {
     if tactic.slots.is_empty() {
         return None;
     }
@@ -653,8 +658,8 @@ fn best_slot_for_non_starter<'a>(player: &Player, tactic: &'a Tactic) -> Option<
         .slots
         .iter()
         .filter(|s| !is_gk || s.ip_code == "GK")
-        .max_by_key(|s| slot_score(player, tactic, s))
-        .or_else(|| tactic.slots.iter().max_by_key(|s| slot_score(player, tactic, s)))
+        .max_by_key(|s| slot_score(player, tactic, s, fit_mode))
+        .or_else(|| tactic.slots.iter().max_by_key(|s| slot_score(player, tactic, s, fit_mode)))
 }
 
 fn fallback_slot_for_player(player: &Player) -> (String, &'static str, &'static str) {
@@ -839,6 +844,7 @@ fn build_individual_rec(
 fn build_individual_recs(
     tactic: &Tactic,
     players: &[Player],
+    fit_mode: FitMode,
     lang: Lang,
 ) -> Vec<IndividualTrainingRec> {
     let pmap: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -892,7 +898,7 @@ fn build_individual_recs(
     });
 
     for player in bench {
-        let (slot_code, ip_id, oop_id) = match best_slot_for_non_starter(player, tactic) {
+        let (slot_code, ip_id, oop_id) = match best_slot_for_non_starter(player, tactic, fit_mode) {
             Some(slot) => {
                 let ip_id = role_by_id(&slot.ip)
                     .map(|r| r.id)
@@ -2289,7 +2295,7 @@ mod tests {
         squad.push(att_kid);
 
         let mut tactic = tactic_from_template(&TEMPLATES[0]);
-        auto_pick_xi(&mut tactic, &squad);
+        auto_pick_xi(&mut tactic, &squad, FitMode::Pure);
         (tactic, squad)
     }
 
@@ -2368,7 +2374,7 @@ mod tests {
     #[test]
     fn optimize_training_covers_squad_intensities_mentoring_and_schedules() {
         let (tactic, squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
 
         for mode in [
             ScheduleMode::PreSeason,
@@ -2376,7 +2382,7 @@ mod tests {
             ScheduleMode::TwoMatches,
             ScheduleMode::NoMatch,
         ] {
-            let plan = optimize_training(&tactic, &squad, &audit, mode, None, Lang::En);
+            let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
             assert_eq!(plan.mode, mode);
             assert_eq!(plan.week.len(), 7);
             for (i, d) in plan.week.iter().enumerate() {
@@ -2401,6 +2407,7 @@ mod tests {
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         );
@@ -2454,12 +2461,13 @@ mod tests {
     #[test]
     fn high_controversy_veteran_is_kept_out_of_mentoring() {
         let (tactic, mut squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
         let mentor = optimize_training(
             &tactic,
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         )
@@ -2478,6 +2486,7 @@ mod tests {
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         );
@@ -2530,12 +2539,13 @@ mod tests {
     #[test]
     fn build_calendar_week_edits_respects_match_days_and_non_editable_slots() {
         let (tactic, squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
         let plan = optimize_training(
             &tactic,
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         );
@@ -2836,12 +2846,13 @@ mod tests {
 
         // Round-trip export of built-in templates -> wrapper { "schedules": [...] }
         let (tactic, squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
         let plan = optimize_training(
             &tactic,
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         );
@@ -2873,12 +2884,13 @@ mod tests {
     #[test]
     fn plan_season_schedules_classifies_weeks_formats_labels_and_caps_at_52() {
         let (tactic, squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
         let plan = optimize_training(
             &tactic,
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         );
@@ -2959,12 +2971,13 @@ mod tests {
     #[test]
     fn plan_season_schedules_applies_week_overrides_and_falls_back_when_missing() {
         let (tactic, squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
         let plan = optimize_training(
             &tactic,
             &squad,
             &audit,
             ScheduleMode::OneMatch,
+            FitMode::Pure,
             None,
             Lang::En,
         );
@@ -3236,7 +3249,7 @@ mod tests {
     #[test]
     fn live_effectiveness_lifts_least_understood_areas() {
         let (tactic, squad) = test_squad_and_tactic();
-        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
         let te = LiveTacticalEffectiveness {
             tu_areas: vec![("buildup", 39), ("chance", 70)],
             ..Default::default()
@@ -3247,6 +3260,7 @@ mod tests {
                 &squad,
                 &audit,
                 ScheduleMode::OneMatch,
+                FitMode::Pure,
                 te,
                 Lang::En,
             )

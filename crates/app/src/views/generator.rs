@@ -77,7 +77,8 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
         return;
     }
 
-    let cfg = app.gen_ui.config.clone();
+    let mut cfg = app.gen_ui.config.clone();
+    cfg.fit_mode = app.state.fit_mode;
     let baseline = tactic_in_use(&app.state.tactic, lang).then(|| app.state.tactic.clone());
     app.state.set_busy(
         lang.pick(
@@ -501,10 +502,11 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
 
     // Precompute rich report sections
     let pm: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let sp = set_piece_plan(tac, squad, &app.state.opponent, lang);
+    let fit_mode = app.state.fit_mode;
+    let sp = set_piece_plan(tac, squad, &app.state.opponent, fit_mode, lang);
     let tp = training_plan(tac, squad, &cand.audit, lang);
-    let dc = depth_chart(tac, squad, 3);
-    let weak = weak_spots(tac, squad);
+    let dc = depth_chart(tac, squad, 3, fit_mode);
+    let weak = weak_spots(tac, squad, fit_mode);
 
     // Header actions
     let tac_for_use = tac.clone();
@@ -632,7 +634,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     let mut xi_rows = div().v_flex().gap_1();
     for s in &tac.slots {
         let player = s.pid.as_deref().and_then(|id| pm.get(id)).copied();
-        let sc = player.map(|p| slot_score(p, tac, s));
+        let sc = player.map(|p| slot_score(p, tac, s, fit_mode));
         let ip_r = role_by_id(&s.ip)
             .map(|r| role_name(r, lang))
             .unwrap_or_else(|| s.ip.clone());

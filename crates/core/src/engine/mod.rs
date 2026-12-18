@@ -33,9 +33,8 @@ pub use parsers::{
     parse_squad, surname,
 };
 pub use scoring::{
-    avg_attr, best_roles_for_player, complexity_of, fit_mode, foot_factor, pos_factor, role_score,
-    role_score_with, set_fit_mode, slot_pos_factor, slot_score, style_fit, suggest_tactics,
-    training_plan, FitMode,
+    avg_attr, best_roles_for_player, complexity_of, foot_factor, pos_factor, role_score,
+    slot_pos_factor, slot_score, style_fit, suggest_tactics, training_plan, FitMode,
 };
 pub use synergy::{
     synergy_attack, synergy_part_name, synergy_phase_name, synergy_report, SynergyAttack,
@@ -118,7 +117,7 @@ mod tests {
                 assert_eq!(s.ip, want_ip, "{} {} IP", tp.id, s.ip_code);
                 assert_eq!(s.oop, want_oop, "{} {} OOP", tp.id, s.ip_code);
             }
-            let au = audit_tactic(&t, &[], Lang::En);
+            let au = audit_tactic(&t, &[], FitMode::Pure, Lang::En);
             assert!(au.overall <= 100);
             for &(k, _) in tp.ti {
                 assert!(ti_by_key(k).is_some(), "unknown ti {k}");
@@ -246,7 +245,7 @@ mod tests {
         let me = parse_squad(&read_fixture_text("squad_en.csv"), Lang::En).players;
         let them = parse_squad(&read_fixture_text("squad_de.csv"), Lang::En).players;
         let mut t = tactic_from_template(&TEMPLATES[0]);
-        auto_pick_xi(&mut t, &me);
+        auto_pick_xi(&mut t, &me, FitMode::Pure);
 
         for s in &t.slots {
             let p = me.iter().find(|q| Some(q.id.as_str()) == s.pid.as_deref()).unwrap();
@@ -287,7 +286,7 @@ mod tests {
         );
         assert!(fast_recs.iter().any(|r| r.pi == "Attack the Defensive Line"));
 
-        let rep = opponent_report(&t, &me, &them, Lang::En);
+        let rep = opponent_report(&t, &me, &them, FitMode::Pure, Lang::En);
         assert_eq!(rep.them.len(), 11);
         assert_eq!(rep.sectors.len(), 9);
         assert_eq!(rep.dangers.len(), 3);
@@ -297,10 +296,10 @@ mod tests {
         }
 
         // Empty own squad does not panic
-        let rep2 = opponent_report(&t, &[], &them, Lang::En);
+        let rep2 = opponent_report(&t, &[], &them, FitMode::Pure, Lang::En);
         assert!(rep2.sectors.iter().all(|s| s.us_val.is_none()));
 
-        let bs = bench_and_successors(&t, &me);
+        let bs = bench_and_successors(&t, &me, FitMode::Pure);
         assert_eq!(bs.len(), 11);
 
         let mc = majority_club(&me);
@@ -317,7 +316,7 @@ mod tests {
     fn insights_recommend_pis_respect_rules() {
         let me = parse_squad(&read_fixture_text("squad_en.csv"), Lang::En).players;
         let mut t = tactic_from_template(&TEMPLATES[0]);
-        auto_pick_xi(&mut t, &me);
+        auto_pick_xi(&mut t, &me, FitMode::Pure);
         for pre in [None, Some("Hold position"), Some("Get further forward")] {
             for s in &mut t.slots {
                 s.pis = pre.map(|p| vec![p.to_string()]).unwrap_or_default();
@@ -349,7 +348,7 @@ mod tests {
         let mut t = tactic_from_template(&TEMPLATES[0]);
         let gk = t.slots.iter().position(|s| s.ip_code == "GK").unwrap();
         t.slots[gk].pis = vec!["Target Centre".to_string()];
-        let r = audit_tactic(&t, &[], Lang::En);
+        let r = audit_tactic(&t, &[], FitMode::Pure, Lang::En);
         assert!(r
             .findings
             .iter()
@@ -387,7 +386,7 @@ mod tests {
                 .unwrap_or_default();
             for tp in &TEMPLATES {
                 let t = tactic_from_template(tp);
-                let plan = set_piece_plan(&t, &me, &op, Lang::En)
+                let plan = set_piece_plan(&t, &me, &op, FitMode::Pure, Lang::En)
                     .unwrap_or_else(|| panic!("no set-piece plan for {mine_f} / {}", tp.id));
 
                 let a_ids: Vec<&str> = plan.attack.iter().map(|r| r.player_id.as_str()).collect();
@@ -506,12 +505,12 @@ mod tests {
         assert_eq!(ps.len(), 16);
         for tp in &TEMPLATES {
             let mut t = tactic_from_template(tp);
-            auto_pick_xi(&mut t, &ps);
-            let au = audit_tactic(&t, &ps, Lang::En);
+            auto_pick_xi(&mut t, &ps, FitMode::Pure);
+            let au = audit_tactic(&t, &ps, FitMode::Pure, Lang::En);
             let plan = training_plan(&t, &ps, &au, Lang::En);
             assert!(!plan.areas.is_empty());
         }
-        let sugg = suggest_tactics(&ps, Lang::En);
+        let sugg = suggest_tactics(&ps, FitMode::Pure, Lang::En);
         assert_eq!(sugg.len(), 8);
     }
 
@@ -559,7 +558,7 @@ mod tests {
         // 55/45 IP/OOP blend check
         let t = new_tactic("4-3-3 DM Wide", "4-3-3 DM Wide", Lang::En);
         let aml_slot = t.slots.iter().find(|s| s.ip_code == "AML").unwrap();
-        let sc = slot_score(&p, &t, aml_slot);
+        let sc = slot_score(&p, &t, aml_slot, FitMode::Pure);
         let expected = ((15.0_f32 - 1.0) / 19.0 * 100.0).round() as u8; // all attrs = 15, natural AML, left-footed Winger -> 1.0 * 1.0
         assert_eq!(sc, expected);
     }

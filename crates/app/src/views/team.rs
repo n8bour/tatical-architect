@@ -184,7 +184,7 @@ pub(crate) fn replace_squad(
         }
     }
     if app.state.tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
-        auto_pick_xi(&mut app.state.tactic, &app.state.squad);
+        auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
     }
     sync_animated_pitch(app, cx);
 }
@@ -680,7 +680,7 @@ pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<Archite
     app.training_ui.live_te = None;
     app.state.squad_source = l(lang, "exemplo (fictício)", "sample (fictional)").to_string();
     app.state.my_club.clear();
-    auto_pick_xi(&mut app.state.tactic, &app.state.squad);
+    auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
     sync_animated_pitch(app, cx);
     app.state.persist();
     app.state.set_toast(
@@ -1296,8 +1296,8 @@ pub fn render_team_squad(
                             ),
                     );
                 }
-                let ip_best = best_roles(*p, Phase::Ip, 3);
-                let oop_best = best_roles(*p, Phase::Oop, 3);
+                let ip_best = best_roles(*p, Phase::Ip, 3, app.state.fit_mode);
+                let oop_best = best_roles(*p, Phase::Oop, 3, app.state.fit_mode);
                 let render_role_list = |items: Vec<(PosGroup, &'static Role, u8)>| {
                     let mut col = div().v_flex().flex_1().min_w_0().gap(px(2.0));
                     for (_, r, sc) in items {
@@ -1463,7 +1463,17 @@ pub fn render_team_squad(
         .selected_player_id
         .as_deref()
         .and_then(|id| squad.iter().find(|p| p.id == id))
-        .map(|p| render_player_profile(p, &app.state.tactic, &app.state.my_club, lang, viewport, cx));
+        .map(|p| {
+            render_player_profile(
+                p,
+                &app.state.tactic,
+                &app.state.my_club,
+                app.state.fit_mode,
+                lang,
+                viewport,
+                cx,
+            )
+        });
 
     div()
         .v_flex()
@@ -1509,6 +1519,7 @@ fn render_player_profile(
     p: &Player,
     tactic: &Tactic,
     my_club: &str,
+    fit_mode: ta_core::types::FitMode,
     lang: Lang,
     viewport: Size<Pixels>,
     cx: &mut Context<ArchitectApp>,
@@ -1595,7 +1606,7 @@ fn render_player_profile(
     let mut slot_fits: Vec<_> = tactic
         .slots
         .iter()
-        .map(|s| (s, slot_score(p, tactic, s)))
+        .map(|s| (s, slot_score(p, tactic, s, fit_mode)))
         .collect();
     slot_fits.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut fit_box = div().v_flex().child(profile_heading(
@@ -1614,12 +1625,12 @@ fn render_player_profile(
         .child(position_map(profile_pos_ratings(p), lang, cx))
         .child(role_rows(
             l(lang, "Melhores papéis IP", "Best IP roles"),
-            best_roles(p, Phase::Ip, 5),
+            best_roles(p, Phase::Ip, 5, fit_mode),
             cx,
         ))
         .child(role_rows(
             l(lang, "Melhores papéis OOP", "Best OOP roles"),
-            best_roles(p, Phase::Oop, 5),
+            best_roles(p, Phase::Oop, 5, fit_mode),
             cx,
         ))
         .when(!tactic.slots.is_empty(), |d| d.child(fit_box));
@@ -1701,7 +1712,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                                 if let Some(tp) = template_by_id(tpl_id) {
                                     let mut tac = tactic_from_template(tp);
                                     if this.state.squad.len() >= 11 {
-                                        auto_pick_xi(&mut tac, &this.state.squad);
+                                        auto_pick_xi(&mut tac, &this.state.squad, this.state.fit_mode);
                                     }
                                     apply_tactic_to_app(this, tac, true, cx);
                                 }
@@ -1758,7 +1769,8 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
     }
 
     let pmap: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let benches = bench_and_successors(tactic, squad);
+    let fit_mode = app.state.fit_mode;
+    let benches = bench_and_successors(tactic, squad, fit_mode);
     let slot_scores: Vec<u8> = tactic
         .slots
         .iter()
@@ -1766,7 +1778,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
             s.pid
                 .as_deref()
                 .and_then(|pid| pmap.get(pid).copied())
-                .map_or(0, |p| slot_score(p, tactic, s))
+                .map_or(0, |p| slot_score(p, tactic, s, fit_mode))
         })
         .collect();
 
@@ -1811,7 +1823,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                         .small()
                         .label(l(lang, "Escolher XI automaticamente", "Auto-pick XI"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            auto_pick_xi(&mut this.state.tactic, &this.state.squad);
+                            auto_pick_xi(&mut this.state.tactic, &this.state.squad, this.state.fit_mode);
                             sync_animated_pitch(this, cx);
                             this.state.persist();
                             this.state.set_toast(
@@ -1947,7 +1959,15 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
         let sc = slot_scores.get(i).copied().unwrap_or(0);
         let alt = match (p, &a) {
             (Some(pl), Some(meta)) => {
-                best_roles_for_player(pl, meta.group, Phase::Ip, Some(&meta.code), meta.wide_cb, 1)
+                best_roles_for_player(
+                    pl,
+                    meta.group,
+                    Phase::Ip,
+                    Some(&meta.code),
+                    meta.wide_cb,
+                    1,
+                    fit_mode,
+                )
                     .into_iter()
                     .next()
             }
@@ -1955,7 +1975,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
         };
         let cur_ip_sc = match (p, ri, &a) {
             (Some(pl), Some(r), Some(meta)) => {
-                role_score(pl, r, meta.group).map_or(0, |rf| rf.score)
+                role_score(pl, r, meta.group, fit_mode).map_or(0, |rf| rf.score)
             }
             _ => 0,
         };
@@ -2157,7 +2177,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
     // ------------------------------------------------------------------------
     // Systems Ranked for Your Squad (`suggest_tactics`)
     // ------------------------------------------------------------------------
-    let suggestions = suggest_tactics(squad, lang);
+    let suggestions = suggest_tactics(squad, fit_mode, lang);
     let mut sugg_list = div().v_flex().gap_3();
     for (idx, s) in suggestions.into_iter().enumerate() {
         let tp = template_by_id(s.template_id);
@@ -2468,7 +2488,7 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
             .child(right_card);
     }
 
-    let rep = opponent_report(tactic, squad, opp, lang);
+    let rep = opponent_report(tactic, squad, opp, app.state.fit_mode, lang);
     let club_label = rep
         .club
         .clone()

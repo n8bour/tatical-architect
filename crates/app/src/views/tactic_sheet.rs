@@ -209,7 +209,7 @@ pub fn build_sheet(state: &AppState) -> Sheet {
         right.push(b);
     }
     if state.squad.len() >= 11 {
-        if let Some(r) = set_piece_plan(t, &state.squad, &state.opponent, lang) {
+        if let Some(r) = set_piece_plan(t, &state.squad, &state.opponent, state.fit_mode, lang) {
             let mut b = block(term("Set Pieces & Captains"), false);
             let nm = |x: Option<&str>| x.map(str::to_string).unwrap_or_else(|| "—".into());
             b.rows.push(row(true, term("Captain"), nm(r.caps.first().map(|x| x.player_name.as_str())), true));
@@ -340,7 +340,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #ddd;
 
     if analysis {
         let t = &state.tactic;
-        let audit = audit_tactic(t, &state.squad, lang);
+        let audit = audit_tactic(t, &state.squad, state.fit_mode, lang);
         out.push_str(&format!(
             "<h2>{} — {}/100</h2><ul>",
             esc(l(lang, "Diagnóstico", "Diagnosis")),

@@ -11,7 +11,7 @@ use ta_backend::{
     bridge_call, import_legacy_file, latest_save, plugin_status, BridgeClientError, LegacyBackup,
     PluginStatus, SaveInfo, StateStore, StorageError,
 };
-use ta_core::engine::{new_tactic, set_fit_mode, FitMode};
+use ta_core::engine::{new_tactic, FitMode};
 use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
@@ -449,7 +449,6 @@ impl AppState {
         self.nav_compact = stored.nav_compact;
         self.collapsed_panels = stored.collapsed_panels.into_iter().collect();
         self.fit_mode = stored.fit_mode;
-        set_fit_mode(self.fit_mode);
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
@@ -474,7 +473,6 @@ impl AppState {
         self.nav_compact = stored.nav_compact;
         self.collapsed_panels = stored.collapsed_panels.into_iter().collect();
         self.fit_mode = stored.fit_mode;
-        set_fit_mode(self.fit_mode);
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
@@ -566,7 +564,6 @@ impl AppState {
     /// Switches the role-fit scoring mode globally and persists it.
     pub fn set_fit_mode(&mut self, mode: FitMode) {
         self.fit_mode = mode;
-        set_fit_mode(mode);
         self.persist();
     }
 
@@ -951,12 +948,18 @@ mod tests {
                 description: None,
             },
         ];
-        let audit = ta_core::engine::audit::audit_tactic(&st_order.tactic, &st_order.squad, Lang::En);
+        let audit = ta_core::engine::audit::audit_tactic(
+            &st_order.tactic,
+            &st_order.squad,
+            st_order.fit_mode,
+            Lang::En,
+        );
         let plan = optimize_training(
             &st_order.tactic,
             &st_order.squad,
             &audit,
             ScheduleMode::OneMatch,
+            st_order.fit_mode,
             None,
             Lang::En,
         );

@@ -8,7 +8,7 @@ use crate::data::tactics_data::{
 };
 use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
 use crate::engine::parsers::{majority_club, surname};
-use crate::engine::scoring::slot_score;
+use crate::engine::scoring::{slot_score, FitMode};
 use crate::types::{
     Attr, AttrLookup, BenchCandidate, CornerTaker, Foot, Lang, OpponentDanger, OpponentPlanItem,
     OpponentReport, OpponentSector, PiRecommendation, Player, PosGroup, Role, RoleTag,
@@ -325,7 +325,7 @@ pub fn recommend_pis(
 }
 
 /// Best bench cover and best U21 successor per slot in `t`.
-pub fn bench_and_successors(t: &Tactic, players: &[Player]) -> Vec<SlotBench> {
+pub fn bench_and_successors(t: &Tactic, players: &[Player], mode: FitMode) -> Vec<SlotBench> {
     let used: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
     let rest: Vec<&Player> = players
         .iter()
@@ -336,7 +336,7 @@ pub fn bench_and_successors(t: &Tactic, players: &[Player]) -> Vec<SlotBench> {
         .iter()
         .map(|s| {
             let mut ranked: Vec<(&Player, u8)> =
-                rest.iter().map(|&p| (p, slot_score(p, t, s))).collect();
+                rest.iter().map(|&p| (p, slot_score(p, t, s, mode))).collect();
             ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
 
             let bench = ranked
@@ -483,10 +483,10 @@ impl XiSlotRef<'_> {
     }
 }
 
-fn opponent_xi_refs(opp_players: &[Player]) -> Vec<XiSlotRef<'_>> {
+fn opponent_xi_refs(opp_players: &[Player], mode: FitMode) -> Vec<XiSlotRef<'_>> {
     let tp = template_by_id("balanced4231").unwrap_or(&TEMPLATES[0]);
     let mut t = tactic_from_template(tp);
-    auto_pick_xi(&mut t, opp_players);
+    auto_pick_xi(&mut t, opp_players, mode);
     let pm: HashMap<&str, &Player> = opp_players.iter().map(|p| (p.id.as_str(), p)).collect();
     t.slots
         .iter()
@@ -503,7 +503,7 @@ fn opponent_xi_refs(opp_players: &[Player]) -> Vec<XiSlotRef<'_>> {
         .collect()
 }
 
-fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player]) -> Vec<XiSlotRef<'a>> {
+fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player], mode: FitMode) -> Vec<XiSlotRef<'a>> {
     let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
     let assigned = t
         .slots
@@ -512,7 +512,7 @@ fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player]) -> Vec<XiSlotRef<'a>> {
         .count();
     let owned: Option<Tactic> = if assigned < 9 && players.len() >= 11 {
         let mut tt = t.clone();
-        auto_pick_xi(&mut tt, players);
+        auto_pick_xi(&mut tt, players, mode);
         Some(tt)
     } else {
         None
@@ -539,13 +539,14 @@ pub fn opponent_report(
     t: &Tactic,
     my_players: &[Player],
     opp_players: &[Player],
+    mode: FitMode,
     lang: Lang,
 ) -> OpponentReport {
-    let them = opponent_xi_refs(opp_players);
+    let them = opponent_xi_refs(opp_players, mode);
     let us = if my_players.is_empty() {
         Vec::new()
     } else {
-        my_xi_refs(t, my_players)
+        my_xi_refs(t, my_players, mode)
     };
 
     fn pick<'a>(xi: &[XiSlotRef<'a>], gs: &[PosGroup]) -> Vec<&'a Player> {
@@ -1053,10 +1054,11 @@ pub fn set_piece_plan<'a>(
     t: &Tactic,
     players: &'a [Player],
     opp_list: &[Player],
+    mode: FitMode,
     lang: Lang,
 ) -> Option<SetPiecePlan> {
     let xi = if players.len() >= 11 {
-        my_xi_refs(t, players)
+        my_xi_refs(t, players, mode)
     } else {
         Vec::new()
     };
@@ -1210,7 +1212,7 @@ pub fn set_piece_plan<'a>(
     let opp_xi = if opp_list.is_empty() {
         Vec::new()
     } else {
-        opponent_xi_refs(opp_list)
+        opponent_xi_refs(opp_list, mode)
     };
     let opp_fast = if opp_xi.is_empty() {
         None

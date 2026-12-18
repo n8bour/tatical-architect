@@ -1059,6 +1059,7 @@ mod tests {
                             &app.state.tactic,
                             &app.state.squad,
                             &app.state.opponent,
+                            app.state.fit_mode,
                             lang,
                         )
                         .expect("set-piece plan with the sample squad");

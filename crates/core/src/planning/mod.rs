@@ -27,6 +27,7 @@ mod tests {
     use super::*;
     use crate::data::{slot_info, valid_role, TEAM_INSTRUCTIONS, TEMPLATES};
     use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
+    use crate::engine::scoring::FitMode;
     use crate::engine::parsers::parse_squad;
     use crate::engine::synergy::synergy_report;
     use crate::types::{
@@ -468,7 +469,7 @@ mod tests {
                 .main
                 .tactic;
             for sc in GameStateKind::ALL {
-                let r = game_plan(&base, &ps, sc, &opp, Lang::Pt);
+                let r = game_plan(&base, &ps, sc, &opp, FitMode::Pure, Lang::Pt);
                 for x in &r.tactic.slots {
                     let a = slot_info(&r.tactic.ip_form, &x.ip_code).unwrap();
                     let b = slot_info(&r.tactic.oop_form, &x.oop_code).unwrap();
@@ -553,7 +554,7 @@ mod tests {
 
         let squad = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
         let mut t = tactic_from_template(&TEMPLATES[0]);
-        auto_pick_xi(&mut t, &squad);
+        auto_pick_xi(&mut t, &squad, FitMode::Pure);
         let ctx = ScoutContext {
             date: Some(&date),
             my_club: None,
@@ -563,6 +564,7 @@ mod tests {
             cheap_value: None,
             bargain_value: None,
             my_rep: None,
+            fit_mode: FitMode::Pure,
         };
         for pr in scout_presets(&ctx, Lang::En) {
             let res = scout_filter(&db, &pr.filter, &ctx, Lang::En);
@@ -632,7 +634,7 @@ mod tests {
         }));
 
         let star_p = db.players.iter().find(|x| x.ca.unwrap_or(0) > 150).unwrap();
-        assert!(best_gain(star_p, &t, &squad).is_some());
+        assert!(best_gain(star_p, &t, &squad, FitMode::Pure).is_some());
 
         // Parity #24: unknown value stars excluded from bargain/cheap_wonder/hidden (free agents still pass)
         let mut star_ids = HashSet::new();

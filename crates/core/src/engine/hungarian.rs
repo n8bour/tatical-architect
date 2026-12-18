@@ -2,7 +2,7 @@
 
 use crate::data::roles::{default_role, valid_role};
 use crate::data::tactics_data::{formation_slots, slot_info};
-use crate::engine::scoring::slot_score;
+use crate::engine::scoring::{slot_score, FitMode};
 use crate::types::{Lang, Mentality, Phase, Player, SlotAssignment, Tactic, Template};
 use std::collections::BTreeMap;
 
@@ -245,7 +245,7 @@ pub fn tactic_from_template(tp: &Template) -> Tactic {
 }
 
 /// Assign the best-fitting distinct starting XI from `players` using the Hungarian solver.
-pub fn auto_pick_xi(t: &mut Tactic, players: &[Player]) {
+pub fn auto_pick_xi(t: &mut Tactic, players: &[Player], mode: FitMode) {
     if players.is_empty() || t.slots.is_empty() {
         return;
     }
@@ -259,7 +259,7 @@ pub fn auto_pick_xi(t: &mut Tactic, players: &[Player]) {
             row.extend(
                 players
                     .iter()
-                    .map(|p| (100 - slot_score(p, t, s) as i32) as f64),
+                    .map(|p| (100 - slot_score(p, t, s, mode) as i32) as f64),
             );
             row.resize(n_cols, 1000.0);
             row
@@ -343,7 +343,7 @@ mod tests {
             })
             .collect();
 
-        auto_pick_xi(&mut t, &players);
+        auto_pick_xi(&mut t, &players, FitMode::Pure);
 
         let assigned: Vec<&str> = t
             .slots

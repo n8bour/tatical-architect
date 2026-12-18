@@ -241,6 +241,7 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
         cheap_value,
         bargain_value,
         my_rep,
+        fit_mode: app.state.fit_mode,
     }
 }
 
@@ -1833,7 +1834,7 @@ fn render_player_profile_modal(
     let theme = cx.theme();
     let jn = join_likelihood(p, ctx, lang);
     let gain = if !ctx.squad.is_empty() {
-        ctx.tactic.and_then(|t| best_gain(p, t, ctx.squad))
+        ctx.tactic.and_then(|t| best_gain(p, t, ctx.squad, ctx.fit_mode))
     } else {
         None
     };
@@ -1904,7 +1905,7 @@ fn render_player_profile_modal(
     let mut roles_box = div()
         .v_flex()
         .child(profile_heading(lang.pick("Melhores papéis", "Best roles"), cx));
-    for (i, (g, r, sc)) in best_roles(p, Phase::Ip, 6).into_iter().enumerate() {
+    for (i, (g, r, sc)) in best_roles(p, Phase::Ip, 6, ctx.fit_mode).into_iter().enumerate() {
         roles_box = roles_box.child(score_bar_row(g.code(), role_name(r, lang), sc, i == 0, cx));
     }
 

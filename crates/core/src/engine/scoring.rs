@@ -7,49 +7,15 @@ use crate::data::tactics_data::{
 };
 use crate::engine::audit::audit_tactic;
 use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
+pub use crate::types::FitMode;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, ComplexityReport, Lang, Phase, Player, PosGroup,
     Role, RoleCandidate, RoleFit, RoleTag, Severity, Side, SlotAssignment, SlotMeta, Tactic,
     TacticSuggestion, TacticSuggestionSlot, TrainingAreaPriority, TrainingIndiv, TrainingPlan,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU8, Ordering};
 
-/// How `role_score` rates a player for a role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FitMode {
-    /// Plain weighted attribute average (key x2, preferred x1).
-    #[default]
-    Pure,
-    /// Pure average plus the FM27 match-engine bonus (Pace/Acceleration etc. weigh more).
-    Me,
-}
-
-static FIT_MODE: AtomicU8 = AtomicU8::new(0);
-
-/// Sets the process-wide mode used by `role_score` (called by the app on load and on settings change).
-pub fn set_fit_mode(mode: FitMode) {
-    FIT_MODE.store(mode as u8, Ordering::Relaxed);
-}
-
-/// Current process-wide mode used by `role_score`.
-pub fn fit_mode() -> FitMode {
-    match FIT_MODE.load(Ordering::Relaxed) {
-        1 => FitMode::Me,
-        _ => FitMode::Pure,
-    }
-}
-
-/// Weighted role suitability score (0..=100) and attribute coverage (0.0..=1.0), honouring the global
-/// [`fit_mode`]. Key attributes carry weight 2; preferred attributes carry weight 1. `group` is the
-/// position group the role is played from; it selects the match-engine weights.
-pub fn role_score(p: &impl AttrLookup, role: &Role, group: PosGroup) -> Option<RoleFit> {
-    role_score_with(p, role, group, fit_mode())
-}
-
-/// FM27 match-engine bonus in score points (web `scoreRoleFit`): a weighted average of the match-engine
+/// FM27 match-engine bonus in score points: a weighted average of the match-engine
 /// attributes (ME weight x role relevance 1.35 key / 1.1 preferred / 0.75 other), mapped from
 /// `[12 - 8, 12 + 8]` to `[-12, +12]`. Missing attributes are skipped; 0 when none are known.
 fn me_bonus(p: &impl AttrLookup, role: &Role, group: PosGroup) -> f32 {
@@ -74,9 +40,11 @@ fn me_bonus(p: &impl AttrLookup, role: &Role, group: PosGroup) -> f32 {
     ((num / den - 12.0) / 8.0) * 12.0
 }
 
-/// Deterministic role fit for an explicit [`FitMode`]. `Pure` is the plain weighted average; `Me` adds the
-/// FM27 match-engine bonus before rounding. The score is clamped to 0..=100.
-pub fn role_score_with(
+/// Weighted role suitability score (0..=100) and attribute coverage (0.0..=1.0) for an explicit
+/// [`FitMode`]. Key attributes carry weight 2; preferred attributes carry weight 1. `group` is the
+/// position group the role is played from; it selects the match-engine weights.
+/// `Pure` is the plain weighted average; `Me` adds the FM27 match-engine bonus before rounding.
+pub fn role_score(
     p: &impl AttrLookup,
     role: &Role,
     group: PosGroup,
@@ -209,7 +177,7 @@ pub fn foot_factor(p: &impl AttrLookup, slot: &SlotMeta, role: &Role) -> f32 {
 }
 
 /// Combined IP (55%) + OOP (45%) suitability score for a player in a specific tactical slot (0..=100).
-pub fn slot_score(p: &impl AttrLookup, t: &Tactic, slot: &SlotAssignment) -> u8 {
+pub fn slot_score(p: &impl AttrLookup, t: &Tactic, slot: &SlotAssignment, mode: FitMode) -> u8 {
     let (Some(a), Some(b)) = (
         slot_info(&t.ip_form, &slot.ip_code),
         slot_info(&t.oop_form, &slot.oop_code),
@@ -218,8 +186,8 @@ pub fn slot_score(p: &impl AttrLookup, t: &Tactic, slot: &SlotAssignment) -> u8 
     };
     let ip_role = role_by_id(&slot.ip);
     let oop_role = role_by_id(&slot.oop);
-    let ri = ip_role.and_then(|r| role_score(p, r, a.group));
-    let ro = oop_role.and_then(|r| role_score(p, r, b.group));
+    let ri = ip_role.and_then(|r| role_score(p, r, a.group, mode));
+    let ro = oop_role.and_then(|r| role_score(p, r, b.group, mode));
     let base = match (ri, ro) {
         (Some(i), Some(o)) => i.score as f32 * 0.55 + o.score as f32 * 0.45,
         (Some(i), None) => i.score as f32,
@@ -239,12 +207,13 @@ pub fn best_roles_for_player(
     code: Option<&str>,
     wide_cb: bool,
     n: usize,
+    mode: FitMode,
 ) -> Vec<RoleCandidate> {
     let mut ranked: Vec<RoleCandidate> = roles_for(group, phase, code, wide_cb)
         .into_iter()
         .map(|r| RoleCandidate {
             role_id: r.id,
-            score: role_score(p, r, group).map(|rf| rf.score).unwrap_or(0),
+            score: role_score(p, r, group, mode).map(|rf| rf.score).unwrap_or(0),
         })
         .collect();
     ranked.sort_by_key(|a| std::cmp::Reverse(a.score));
@@ -349,7 +318,7 @@ pub fn style_fit(players: &[Player], style_id: &str) -> u8 {
 }
 
 /// Rank all 8 built-in templates for a given squad (`>= 11` players).
-pub fn suggest_tactics(players: &[Player], lang: Lang) -> Vec<TacticSuggestion> {
+pub fn suggest_tactics(players: &[Player], mode: FitMode, lang: Lang) -> Vec<TacticSuggestion> {
     if players.len() < 11 {
         return Vec::new();
     }
@@ -359,14 +328,14 @@ pub fn suggest_tactics(players: &[Player], lang: Lang) -> Vec<TacticSuggestion> 
         .iter()
         .map(|tp| {
             let mut t = tactic_from_template(tp);
-            auto_pick_xi(&mut t, players);
+            auto_pick_xi(&mut t, players, mode);
 
             let xi: Vec<TacticSuggestionSlot> = t
                 .slots
                 .iter()
                 .map(|s| {
                     let p = s.pid.as_deref().and_then(|id| pmap.get(id).copied());
-                    let sc = p.map(|pl| slot_score(pl, &t, s)).unwrap_or(0);
+                    let sc = p.map(|pl| slot_score(pl, &t, s, mode)).unwrap_or(0);
                     TacticSuggestionSlot {
                         ip_code: s.ip_code.clone(),
                         ip_role: s.ip.clone(),
@@ -397,7 +366,7 @@ pub fn suggest_tactics(players: &[Player], lang: Lang) -> Vec<TacticSuggestion> 
                     .map(|s| {
                         bench
                             .iter()
-                            .map(|p| slot_score(*p, &t, s))
+                            .map(|p| slot_score(*p, &t, s, mode))
                             .max()
                             .unwrap_or(0) as f32
                     })
@@ -406,7 +375,7 @@ pub fn suggest_tactics(players: &[Player], lang: Lang) -> Vec<TacticSuggestion> 
             };
 
             let fit = style_fit(players, tp.style);
-            let audit = audit_tactic(&t, players, lang);
+            let audit = audit_tactic(&t, players, mode, lang);
             let total = (xi_avg as f32 * 0.55
                 + fit as f32 * 0.20
                 + depth as f32 * 0.15
@@ -611,8 +580,8 @@ pub fn training_plan(
         ) else {
             continue;
         };
-        let si = role_score(p, ri, ia.group).map(|rf| rf.score).unwrap_or(0);
-        let so = role_score(p, ro, oa.group).map(|rf| rf.score).unwrap_or(0);
+        let si = role_score(p, ri, ia.group, FitMode::Pure).map(|rf| rf.score).unwrap_or(0);
+        let so = role_score(p, ro, oa.group, FitMode::Pure).map(|rf| rf.score).unwrap_or(0);
         let focus_role = if si <= so { ri } else { ro };
 
         let mut seen_attr = HashSet::new();
@@ -703,7 +672,7 @@ mod fit_mode_tests {
         }
         let legacy = (((sum / w - 1.0) / 19.0) * 100.0).clamp(0.0, 100.0).round() as u8;
         assert_eq!(
-            role_score_with(&p, role, role.groups[0], FitMode::Pure)
+            role_score(&p, role, role.groups[0], FitMode::Pure)
                 .unwrap()
                 .score,
             legacy
@@ -716,10 +685,10 @@ mod fit_mode_tests {
         let fast = player_with(role, 12.0, 18.0);
         let slow = player_with(role, 12.0, 8.0);
         let gap = |m| {
-            let f = role_score_with(&fast, role, role.groups[0], m)
+            let f = role_score(&fast, role, role.groups[0], m)
                 .unwrap()
                 .score;
-            let s = role_score_with(&slow, role, role.groups[0], m)
+            let s = role_score(&slow, role, role.groups[0], m)
                 .unwrap()
                 .score;
             f as i32 - s as i32
@@ -737,10 +706,10 @@ mod fit_mode_tests {
         }
         p.a.insert(Attr::Pac, 20.0);
         p.a.insert(Attr::Dri, 20.0);
-        let amc = role_score_with(&p, chm, PosGroup::Amc, FitMode::Me)
+        let amc = role_score(&p, chm, PosGroup::Amc, FitMode::Me)
             .unwrap()
             .score;
-        let mc = role_score_with(&p, chm, PosGroup::Mc, FitMode::Me)
+        let mc = role_score(&p, chm, PosGroup::Mc, FitMode::Me)
             .unwrap()
             .score;
         assert!(amc > mc, "amc {amc} mc {mc}");
@@ -757,7 +726,7 @@ mod fit_mode_tests {
                 for a in [Attr::Pac, Attr::Acc, Attr::Sta, Attr::Jum, Attr::Str, Attr::Ant, Attr::Mar, Attr::Agi, Attr::Ref] {
                     p.a.insert(a, v);
                 }
-                let s = role_score_with(&p, role, role.groups[0], FitMode::Me)
+                let s = role_score(&p, role, role.groups[0], FitMode::Me)
                     .unwrap()
                     .score;
                 assert!(s <= 100, "{} {}", role.id, s);

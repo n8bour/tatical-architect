@@ -101,7 +101,8 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     let squad = &app.state.squad;
     let opp = &app.state.opponent;
 
-    let audit = audit_tactic(tactic, squad, lang);
+    let fit_mode = app.state.fit_mode;
+    let audit = audit_tactic(tactic, squad, fit_mode, lang);
     let top_findings: Vec<_> = audit
         .findings
         .iter()
@@ -111,13 +112,13 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         .collect();
 
     let best_sugg = if squad.len() >= 11 {
-        suggest_tactics(squad, lang).into_iter().next()
+        suggest_tactics(squad, fit_mode, lang).into_iter().next()
     } else {
         None
     };
 
     let opp_rep = if !opp.is_empty() {
-        Some(opponent_report(tactic, squad, opp, lang))
+        Some(opponent_report(tactic, squad, opp, fit_mode, lang))
     } else {
         None
     };

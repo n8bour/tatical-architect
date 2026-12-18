@@ -381,10 +381,11 @@ pub fn render_tactic_analyse(
     let theme = cx.theme().clone();
     let entity = cx.entity();
     let lang = app.state.lang;
+    let fit_mode = app.state.fit_mode;
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let pmap: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let audit = audit_tactic(t, squad, lang);
+    let audit = audit_tactic(t, squad, fit_mode, lang);
     let syn = synergy_report(t, squad, lang);
 
     // ------------------------------------------------------------------ header
@@ -688,7 +689,7 @@ pub fn render_tactic_analyse(
                             let mut nt = tactic_from_template(tp);
                             nt.name = tr(lang, tp.name_pt);
                             if this.state.squad.len() >= 11 {
-                                auto_pick_xi(&mut nt, &this.state.squad);
+                                auto_pick_xi(&mut nt, &this.state.squad, this.state.fit_mode);
                             }
                             apply_tactic_to_app(this, nt, false, cx);
                             this.selected_slot = None;
@@ -707,7 +708,7 @@ pub fn render_tactic_analyse(
             s.pid
                 .as_deref()
                 .and_then(|pid| pmap.get(pid).copied())
-                .map_or(0, |p| slot_score(p, t, s))
+                .map_or(0, |p| slot_score(p, t, s, fit_mode))
         })
         .collect();
     let pitch = interactive_pitch(
@@ -760,7 +761,7 @@ pub fn render_tactic_analyse(
                             return;
                         }
                         let squad = std::mem::take(&mut this.state.squad);
-                        auto_pick_xi(&mut this.state.tactic, &squad);
+                        auto_pick_xi(&mut this.state.tactic, &squad, this.state.fit_mode);
                         this.state.squad = squad;
                         this.state.set_toast(
                             l(lang, "XI escolhido pela melhor adequação", "XI picked by best fit"),
@@ -945,6 +946,7 @@ fn render_slot_editor(
     cx: &mut Context<ArchitectApp>,
 ) -> Div {
     let lang = app.state.lang;
+    let fit_mode = app.state.fit_mode;
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let s = &t.slots[i];
@@ -967,7 +969,7 @@ fn render_slot_editor(
     let ip_roles = roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb);
     let oop_roles = roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb);
     let role_label = |r: &Role, group: ta_core::types::PosGroup| -> String {
-        match player.and_then(|p| role_score(p, r, group)) {
+        match player.and_then(|p| role_score(p, r, group, fit_mode)) {
             Some(f) => format!("{} — {}", role_name(r, lang), f.score),
             None => role_name(r, lang),
         }
@@ -1011,7 +1013,7 @@ fn render_slot_editor(
 
     // Player picker (sorted by fit for this slot; picking an assigned player swaps them).
     if !squad.is_empty() {
-        let mut plist: Vec<(&Player, u8)> = squad.iter().map(|q| (q, slot_score(q, t, s))).collect();
+        let mut plist: Vec<(&Player, u8)> = squad.iter().map(|q| (q, slot_score(q, t, s, fit_mode))).collect();
         plist.sort_by_key(|x| std::cmp::Reverse(x.1));
         let mut items: Vec<(SharedString, bool)> = vec![(
             SharedString::from(l(lang, "— vazio —", "— empty —")),
@@ -1136,8 +1138,8 @@ fn render_slot_editor(
 
     // Suitability and best IP roles for this player here.
     if let Some(p) = player {
-        let sc = slot_score(p, t, s);
-        let best = best_roles_for_player(p, a.group, Phase::Ip, Some(&a.code), a.wide_cb, 3);
+        let sc = slot_score(p, t, s, fit_mode);
+        let best = best_roles_for_player(p, a.group, Phase::Ip, Some(&a.code), a.wide_cb, 3, fit_mode);
         let best_txt: Vec<String> = best
             .iter()
             .filter_map(|c| role_by_id(c.role_id).map(|r| format!("{} {}", role_name(r, lang), c.score)))
