@@ -451,8 +451,8 @@ pub fn training_plan(
     push(
         "trap",
         lang.pick(
-            "Vale ~3 pontos por época nos testes FM27, mesmo sem armadilha definida.",
-            "Worth ~3 points a season in FM27 tests, even without a trap set.",
+            "Vale ~3 pontos por época nos testes FM27 (Fm-Match-Lab): a área mais valiosa, com a Organização com Bola.",
+            "Worth ~3 points a season in FM27 tests (Fm-Match-Lab): the most valuable area, with In Possession Shape.",
         )
         .to_string(),
         3,
