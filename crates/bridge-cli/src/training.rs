@@ -209,7 +209,14 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             one_match,
             two_matches,
             youth,
-        } => season_apply(ctx, preseason, no_match, one_match, two_matches, team_of(youth)),
+        } => season_apply(
+            ctx,
+            preseason,
+            no_match,
+            one_match,
+            two_matches,
+            team_of(youth),
+        ),
         TrainingCmd::ImportFmf { dir, names } => import_fmf(ctx, dir.as_deref(), &names),
     }
 }
