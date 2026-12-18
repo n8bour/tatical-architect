@@ -2761,7 +2761,7 @@ pub enum TrainingTeam {
     #[default]
     First,
     /// The club's youth team (`Club.YouthTeam`, e.g. U19s). Its training is usually delegated to
-    /// youth staff; applying a schedule takes that week under the manager's control.
+    /// youth staff; FM still applies a schedule sent for such a week and keeps the staff in charge.
     Youth,
 }
 

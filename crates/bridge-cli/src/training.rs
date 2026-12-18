@@ -129,7 +129,7 @@ pub enum TrainingCmd {
         monday: String,
         #[arg(value_name = "UID", allow_hyphen_values = true)]
         uid: i64,
-        /// Apply to the club's youth team, taking that week from the youth staff.
+        /// Apply to the club's youth team, even when its training is delegated to youth staff.
         #[arg(long)]
         youth: bool,
     },

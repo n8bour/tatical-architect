@@ -5530,8 +5530,8 @@ impl<T: BridgeTransport> FmbClient<T> {
     }
 
     /// Count the weeks that need nothing (past the horizon, locked, already set, delegated) and
-    /// return the rest with their live state. Youth weeks delegated to staff are taken over: they
-    /// are sent with the manager-control record instead of the staff one.
+    /// return the rest with their live state. Youth weeks delegated to staff are still sent, with
+    /// the manager-control record (FM applies the schedule and keeps the staff in charge).
     fn weeks_to_apply<'a>(
         &self,
         items: &'a [(String, BridgeFmSchedule)],
@@ -9714,7 +9714,7 @@ mod tests {
     }
 
     #[test]
-    fn youth_weeks_delegated_to_staff_are_taken_over_only_for_the_youth_team() {
+    fn youth_weeks_delegated_to_staff_are_applied_only_for_the_youth_team() {
         let sched = BridgeFmSchedule {
             uid: 7,
             name: "Schedule 7".into(),
