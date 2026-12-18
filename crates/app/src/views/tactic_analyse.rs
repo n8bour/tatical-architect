@@ -966,8 +966,8 @@ fn render_slot_editor(
         .and_then(|pid| squad.iter().find(|p| p.id == pid));
     let ip_roles = roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb);
     let oop_roles = roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb);
-    let role_label = |r: &Role| -> String {
-        match player.and_then(|p| role_score(p, r)) {
+    let role_label = |r: &Role, group: ta_core::types::PosGroup| -> String {
+        match player.and_then(|p| role_score(p, r, group)) {
             Some(f) => format!("{} — {}", role_name(r, lang), f.score),
             None => role_name(r, lang),
         }
@@ -1041,11 +1041,11 @@ fn render_slot_editor(
 
     let ip_items: Vec<(SharedString, bool)> = ip_roles
         .iter()
-        .map(|r| (SharedString::from(role_label(r)), r.id == s.ip))
+        .map(|r| (SharedString::from(role_label(r, a.group)), r.id == s.ip))
         .collect();
     let oop_items: Vec<(SharedString, bool)> = oop_roles
         .iter()
-        .map(|r| (SharedString::from(role_label(r)), r.id == s.oop))
+        .map(|r| (SharedString::from(role_label(r, b.group)), r.id == s.oop))
         .collect();
     let ip_ids: Vec<&'static str> = ip_roles.iter().map(|r| r.id).collect();
     let oop_ids: Vec<&'static str> = oop_roles.iter().map(|r| r.id).collect();
@@ -1057,7 +1057,8 @@ fn render_slot_editor(
                 format!("{} ({})", l(lang, "Papel com bola", "In-possession role"), group_name(a.group, lang)),
                 select_menu(
                     ("an-role-ip", i),
-                    ri.map(&role_label).unwrap_or_else(|| s.ip.clone()),
+                    ri.map(|r| role_label(r, a.group))
+                        .unwrap_or_else(|| s.ip.clone()),
                     ip_items,
                     entity,
                     move |ix, this, cx| {
@@ -1073,7 +1074,8 @@ fn render_slot_editor(
                 format!("{} ({})", l(lang, "Papel sem bola", "Out-of-possession role"), group_name(b.group, lang)),
                 select_menu(
                     ("an-role-oop", i),
-                    ro.map(&role_label).unwrap_or_else(|| s.oop.clone()),
+                    ro.map(|r| role_label(r, b.group))
+                        .unwrap_or_else(|| s.oop.clone()),
                     oop_items,
                     entity,
                     move |ix, this, cx| {

@@ -6,8 +6,8 @@ use crate::data::{attr_from_norm_header, l, norm_header, role_by_id, roles_for, 
 use crate::engine::scoring::{pos_factor, role_score, slot_score};
 use crate::types::{
     Attr, AttrLookup, BestGain, Foot, JoinLikelihood, Lang, LoanFilter, Phase, Player, PosGroup,
-    PosLevel, Role, ScoutContext, ScoutDb, ScoutFilter, ScoutHid, ScoutMatch, ScoutPers,
-    ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
+    PosLevel, Role, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutHid, ScoutMatch,
+    ScoutPers, ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
     SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
 use rayon::prelude::*;
@@ -1182,7 +1182,7 @@ pub fn best_roles(
         }
         for r in roles_for(g, phase, None, g == PosGroup::Dc) {
             if seen.insert(r.id) {
-                let sc = role_score(p, r).map(|f| f.score).unwrap_or(0);
+                let sc = role_score(p, r, g).map(|f| f.score).unwrap_or(0);
                 out.push((g, r, sc));
             }
         }
@@ -1416,7 +1416,7 @@ pub fn scout_filter(
             }
             for m in &mut matches {
                 m.role_score = Some(
-                    role_score(&db.players[m.index], role)
+                    role_score(&db.players[m.index], role, role.groups[0])
                         .map(|rf| rf.score)
                         .unwrap_or(0),
                 );
@@ -1501,7 +1501,7 @@ pub fn scout_filter(
 }
 
 // ============================================================================
-// 11 Predefined Scouting Presets
+// 12 Predefined Scouting Presets
 // ============================================================================
 
 pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
@@ -1706,6 +1706,32 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
                 value_max: Some(cheap),
                 club_rep_max: Some(4000),
                 sort: ScoutSort::Pa,
+                ..d()
+            },
+            need_squad: false,
+            need_my_club: false,
+            weak_spot: false,
+        },
+        ScoutPreset {
+            key: "engine_physical",
+            icon: "⚡",
+            name: l(lang, "Físico do motor FM27", "FM27 engine physicals").to_string(),
+            desc: l(
+                lang,
+                "Velocidade, Aceleração e Resistência ≥ 13, até 30 anos: o nível da Liga Portugal pelas medianas de squirrel_plays; são os atributos que mais pesam no motor FM27.",
+                "Pace, Acceleration and Stamina ≥ 13, up to 30 years old: Liga Portugal level by squirrel_plays' league medians; the attributes the FM27 match engine rewards most.",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                age_max: Some(30),
+                attrs: [Attr::Pac, Attr::Acc, Attr::Sta]
+                    .into_iter()
+                    .map(|k| ScoutAttrFilter {
+                        k: Some(k),
+                        min: Some(13),
+                    })
+                    .collect(),
+                sort: ScoutSort::Ca,
                 ..d()
             },
             need_squad: false,

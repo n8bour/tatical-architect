@@ -24,7 +24,7 @@ pub use routines::{
     UnmetThreshold,
 };
 pub use insights::{
-    bench_and_successors, opponent_report, recommend_pis, set_piece_plan, sp_aerial, sp_captain,
+    bench_and_successors, fm27_set_piece_notes, opponent_report, recommend_pis, set_piece_plan, sp_aerial, sp_captain,
     sp_corner, sp_cover, sp_edge, sp_fk_cross, sp_fk_direct, sp_marker, sp_outlet, sp_penalty,
     sp_zone,
 };
@@ -34,8 +34,8 @@ pub use parsers::{
 };
 pub use scoring::{
     avg_attr, best_roles_for_player, complexity_of, fit_mode, foot_factor, pos_factor, role_score,
-    role_score_with, set_fit_mode, FitMode,
-    slot_score, style_fit, suggest_tactics, training_plan,
+    role_score_with, set_fit_mode, slot_pos_factor, slot_score, style_fit, suggest_tactics,
+    training_plan, FitMode,
 };
 pub use synergy::{
     synergy_attack, synergy_part_name, synergy_phase_name, synergy_report, SynergyAttack,
@@ -544,6 +544,17 @@ mod tests {
         assert!((pos_factor(&p, PosGroup::MLr, crate::types::Side::L) - 0.82).abs() < 1e-6);
         assert!((pos_factor(&p, PosGroup::St, crate::types::Side::C) - 0.6).abs() < 1e-6);
         assert!((pos_factor(&p, PosGroup::Gk, crate::types::Side::C) - 0.1).abs() < 1e-6);
+
+        // FM27: wrong in possession only costs about half of wrong in both; wrong out of possession
+        // only costs ~10% of it.
+        let aml_c = (PosGroup::AmLr, crate::types::Side::L);
+        let st_c = (PosGroup::St, crate::types::Side::C);
+        let ip_off = slot_pos_factor(&p, st_c, aml_c);
+        let oop_off = slot_pos_factor(&p, aml_c, st_c);
+        let both_off = slot_pos_factor(&p, st_c, st_c);
+        assert!((ip_off - 0.8).abs() < 1e-6);
+        assert!((oop_off - 0.96).abs() < 1e-6);
+        assert!((both_off - 0.56).abs() < 1e-6);
 
         // 55/45 IP/OOP blend check
         let t = new_tactic("4-3-3 DM Wide", "4-3-3 DM Wide", Lang::En);
