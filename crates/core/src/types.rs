@@ -731,6 +731,8 @@ pub struct TrainingAreaDef {
     pub key: &'static str,
     pub name: &'static str,
     pub session_pt: &'static str,
+    /// Team-instruction keys this area trains; empty for the two shape areas (formations).
+    pub ti_keys: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy)]

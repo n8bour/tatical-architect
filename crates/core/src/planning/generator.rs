@@ -8,6 +8,7 @@ use crate::data::pi_rules::{pi_allowed, pi_conflicts};
 use crate::data::roles::{role_index, ROLES};
 use crate::data::{
     l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role, FORMATIONS,
+    TRAINING_AREAS,
 };
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
@@ -2535,24 +2536,14 @@ pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
     out
 }
 
-/// The eight familiarity areas a switch can reset: both shapes, then the team-instruction keys
-/// each Tactical Understanding area trains.
-const FAMILIARITY_AREAS: [&[&str]; 6] = [
-    &["loe", "dline"],
-    &["trigger"],
-    &["press_trap"],
-    &["passing", "tempo", "reception"],
-    &["buildup", "goal_kicks", "gk_target"],
-    &["patience", "crossing", "long_shots", "dribbling"],
-];
-
-/// Familiarity areas of `current` that switching to `new` would change (0..=8).
+/// Familiarity areas of `current` that switching to `new` would change (0..=8): both shapes, then
+/// the team-instruction keys each Tactical Understanding area trains.
 pub fn changed_familiarity_areas(current: &Tactic, new: &Tactic) -> usize {
     let shapes =
         usize::from(current.ip_form != new.ip_form) + usize::from(current.oop_form != new.oop_form);
-    let tis = FAMILIARITY_AREAS
+    let tis = TRAINING_AREAS
         .iter()
-        .filter(|keys| keys.iter().any(|k| ti_val(current, k) != ti_val(new, k)))
+        .filter(|a| a.ti_keys.iter().any(|k| ti_val(current, k) != ti_val(new, k)))
         .count();
     shapes + tis
 }
@@ -2874,6 +2865,16 @@ mod tests {
         close.ti.insert("press_trap".into(), flipped_trap);
         assert_eq!(changed_familiarity_areas(&current, &close), 1);
         assert!(!warns(&close));
+
+        let mut deeper_line = current.clone();
+        deeper_line
+            .ti
+            .insert("dline".into(), (ti_val(&current, "dline") + 1) % 5);
+        assert_eq!(
+            changed_familiarity_areas(&current, &deeper_line),
+            0,
+            "the defensive line is not part of Line of Engagement training"
+        );
 
         let mut new_shapes = new_tactic("4-2-3-1 DM Wide", "4-4-2", Lang::En);
         new_shapes.ti = current.ti.clone();
