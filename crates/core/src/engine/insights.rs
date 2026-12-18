@@ -1027,7 +1027,6 @@ fn why_attrs(p: &Player, keys: &[Attr], lang: Lang) -> String {
         .join(", ")
 }
 
-/// Complete set-piece & captaincy plan for the active XI.
 /// FM27 set-piece findings from the FMPortugal set-piece guide (Dec 2026).
 fn fm27_set_piece_tips(lang: Lang) -> impl Iterator<Item = SetPieceTip> {
     [
@@ -1052,6 +1051,7 @@ fn fm27_set_piece_tips(lang: Lang) -> impl Iterator<Item = SetPieceTip> {
     })
 }
 
+/// Complete set-piece & captaincy plan for the active XI.
 pub fn set_piece_plan<'a>(
     t: &Tactic,
     players: &'a [Player],
