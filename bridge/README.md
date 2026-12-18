@@ -123,7 +123,8 @@ Diagnostics (0.3+): `READAT <parentHex|auto> …` (read under FM's own screen no
 `SI.Core.SmallMessage` (`"b64:"`) serialization for `.fmf` file entries · (0.4.4+): `TREE <json>` (reads the bindings tree
 through own context nodes, no FM screen needed) · (0.4.5+): split into `Plugin.cs`, `Protocol.cs`, `Server.cs`,
 `TreeReader.cs`, `Patches.cs`; fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race and replaced per-write
-`Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()` (built locally, not yet live-verified in FM27).
+`Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()` (verified live on FM27 `27.2.1.2536568`:
+read-only `status`/`training effectiveness`/`schedules`/`weeks`, plus `training week-schedule` write and restore on a test save).
 Full list at the top of `Plugin.cs`.
 
 ## After an FM27 patch
