@@ -3840,7 +3840,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                 _ => {}
             }
         }
-        Some(out)
+        (!out.is_empty()).then_some(out)
     }
 
     /// Read FM27's live Coaching Assignments screen (`TeamTrainingReference|1700935276`),
@@ -10288,7 +10288,7 @@ mod tests {
         let root = json!({"entries": [
             pct(53),
             node(FmbIds::TE_KEY_NEXT_MATCH, vec![pct(65), text("We know \u{1}AwAA\u{2}St. Gallen\u{1}'s players.")]),
-            node(FmbIds::TE_KEY_ABILITY, vec![pct(55)]),
+            node(FmbIds::TE_KEY_ABILITY, vec![pct(55), text("\u{1}AwAA\u{1}")]),
             node(FmbIds::TE_KEY_BUY_IN, vec![pct(45)]),
             node(FmbIds::TE_KEY_TU, tu),
         ]});

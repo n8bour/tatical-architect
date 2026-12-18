@@ -154,6 +154,7 @@ pub(crate) fn apply_tactic_to_app(
 ) {
     app.state.tactic = tactic;
     app.selected_slot = Some(0);
+    app.training_ui.live_te = None;
     if open_analyser {
         app.section = NavSection::Tactic;
         app.tactic_tab = TacticTab::Analyse;

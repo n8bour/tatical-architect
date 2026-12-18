@@ -2587,10 +2587,10 @@ fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>
         |this, cx| spawn_read_effectiveness(this, cx),
         cx,
     );
-    let mut col = div().v_flex().gap_1().child(btn);
+    let mut col = div().v_flex().w_full().min_w_0().gap_1().child(btn);
     if let Some(te) = &app.training_ui.live_te {
         let summary = format!(
-            "{} {}% · {} {}% · {} {}% · {} {}% · {} {}%",
+            "{} {}% · {} {}% · {} {}% · {} {}% · {} {}% · {} {}%",
             l(lang, "Global", "Overall"),
             te.overall,
             l(lang, "Compreensão Tática", "Tactical Understanding"),
@@ -2601,6 +2601,8 @@ fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>
             te.player_buy_in,
             l(lang, "Próximo Jogo", "Next Match Info"),
             te.next_match_info,
+            l(lang, "Complexidade", "Complexity"),
+            te.complexity,
         );
         col = col.child(div().text_xs().text_color(muted_fg).child(summary));
         for line in &te.feedback {
