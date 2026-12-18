@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub const PLUGIN_DLL: &[u8] = include_bytes!("../../../bridge/dist/TacticalBibleBridge.dll");
 
 /// Must stay in sync with `Plugin.Version` in `bridge/TacticalBibleBridge/Plugin.cs`.
-pub const PLUGIN_VERSION: &str = "0.4.3";
+pub const PLUGIN_VERSION: &str = "0.4.4";
 
 /// Installation status of the BepInEx bridge plugin inside FM27.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1463,6 +1463,102 @@ pub fn monday_of_week(date: &str) -> Option<String> {
     Some(format_ymd(my, mm, md))
 }
 
+/// `count` consecutive Mondays starting at `monday` (`"YYYY-MM-DD"`); empty if `monday` is invalid.
+pub fn following_mondays(monday: &str, count: usize) -> Vec<String> {
+    let Some((y, m, d)) = parse_ymd(monday) else {
+        return Vec::new();
+    };
+    let start = ymd_to_days(y, m, d);
+    (0..count as i64)
+        .map(|i| {
+            let (wy, wm, wd) = days_to_ymd(start + 7 * i);
+            format_ymd(wy, wm, wd)
+        })
+        .collect()
+}
+
+/// One week of Freedom78's season blueprint (FMPortugal, 44 `.fmf` schedules).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freedom78Week {
+    /// `Preseason W1..W4`.
+    Preseason(u8),
+    /// `<phase> <theme 1..4> - <theme name> - <variant>`.
+    Cycle {
+        phase: &'static str,
+        theme: u8,
+        variant: &'static str,
+    },
+}
+
+/// Pick the Freedom78 schedule for a week.
+/// - Preseason weeks run W1→W4 in order; a preseason longer than 4 weeks stays on W4.
+/// - Season phase from the week's month: Development (Jun–Nov), Consolidation (Dec–Feb),
+///   Season Run-In (Mar–May).
+/// - Theme cycles 1→4 from the first competitive week, so rescans keep the same theme per week.
+/// - Variant from the week's fixtures: none → No Match, one → Sat Match, two or more → Wed Sat Matches.
+pub fn freedom78_week(
+    week_days: i64,
+    preseason: bool,
+    preseason_idx: usize,
+    first_comp_monday: Option<i64>,
+    fixture_count: usize,
+) -> Freedom78Week {
+    if preseason {
+        return Freedom78Week::Preseason(preseason_idx.min(3) as u8 + 1);
+    }
+    let (_, month, _) = days_to_ymd(week_days);
+    let phase = match month {
+        12 | 1 | 2 => "Consolidation",
+        3..=5 => "Season Run-In",
+        _ => "Development",
+    };
+    let anchor = first_comp_monday.unwrap_or(week_days);
+    let theme = ((week_days - anchor) / 7).rem_euclid(4) as u8 + 1;
+    let variant = match fixture_count {
+        0 => "No Match",
+        1 => "Sat Match",
+        _ => "Wed Sat Matches",
+    };
+    Freedom78Week::Cycle {
+        phase,
+        theme,
+        variant,
+    }
+}
+
+/// Lowercase, en/em dashes as `-`, single spaces: `.fmf` titles mix dash styles.
+fn normalize_schedule_name(name: &str) -> String {
+    name.replace(['–', '—'], "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The loaded native FM template matching a Freedom78 week, by name.
+pub fn find_freedom78_template(
+    templates: &[TrainingScheduleTemplate],
+    week: Freedom78Week,
+) -> Option<&TrainingScheduleTemplate> {
+    let matches = |name: &str| {
+        let n = normalize_schedule_name(name);
+        match week {
+            Freedom78Week::Preseason(w) => n.starts_with(&format!("preseason w{w} ")),
+            Freedom78Week::Cycle {
+                phase,
+                theme,
+                variant,
+            } => {
+                n.starts_with(&format!("{} {theme} - ", phase.to_lowercase()))
+                    && n.ends_with(&format!("- {}", variant.to_lowercase()))
+            }
+        }
+    };
+    templates
+        .iter()
+        .find(|t| t.fm_schedule.is_some() && matches(&t.name))
+}
+
 /// Return the 4 built-in App Meta weekly schedule templates derived from `plan`.
 pub fn builtin_app_schedule_templates(plan: &OptimizedTrainingPlan) -> Vec<TrainingScheduleTemplate> {
     const SPECS: [(&str, &str, ScheduleMode); 4] = [
@@ -1918,6 +2014,8 @@ pub fn plan_season_schedules(
         .filter(|&&(_, f)| !f.is_friendly)
         .map(|&(d, _)| d)
         .min();
+    let first_comp_monday = first_comp_days.map(|d| d - weekday_mon0_from_days(d) as i64);
+    let mut preseason_idx = 0_usize;
 
     let mut weeks = Vec::new();
     let mut w_days = start_mon_days;
@@ -1956,8 +2054,24 @@ pub fn plan_season_schedules(
         let override_tpl = rules
             .override_for_week(&week_start)
             .and_then(|oid| templates.iter().find(|t| t.id == oid));
-        let (chosen, is_overridden) = match override_tpl {
-            Some(tpl) => (Some(tpl), true),
+        let blueprint_tpl = rules
+            .freedom78_blueprint
+            .then(|| {
+                let week = freedom78_week(
+                    w_days,
+                    is_preseason,
+                    preseason_idx,
+                    first_comp_monday,
+                    week_fixtures.len(),
+                );
+                find_freedom78_template(templates, week)
+            })
+            .flatten();
+        if is_preseason {
+            preseason_idx += 1;
+        }
+        let (chosen, is_overridden) = match override_tpl.or(blueprint_tpl) {
+            Some(tpl) => (Some(tpl), override_tpl.is_some()),
             None => {
                 let target_id = rules.get(mode);
                 let found = templates
@@ -2709,5 +2823,120 @@ mod tests {
         assert_eq!(rules.override_for_week("2026-08-17"), Some("fm:custom:999999"));
         rules.clear_all_week_overrides();
         assert!(rules.week_overrides.is_empty());
+    }
+
+    #[test]
+    fn plan_season_schedules_follows_freedom78_blueprint() {
+        const THEMES: [&str; 4] = [
+            "Build-Up and Possession",
+            "Pressing and Defensive Cohesion",
+            "Chance Creation and Attack",
+            "Balance and Set Pieces",
+        ];
+        let mut names = vec![
+            "Preseason W1 – Physical Foundation".to_string(),
+            "Preseason W2 – Fitness Development".to_string(),
+            "Preseason W3 – Fitness & Ball Work – Two Friendlies".to_string(),
+            "Preseason W4 – Fitness & Tactical Integration – Wednesday Friendly".to_string(),
+        ];
+        for phase in ["Development", "Consolidation", "Season Run-In"] {
+            for (i, theme) in THEMES.iter().enumerate() {
+                for variant in ["No Match", "Sat Match", "Wed Sat Matches"] {
+                    names.push(format!("{phase} {} - {theme} - {variant}", i + 1));
+                }
+            }
+        }
+        let templates: Vec<TrainingScheduleTemplate> = names
+            .iter()
+            .enumerate()
+            .map(|(uid, name)| {
+                fm_schedule_to_template(&BridgeFmSchedule {
+                    uid: uid as i64 + 1,
+                    name: name.clone(),
+                    category: "Custom".into(),
+                    is_custom: true,
+                    builtin_cat_id: 0,
+                    match_variant: 0,
+                    sub_variant: 0,
+                    description: None,
+                })
+            })
+            .collect();
+        let fix = |date: &str, is_friendly: bool| BridgeSeasonFixture {
+            date: date.into(),
+            comp_id: if is_friendly { 0 } else { 10 },
+            comp_name: "Liga".into(),
+            is_friendly,
+            home_team_id: 1,
+            away_team_id: 2,
+        };
+        let fixtures = vec![
+            fix("2026-07-11", true),
+            fix("2026-07-18", true),
+            fix("2026-08-08", false), // first competitive match: week of 2026-08-03
+            fix("2026-08-12", false),
+            fix("2026-08-15", false),
+            fix("2026-08-29", false),
+        ];
+
+        let rules = SeasonScheduleRules::default();
+        let weeks =
+            plan_season_schedules("2026-06-29", "2027-03-07", &fixtures, &rules, &templates);
+        let name_of = |monday: &str| {
+            weeks
+                .iter()
+                .find(|w| w.week_start == monday)
+                .map(|w| w.template_name.as_str())
+                .unwrap()
+        };
+
+        // Five preseason weeks: W1→W4 in order, then W4 again.
+        assert!(name_of("2026-06-29").starts_with("Preseason W1"));
+        assert!(name_of("2026-07-06").starts_with("Preseason W2"));
+        assert!(name_of("2026-07-13").starts_with("Preseason W3"));
+        assert!(name_of("2026-07-20").starts_with("Preseason W4"));
+        assert!(name_of("2026-07-27").starts_with("Preseason W4"));
+        // Theme cycles from the first competitive week; variant follows the week's fixtures.
+        assert_eq!(
+            name_of("2026-08-03"),
+            "Development 1 - Build-Up and Possession - Sat Match"
+        );
+        assert_eq!(
+            name_of("2026-08-10"),
+            "Development 2 - Pressing and Defensive Cohesion - Wed Sat Matches"
+        );
+        assert_eq!(
+            name_of("2026-08-17"),
+            "Development 3 - Chance Creation and Attack - No Match"
+        );
+        assert_eq!(
+            name_of("2026-08-24"),
+            "Development 4 - Balance and Set Pieces - Sat Match"
+        );
+        assert_eq!(
+            name_of("2026-08-31"),
+            "Development 1 - Build-Up and Possession - No Match"
+        );
+        // Phase from the month; the theme keeps counting across phases.
+        assert_eq!(
+            name_of("2026-12-07"),
+            "Consolidation 3 - Chance Creation and Attack - No Match"
+        );
+        assert_eq!(
+            name_of("2027-03-01"),
+            "Season Run-In 3 - Chance Creation and Attack - No Match"
+        );
+        assert!(weeks
+            .iter()
+            .all(|w| w.uses_native_fm_schedule && !w.is_overridden));
+
+        let off = SeasonScheduleRules {
+            one_match: "fm:custom:1".into(),
+            freedom78_blueprint: false,
+            ..SeasonScheduleRules::default()
+        };
+        let weeks_off =
+            plan_season_schedules("2026-08-03", "2026-08-09", &fixtures, &off, &templates);
+        assert_eq!(weeks_off[0].template_id, "fm:custom:1");
     }
 }

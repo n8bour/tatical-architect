@@ -2856,6 +2856,9 @@ pub struct SeasonScheduleRules {
     pub two_matches: String,
     #[serde(default)]
     pub week_overrides: BTreeMap<String, String>,
+    /// Pick each week's schedule from Freedom78's 44-schedule season blueprint when those schedules
+    /// are loaded in FM; the per-mode rules above cover weeks the blueprint has no schedule for.
+    pub freedom78_blueprint: bool,
 }
 
 impl Default for SeasonScheduleRules {
@@ -2866,6 +2869,7 @@ impl Default for SeasonScheduleRules {
             one_match: "preset:meta_1match".to_string(),
             two_matches: "preset:meta_2matches".to_string(),
             week_overrides: BTreeMap::new(),
+            freedom78_blueprint: true,
         }
     }
 }
@@ -2928,13 +2932,50 @@ pub struct SeasonWeekPlan {
 }
 
 /// Summary of applying planned season schedules through the FM27 bridge.
+/// `weeks_applied` counts only weeks whose read-back confirmed the change.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BridgeSeasonApplySummary {
     pub weeks_planned: usize,
     pub weeks_applied: usize,
+    /// Weeks that already had the planned schedule (nothing sent).
+    pub weeks_unchanged: usize,
+    /// Weeks FM does not let the manager edit (past weeks, locked rest weeks).
+    pub weeks_locked: usize,
     pub weeks_skipped: usize,
     pub slot_edits_applied: usize,
     pub errors: Vec<String>,
+}
+
+/// One live FM27 training week, read through the bindings tree for any date (plugin >= 0.4.4).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BridgeTrainingWeek {
+    /// Monday `"YYYY-MM-DD"`.
+    pub monday: String,
+    /// False past FM's plannable horizon.
+    pub in_horizon: bool,
+    pub editable: bool,
+    pub schedule_id: Option<i64>,
+    pub schedule_name: String,
+    /// `Some(false)` when training is delegated to staff; `None` when FM did not expose the control record.
+    pub human_controlled: Option<bool>,
+}
+
+impl BridgeTrainingWeek {
+    /// Whether the week already runs `sched`. Custom and built-in schedules can share a UID,
+    /// so a readable week name must agree; built-in list names carry a " (N matches)" suffix
+    /// the week name lacks.
+    pub fn has_schedule(&self, sched: &BridgeFmSchedule) -> bool {
+        let week = self.schedule_name.trim().to_lowercase();
+        if week.is_empty() {
+            return self.schedule_id == Some(sched.uid);
+        }
+        let name = sched.name.trim().to_lowercase();
+        let same_name = name == week
+            || name
+                .strip_prefix(&week)
+                .is_some_and(|rest| rest.starts_with(" ("));
+        same_name && self.schedule_id.is_none_or(|id| id == sched.uid)
+    }
 }
 
 /// Summary of batch-importing `.fmf` custom training schedules via FM27's Load dialog.
@@ -3011,6 +3052,28 @@ const fn default_v1() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn training_week_match_needs_name_when_uids_collide() {
+        let sched = |uid, name: &str, custom| BridgeFmSchedule {
+            uid,
+            name: name.into(),
+            category: String::new(),
+            is_custom: custom,
+            builtin_cat_id: 0,
+            match_variant: 0,
+            sub_variant: 0,
+            description: None,
+        };
+        let week = BridgeTrainingWeek {
+            schedule_id: Some(50),
+            schedule_name: "Pre-Season - Early".into(),
+            ..Default::default()
+        };
+        assert!(!week.has_schedule(&sched(50, "Consolidation 1 - Build-Up - No Match", true)));
+        assert!(week.has_schedule(&sched(50, "Pre-Season - Early (No matches)", false)));
+        assert!(!week.has_schedule(&sched(50, "Pre-Season - Early Plus", false)));
+    }
 
     #[test]
     fn attr_roundtrip_all_47() {

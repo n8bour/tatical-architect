@@ -5,11 +5,13 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use clap::Subcommand;
 use ta_core::planning::optimize_coach_assignments;
-use ta_core::planning::training::{fm_schedule_to_template, plan_season_schedules};
+use ta_core::planning::training::{
+    fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
+};
 use ta_core::types::{
-    CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang, RestConditionRule,
-    ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules, TrainingIntensity,
-    TrainingScheduleTemplate,
+    BridgeSeasonApplySummary, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang,
+    RestConditionRule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
+    TrainingIntensity, TrainingScheduleTemplate,
 };
 
 /// Training commands: read ones need no flag; write commands require `--yes`.
@@ -23,6 +25,14 @@ pub enum TrainingCmd {
     Mentoring,
     /// Print live calendar days and 3 slots per day (`READAT auto` with overview fallback).
     Calendar,
+    /// Print FM27 training weeks from the week of `DATE` through the bindings tree (plugin 0.4.4+):
+    /// editable/locked, current schedule, and training control.
+    Weeks {
+        #[arg(value_name = "DATE")]
+        date: String,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=60))]
+        count: u16,
+    },
     /// Print FM27 training schedule library (custom and built-in schedules).
     Schedules,
     /// Scan FM27 season months and fixtures and summarize week modes.
@@ -144,6 +154,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
         TrainingCmd::Rest => rest(ctx),
         TrainingCmd::Mentoring => mentoring(ctx),
         TrainingCmd::Calendar => calendar(ctx),
+        TrainingCmd::Weeks { date, count } => weeks(ctx, &date, count),
         TrainingCmd::Schedules => schedules(ctx),
         TrainingCmd::SeasonScan => season_scan(ctx),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
@@ -306,6 +317,51 @@ fn calendar(ctx: &mut Ctx) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn weeks(ctx: &mut Ctx, date: &str, count: u16) -> Result<()> {
+    let first = monday_of_week(date)
+        .ok_or_else(|| CliError(format!("invalid date {date} (expected YYYY-MM-DD)")))?;
+    let mondays = following_mondays(&first, usize::from(count));
+    let live = ctx.fmb.read_training_weeks(&mondays)?;
+    for (monday, week) in mondays.iter().zip(live) {
+        let Some(w) = week.map(|w| w.week) else {
+            println!("{monday}  (not resolved)");
+            continue;
+        };
+        if !w.in_horizon {
+            println!("{monday}  (past the plannable horizon)");
+            continue;
+        }
+        let state = if w.editable { "edit" } else { "lock" };
+        let control = match w.human_controlled {
+            Some(true) => "manager",
+            Some(false) => "staff",
+            None => "?",
+        };
+        let id = w.schedule_id.map_or("-".to_string(), |id| id.to_string());
+        println!(
+            "{monday}  [{state}] control={control} id={id} {}",
+            w.schedule_name
+        );
+    }
+    Ok(())
+}
+
+fn print_season_summary(label: &str, s: &BridgeSeasonApplySummary) {
+    println!(
+        "{label}: planned={} applied={} unchanged={} locked={} skipped={} slot_edits={} errors={}",
+        s.weeks_planned,
+        s.weeks_applied,
+        s.weeks_unchanged,
+        s.weeks_locked,
+        s.weeks_skipped,
+        s.slot_edits_applied,
+        s.errors.len()
+    );
+    for err in &s.errors {
+        println!("  error: {err}");
+    }
 }
 
 fn mode_label(mode: ScheduleMode) -> &'static str {
@@ -554,11 +610,17 @@ fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64) -> Result<()> {
                 "unknown FM training schedule uid {uid} (run `fmb training schedules` first)"
             ))
         })?;
-    ctx.fmb.apply_week_fm_schedule(c, monday, &sched)?;
-    println!(
-        "week-schedule: applied uid={} ({}) to week {monday}",
-        sched.uid, sched.name
-    );
+    let mut summary = BridgeSeasonApplySummary {
+        weeks_planned: 1,
+        ..Default::default()
+    };
+    ctx.fmb.apply_native_weeks(
+        c,
+        &[(monday.to_string(), sched)],
+        &mut summary,
+        &mut |msg: &str| println!("  {msg}"),
+    )?;
+    print_season_summary("week-schedule", &summary);
     Ok(())
 }
 
@@ -629,17 +691,7 @@ fn season_apply(
     let summary = ctx
         .fmb
         .apply_season_schedules(&weeks, &templates, |msg| println!("  {msg}"))?;
-    println!(
-        "season-apply: planned={} applied={} skipped={} slot_edits={} errors={}",
-        summary.weeks_planned,
-        summary.weeks_applied,
-        summary.weeks_skipped,
-        summary.slot_edits_applied,
-        summary.errors.len()
-    );
-    for err in &summary.errors {
-        println!("  error: {err}");
-    }
+    print_season_summary("season-apply", &summary);
     Ok(())
 }
 
