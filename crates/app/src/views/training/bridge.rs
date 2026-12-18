@@ -1204,6 +1204,26 @@ fn apply_live_mentoring<T: ta_core::types::BridgeTransport>(
     Ok(summary)
 }
 
+pub(super) fn spawn_delete_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    spawn_training_job(
+        app,
+        "A apagar grupos de mentoria no FM…",
+        "Deleting mentoring groups in FM…",
+        move |lang| {
+            let mut client = BackendBridgeTransport::client(lang);
+            let c = client.context()?;
+            let mut summary = client.delete_all_mentoring_groups(c)?;
+            summary.section = l(lang, "Grupos de Mentoria", "Mentoring Groups").to_string();
+            Ok(summary)
+        },
+        |this, summary, _| {
+            let lang = this.state.lang;
+            finish_apply_summary(this, summary, lang);
+        },
+        cx,
+    );
+}
+
 pub(super) fn spawn_apply_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
