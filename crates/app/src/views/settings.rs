@@ -919,6 +919,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                     Ok(msg) => {
                                         this.state.apply_theme(Some(window), cx);
                                         this.settings_inputs.sync_from_state(this, window, cx);
+                                        this.training_ui.live_te = None;
                                         this.state.set_toast(msg, ToastKind::Success);
                                     }
                                     Err(err) => this.state.set_toast(err, ToastKind::Error),

@@ -371,6 +371,7 @@ pub(crate) fn import_squad_from_picker(
     if ext == "json" && !force_opp {
         match app.state.import_backup_path(&path) {
             Ok(msg) => {
+                app.training_ui.live_te = None;
                 sync_animated_pitch(app, cx);
                 app.state.set_toast(msg, ToastKind::Success);
                 cx.notify();

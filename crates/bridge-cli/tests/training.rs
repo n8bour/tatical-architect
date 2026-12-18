@@ -616,8 +616,16 @@ fn read_commands_work_without_yes_and_emit_no_writes() {
 
     let r_te = p.fmb(&["training", "effectiveness"]);
     assert!(r_te.ok, "{r_te:?}");
-    assert!(r_te.stdout.contains("overall=53") && r_te.stdout.contains("complexity=24"), "{}", r_te.stdout);
-    assert!(r_te.stdout.contains("· We know St. Gallen's players."), "{}", r_te.stdout);
+    assert!(
+        r_te.stdout.contains("overall=53") && r_te.stdout.contains("complexity=24"),
+        "{}",
+        r_te.stdout
+    );
+    assert!(
+        r_te.stdout.contains("· We know St. Gallen's players."),
+        "{}",
+        r_te.stdout
+    );
     assert_eq!(r_te.stdout.matches('·').count(), 1, "{}", r_te.stdout);
 
     assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
