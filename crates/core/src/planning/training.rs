@@ -2347,7 +2347,14 @@ mod tests {
     fn high_controversy_veteran_is_kept_out_of_mentoring() {
         let (tactic, mut squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let mentor = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En)
+        let mentor = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        )
             .mentoring_groups
             .iter()
             .flat_map(|g| &g.members)
@@ -2358,7 +2365,14 @@ mod tests {
         p.pers.insert("controversy".into(), 17.0);
         let name = p.name.clone();
 
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         assert!(plan.unsafe_mentors.contains(&name));
         assert!(plan
             .mentoring_groups
