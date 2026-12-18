@@ -1035,8 +1035,8 @@ fn fm27_set_piece_tips(lang: Lang) -> impl Iterator<Item = SetPieceTip> {
             "Corners: in one tested season (FM Rensie), the far post gave 11 goals and a 38% success rate against 3 goals and 8% at the near post. In the routine frequency, set the far post to More Often and the near post to Less Often, then check your Data Hub (Set Piece First Contacts).",
         ),
         (
-            "Penáltis: as três opções por baixo da lista (deixar marcar quem já bisou, trocar depois de marcar, trocar depois de falhar) vêm desligadas. Reveja a lista de vez em quando: quem sai deixa buracos.",
-            "Penalties: the three options below the list (let a player on two goals take it, change taker after a scored or a missed penalty) are off by default. Check the list now and then: players who leave leave gaps.",
+            "Penáltis: as três opções por baixo da lista (deixar marcar quem já bisou, trocar se o jogador já marcou um penálti, trocar se já falhou um) vêm desligadas. Reveja a lista de vez em quando: quem sai deixa buracos.",
+            "Penalties: the three options below the list (let a player on two goals take it, change taker if he has already taken a penalty, or already missed one) are off by default. Check the list now and then: players who leave leave gaps.",
         ),
         (
             "Guarda-redes nas bolas paradas: nos testes FM27 não compensou a perder depois dos 70 minutos e custou 3 pontos por época com 10 jogadores.",
