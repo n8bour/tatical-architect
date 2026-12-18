@@ -3,6 +3,7 @@
 mod common;
 use common::{base_reply, run_fmb, FakePlugin, Output};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -93,9 +94,63 @@ fn coach_cat_entry(
     ])
 }
 
+/// `TREE` week reads: every week editable, showing the schedule last applied to it (uid 0 = none).
+fn tree_weeks_reply(cmd: &str, applied: &Mutex<HashMap<String, i64>>) -> String {
+    let spec: Value = serde_json::from_str(&cmd["TREE ".len()..]).unwrap();
+    let applied = applied.lock().unwrap();
+    let nodes: Vec<String> = spec["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| {
+            let monday = node["set"][2][1][1].as_str().unwrap();
+            let uid = applied.get(monday).copied().unwrap_or(0);
+            json!([
+                dyn_ref(vec![]),
+                monday,
+                "True",
+                uid.to_string(),
+                "",
+                null,
+                null
+            ])
+            .to_string()
+        })
+        .collect();
+    format!("OK {}", nodes.join("\u{1e}"))
+}
+
 fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
     let slot0_sid = Arc::new(AtomicI32::new(300));
+    let applied_weeks: Arc<Mutex<HashMap<String, i64>>> = Arc::default();
     move |cmd| {
+        if cmd.starts_with("TREE ") {
+            return tree_weeks_reply(cmd, &applied_weeks);
+        }
+        let confirm_week = format!(
+            "SENDJ {} FM.UI.CalendarReference ",
+            FmbIds::CAL_EV_CONFIRM_SCHEDULE
+        );
+        if cmd.starts_with(&confirm_week) {
+            let payload: Value = serde_json::from_str(&cmd[cmd.find('{').unwrap()..]).unwrap();
+            let field = |rec: &Value, key: i64| -> Value {
+                rec["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e[0].as_i64() == Some(key))
+                    .map(|e| e[2].clone())
+                    .unwrap()
+            };
+            let monday = field(&payload, FmbIds::CAL_KEY_DATE);
+            let desc = field(&payload, FmbIds::CAL_SCHED_KEY_DESCRIPTOR);
+            let uid = field(&desc, FmbIds::SCHED_KEY_UID);
+            applied_weeks.lock().unwrap().insert(
+                monday.as_str().unwrap().to_string(),
+                uid.as_str().unwrap().parse().unwrap(),
+            );
+            return "OK".into();
+        }
         if cmd.starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_CONFIRM_SESSION)) {
             if let Some(idx) = cmd.find('{') {
                 if let Ok(v) = serde_json::from_str::<Value>(&cmd[idx..]) {
@@ -531,6 +586,19 @@ fn read_commands_work_without_yes_and_emit_no_writes() {
     assert!(r_scan.stdout.contains("fixtures: 2 [partial]"), "{}", r_scan.stdout);
     assert!(r_scan.stdout.contains("[preseason]") && r_scan.stdout.contains("[1-match]"), "{}", r_scan.stdout);
 
+    let r_weeks = p.fmb(&["training", "weeks", "2026-09-09", "--count", "2"]);
+    assert!(r_weeks.ok, "{r_weeks:?}");
+    assert!(
+        r_weeks.stdout.contains("2026-09-07  [edit] control=? id=-"),
+        "{}",
+        r_weeks.stdout
+    );
+    assert!(
+        r_weeks.stdout.contains("2026-09-14  [edit]"),
+        "{}",
+        r_weeks.stdout
+    );
+
     assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
     assert!(p.received_verb("WRITE").is_empty(), "{:?}", p.received());
 }
@@ -689,7 +757,12 @@ fn write_commands_with_yes_send_expected_protocol_lines() {
         let p = FakePlugin::start(training_fake());
         let r = p.fmb(&["--yes", "training", "season-apply", "--preseason", "1000"]);
         assert!(r.ok, "{r:?}");
-        assert!(r.stdout.contains("planned=4 applied=4 skipped=0"), "{}", r.stdout);
+        assert!(
+            r.stdout
+                .contains("planned=4 applied=4 unchanged=0 locked=0 skipped=0"),
+            "{}",
+            r.stdout
+        );
         let sends = p.received_verb("SENDJ");
         assert_eq!(sends.len(), 4, "{sends:?}");
         assert!(sends.iter().all(|s| s.starts_with(&format!("SENDJ {} FM.UI.CalendarReference {cal_pairs} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE))));

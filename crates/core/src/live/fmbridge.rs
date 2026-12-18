@@ -14,8 +14,8 @@ use crate::types::{
     BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeSeasonApplySummary,
     BridgeSeasonFixture, BridgeSeasonScan, BridgeShortlistResult, BridgeSlot, BridgeSquadResult,
     BridgeStatus, BridgeTacticSlotInfo, BridgeTacticState, BridgeTrainingApplySummary,
-    BridgeTransport, BridgeXiResult, CalendarSlotEdit, CoachAssignmentPlan, Foot,
-    IndividualTrainingRec, Lang, MentoringGroupRec, Player, PlayerMeta, PosGroup,
+    BridgeTrainingWeek, BridgeTransport, BridgeXiResult, CalendarSlotEdit, CoachAssignmentPlan,
+    Foot, IndividualTrainingRec, Lang, MentoringGroupRec, Player, PlayerMeta, PosGroup,
     RestConditionRule, SeasonWeekPlan, SetPiecePlan, ShortlistEntry, SlotAssignment, Tactic,
     TrainingIntensity, TrainingScheduleTemplate,
 };
@@ -740,6 +740,36 @@ impl FmbIds {
     pub const CAL_SCHED_KEY_NULL_SLOT: i64 = 1_698_255_955;
     pub const CAL_SCHED_KEY_DESCRIPTOR: i64 = 1_702_257_780;
     pub const CAL_SCHED_NO_STAFF_ID: i64 = -8_388_609;
+
+    // ---- Training: bindings tree (`TREE`, plugin >= 0.4.4) ----
+    // Paths from FM27AutoTraining's source (kase93, MIT), whose docs report them validated in a save;
+    // not yet verified live with this plugin.
+    pub const TREE_MANAGER: &'static str = "@game.GameCurrentManager";
+    pub const TREE_MAIN_TEAM: &'static str = "@game.GameCurrentManagerClubTeam.Club.MainTeam";
+    pub const TREE_CALENDAR: &'static str = "~Human.TrainingCalendar";
+    /// Week reads; the first one is null past the plannable horizon.
+    pub const TREE_WEEK_READS: [&'static str; 7] = [
+        "calendar.TrainingScheduleWeek",
+        "calendar.TrainingScheduleWeek.WeekStartDate",
+        "calendar.TrainingScheduleWeek.CanEditTrainingSchedule",
+        "calendar.TrainingScheduleWeek.TrainingScheduleID",
+        "calendar.TrainingScheduleWeek.TrainingScheduleName",
+        "Human.TrainingCalendar.GeneralTrainingHumanControlled",
+        "calendar",
+    ];
+    /// FM only materialises the training-control record once this whole model context is bound.
+    pub const TREE_WEEK_BINDS: [&'static str; 8] = [
+        "Human.UniqueId",
+        "team.UniqueId",
+        "Human.CustomTrainingSchedule",
+        "Human.TrainingCalendar.IsTrainingCalendar",
+        "Human.TrainingCalendar.TrainingScheduleWeek",
+        "Human.CustomTrainingSchedule.TrainingScheduleDropdownName",
+        "Human.CustomTrainingSchedule.CanSave",
+        "Human.CustomTrainingSchedule.TrainingScheduleDropdown",
+    ];
+    pub const TREE_WEEKS_PER_CALL: usize = 8;
+    pub const TREE_WAIT_MS: u64 = 4_000;
 
     pub const SCHED_PROP_ALL_LIST: i64 = 2_004_448_103;
     pub const SCHED_KEY_HEADER: i64 = 1_383_036_740;
@@ -5375,28 +5405,254 @@ impl<T: BridgeTransport> FmbClient<T> {
         })
     }
 
-    /// Apply a built-in or custom FM27 weekly training schedule to any week by its Monday date (`YYYY-MM-DD`).
-    pub fn apply_week_fm_schedule(
+    /// Read FM27 training weeks for any Mondays (`YYYY-MM-DD`) through the bindings tree (`TREE`,
+    /// plugin >= 0.4.4), with no FM screen open. `None` marks a week FM did not resolve.
+    pub fn read_training_weeks(
+        &mut self,
+        mondays: &[String],
+    ) -> Result<Vec<Option<LiveTrainingWeek>>, BridgeError> {
+        let mut out = Vec::with_capacity(mondays.len());
+        for chunk in mondays.chunks(FmbIds::TREE_WEEKS_PER_CALL) {
+            let nodes: Vec<Value> = chunk
+                .iter()
+                .map(|monday| {
+                    json!({
+                        "set": [
+                            ["Human", FmbIds::TREE_MANAGER],
+                            ["team", FmbIds::TREE_MAIN_TEAM],
+                            ["Date", ["FM.GamePlugin.GameDate", monday]],
+                            ["calendar", FmbIds::TREE_CALENDAR],
+                        ],
+                        "bind": FmbIds::TREE_WEEK_BINDS,
+                        "read": FmbIds::TREE_WEEK_READS,
+                    })
+                })
+                .collect();
+            let spec = json!({ "wait": FmbIds::TREE_WAIT_MS, "nodes": nodes });
+            let reply = match self.ok(&format!("TREE {spec}"), Self::READ_TIMEOUT_MS) {
+                Err(BridgeError::Protocol(msg)) if msg.contains("unknown command") => {
+                    return Err(BridgeError::State(
+                        self.l(
+                            "Este passo precisa do plugin 0.4.4+: reinstale o plugin em Definições › Integrações e reinicie o FM27.",
+                            "This step needs plugin 0.4.4+: reinstall the plugin from Settings › Integrations and restart FM27.",
+                        )
+                        .to_string(),
+                    ));
+                }
+                other => other?,
+            };
+            let parts: Vec<&str> = reply.split('\x1e').collect();
+            for (i, monday) in chunk.iter().enumerate() {
+                let node = parts
+                    .get(i)
+                    .and_then(|p| serde_json::from_str::<Value>(p).ok());
+                out.push(node.and_then(|v| Self::parse_tree_week(monday, &v)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Parse one `TREE` node reply (values in `FmbIds::TREE_WEEK_READS` order) for `monday`.
+    /// A null week accessor means past the plannable horizon; `None` when FM resolved another week.
+    fn parse_tree_week(monday: &str, node: &Value) -> Option<LiveTrainingWeek> {
+        let v = |i: usize| node.get(i).filter(|x| !x.is_null());
+        let mut week = BridgeTrainingWeek {
+            monday: monday.to_string(),
+            ..Default::default()
+        };
+        if v(0).is_none() {
+            return Some(LiveTrainingWeek {
+                week,
+                control: None,
+                calendar_pairs: None,
+            });
+        }
+        if Self::text(v(1)) != monday {
+            return None;
+        }
+        let control = v(5).filter(|c| c.get("entries").is_some()).cloned();
+        week.in_horizon = true;
+        week.editable = Self::bool_val(v(2)) == Some(true);
+        week.schedule_id = Self::num_i64(v(3)).filter(|&id| id != 0);
+        week.schedule_name = Self::text(v(4));
+        week.human_controlled = control
+            .as_ref()
+            .and_then(|c| Self::bool_val(Self::field(Some(c), FmbIds::CAL_SCHED_KEY_MANAGER_CTRL)));
+        let calendar_pairs = v(6)
+            .and_then(|cal| cal.get("pairs"))
+            .and_then(Value::as_array)
+            .map(|pairs| {
+                pairs
+                    .iter()
+                    .filter_map(|p| Some(format!("{}={}", p.get(0)?, p.get(1)?)))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            })
+            .filter(|s| !s.is_empty());
+        Some(LiveTrainingWeek {
+            week,
+            control,
+            calendar_pairs,
+        })
+    }
+
+    /// Apply native FM27 schedules to whole weeks, the way FM27AutoTraining does: skip weeks past the
+    /// horizon, locked weeks and weeks already on the schedule, send with FM's live training-control record,
+    /// read every week back, and resend the unconfirmed ones once.
+    pub fn apply_native_weeks(
         &mut self,
         c: BridgeContext,
-        week_monday: &str,
-        sched: &BridgeFmSchedule,
+        items: &[(String, BridgeFmSchedule)],
+        summary: &mut BridgeSeasonApplySummary,
+        say: &mut impl FnMut(&str),
     ) -> Result<(), BridgeError> {
         self.validate_team_ctx(c)?;
-        let cal_pairs = FmbIds::calendar_training_pairs(c);
-        let rec = calendar_week_schedule_record(week_monday, sched);
-        self.send(
+        say(self.l("A ler semanas no FM27…", "Reading FM27 weeks…"));
+        let mondays: Vec<String> = items.iter().map(|(m, _)| m.clone()).collect();
+        let live = self.read_training_weeks(&mondays)?;
+        let mut pending = self.weeks_to_apply(items, live, summary);
+        for last_pass in [false, true] {
+            if pending.is_empty() {
+                break;
+            }
+            pending = self.send_and_verify(c, pending, last_pass, summary, say)?;
+        }
+        Ok(())
+    }
+
+    /// Count the weeks that need nothing (past the horizon, locked, already set, delegated) and
+    /// return the rest with their live state.
+    fn weeks_to_apply<'a>(
+        &self,
+        items: &'a [(String, BridgeFmSchedule)],
+        live: Vec<Option<LiveTrainingWeek>>,
+        summary: &mut BridgeSeasonApplySummary,
+    ) -> Vec<PendingWeek<'a>> {
+        let mut pending = Vec::new();
+        for ((monday, sched), state) in items.iter().zip(live) {
+            match state {
+                None => {
+                    summary.weeks_skipped += 1;
+                    summary.errors.push(format!(
+                        "{monday}: {}",
+                        self.l("semana não lida no FM27", "FM27 did not resolve this week")
+                    ));
+                }
+                Some(s) if !s.week.in_horizon => summary.weeks_skipped += 1,
+                Some(s) if !s.week.editable => summary.weeks_locked += 1,
+                Some(s) if s.week.has_schedule(sched) => summary.weeks_unchanged += 1,
+                Some(s) if s.week.human_controlled == Some(false) => {
+                    summary.weeks_skipped += 1;
+                    summary.errors.push(format!(
+                        "{monday}: {}",
+                        self.l(
+                            "treino delegado na equipa técnica",
+                            "training is delegated to staff"
+                        )
+                    ));
+                }
+                Some(s) => pending.push((monday.as_str(), sched, s)),
+            }
+        }
+        pending
+    }
+
+    /// Send every pending week, read them all back, and return the ones FM did not confirm
+    /// (on the last pass those are reported as `expected "X", found "Y"` instead).
+    fn send_and_verify<'a>(
+        &mut self,
+        c: BridgeContext,
+        pending: Vec<PendingWeek<'a>>,
+        last_pass: bool,
+        summary: &mut BridgeSeasonApplySummary,
+        say: &mut impl FnMut(&str),
+    ) -> Result<Vec<PendingWeek<'a>>, BridgeError> {
+        let total = pending.len();
+        let mut sent = Vec::with_capacity(total);
+        for (i, (monday, sched, state)) in pending.into_iter().enumerate() {
+            say(&format!("{}/{total} · {monday} -> {}", i + 1, sched.name));
+            match self.send_week_schedule(c, monday, sched, &state) {
+                Ok(()) => sent.push((monday, sched, state)),
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(e) => summary.errors.push(format!("{monday}: {e}")),
+            }
+        }
+
+        say(self.l("A verificar semanas…", "Verifying weeks…"));
+        self.transport.sleep_ms(250);
+        let sent_mondays: Vec<String> = sent.iter().map(|(m, _, _)| m.to_string()).collect();
+        let recheck = self.read_training_weeks(&sent_mondays)?;
+        let mut unconfirmed = Vec::new();
+        for ((monday, sched, state), after) in sent.into_iter().zip(recheck) {
+            match after {
+                Some(a) if a.week.has_schedule(sched) => summary.weeks_applied += 1,
+                after if last_pass => {
+                    let found = after.map(|a| a.week.schedule_name).unwrap_or_default();
+                    summary
+                        .errors
+                        .push(self.unconfirmed_week_error(monday, sched, &found));
+                }
+                after => unconfirmed.push((monday, sched, after.unwrap_or(state))),
+            }
+        }
+        Ok(unconfirmed)
+    }
+
+    fn unconfirmed_week_error(
+        &self,
+        monday: &str,
+        sched: &BridgeFmSchedule,
+        found: &str,
+    ) -> String {
+        let found = if found.is_empty() { "-" } else { found };
+        format!(
+            "{monday}: {} \"{}\", {} \"{found}\"",
+            self.l("esperado", "expected"),
+            sched.name,
+            self.l("encontrado", "found"),
+        )
+    }
+
+    /// Send `CAL_EV_CONFIRM_SCHEDULE` for one week to the calendar the tree resolved, with FM's own
+    /// training-control record; if the plugin cannot rebuild that record, resend with the recorded default.
+    fn send_week_schedule(
+        &mut self,
+        c: BridgeContext,
+        monday: &str,
+        sched: &BridgeFmSchedule,
+        state: &LiveTrainingWeek,
+    ) -> Result<(), BridgeError> {
+        let pairs = state
+            .calendar_pairs
+            .clone()
+            .unwrap_or_else(|| FmbIds::calendar_training_pairs(c));
+        let rec = calendar_week_schedule_record(monday, sched, state.control.as_ref());
+        match self.send(
             FmbIds::CAL_EV_CONFIRM_SCHEDULE,
             "CalendarReference",
-            &cal_pairs,
+            &pairs,
             &rec,
-        )?;
+        ) {
+            Err(BridgeError::Protocol(_)) if state.control.is_some() => {
+                let rec = calendar_week_schedule_record(monday, sched, None);
+                self.send(
+                    FmbIds::CAL_EV_CONFIRM_SCHEDULE,
+                    "CalendarReference",
+                    &pairs,
+                    &rec,
+                )?;
+            }
+            res => {
+                res?;
+            }
+        }
         self.transport.sleep_ms(40);
         Ok(())
     }
 
-    /// Apply a season-long weekly schedule plan across native FM schedules (single event per week)
-    /// and custom grid templates (per-slot edits on the currently readable FM calendar window).
+    /// Apply a season-long weekly schedule plan: native FM schedules go week by week through
+    /// `apply_native_weeks` (any week FM can plan), grid templates through per-slot edits on the
+    /// readable FM calendar window only.
     pub fn apply_season_schedules(
         &mut self,
         weeks: &[SeasonWeekPlan],
@@ -5409,92 +5665,93 @@ impl<T: BridgeTransport> FmbClient<T> {
             weeks_planned: weeks.len(),
             ..Default::default()
         };
-        if weeks.is_empty() {
-            return Ok(summary);
-        }
 
-        let needs_calendar = weeks.iter().any(|wk| {
-            templates
-                .iter()
-                .find(|t| t.id == wk.template_id)
-                .is_some_and(|t| t.fm_schedule.is_none() && t.grid.is_some())
-        });
-        let live_calendar = if needs_calendar {
-            self.read_training_calendar(c).ok()
-        } else {
-            None
-        };
-
-        let total = weeks.len();
-        for (idx, wk) in weeks.iter().enumerate() {
-            say(&format!(
-                "{}/{} · {} -> {}",
-                idx + 1,
-                total,
-                wk.week_start,
-                wk.template_name
-            ));
-
-            let Some(tpl) = templates.iter().find(|t| t.id == wk.template_id) else {
-                summary.weeks_skipped += 1;
-                summary.errors.push(format!(
-                    "{}: template '{}' not found",
-                    wk.week_start, wk.template_id
-                ));
-                continue;
-            };
-
-            if let Some(ref fm_sched) = tpl.fm_schedule {
-                match self.apply_week_fm_schedule(c, &wk.week_start, fm_sched) {
-                    Ok(()) => summary.weeks_applied += 1,
-                    Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
-                    Err(e) => summary.errors.push(format!("{}: {e}", wk.week_start)),
-                }
-            } else if let Some(grid) = tpl.grid {
-                let week_days: Vec<BridgeCalendarDay> = live_calendar
-                    .as_ref()
-                    .map(|days| {
-                        days.iter()
-                            .filter(|d| {
-                                d.date.as_str() >= wk.week_start.as_str()
-                                    && d.date.as_str() <= wk.week_end.as_str()
-                            })
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let has_editable = week_days
-                    .iter()
-                    .any(|d| !d.is_match_day && d.slots.iter().any(|s| s.can_edit));
-                if !has_editable {
+        let mut native: Vec<(String, BridgeFmSchedule)> = Vec::new();
+        let mut grids: Vec<(&SeasonWeekPlan, [[i32; 3]; 7])> = Vec::new();
+        for wk in weeks {
+            match templates.iter().find(|t| t.id == wk.template_id) {
+                None => {
                     summary.weeks_skipped += 1;
-                    continue;
+                    summary.errors.push(format!(
+                        "{}: template '{}' not found",
+                        wk.week_start, wk.template_id
+                    ));
                 }
-                let edits = crate::planning::training::build_calendar_grid_edits(&week_days, &grid);
-                if edits.is_empty() {
-                    summary.weeks_applied += 1;
-                    continue;
-                }
-                match self.apply_calendar_edits(&edits, |_| {}) {
-                    Ok(res) => {
-                        summary.weeks_applied += 1;
-                        summary.slot_edits_applied += res.applied;
-                        if res.failed > 0 {
-                            summary.errors.push(format!(
-                                "{}: {} slot edit(s) failed",
-                                wk.week_start, res.failed
-                            ));
-                        }
-                    }
-                    Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
-                    Err(e) => summary.errors.push(format!("{}: {e}", wk.week_start)),
-                }
-            } else {
-                summary.weeks_skipped += 1;
+                Some(tpl) => match (&tpl.fm_schedule, tpl.grid) {
+                    (Some(sched), _) => native.push((wk.week_start.clone(), sched.clone())),
+                    (None, Some(grid)) => grids.push((wk, grid)),
+                    (None, None) => summary.weeks_skipped += 1,
+                },
             }
         }
 
+        if !native.is_empty() {
+            self.apply_native_weeks(c, &native, &mut summary, &mut say)?;
+        }
+        if !grids.is_empty() {
+            self.apply_grid_weeks(c, &grids, &mut summary, &mut say)?;
+        }
         Ok(summary)
+    }
+
+    /// Per-slot grid edits for weeks inside the calendar window FM currently exposes; weeks outside it
+    /// are skipped. Each dropped edit is reported as `date #slot: expected X, observed Y`.
+    fn apply_grid_weeks(
+        &mut self,
+        c: BridgeContext,
+        grids: &[(&SeasonWeekPlan, [[i32; 3]; 7])],
+        summary: &mut BridgeSeasonApplySummary,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), BridgeError> {
+        let live_calendar = self.read_training_calendar(c).ok();
+        let total = grids.len();
+        for (idx, (wk, grid)) in grids.iter().enumerate() {
+            say(&format!(
+                "{}/{total} · {} -> {}",
+                idx + 1,
+                wk.week_start,
+                wk.template_name
+            ));
+            let week_days: Vec<BridgeCalendarDay> = live_calendar
+                .iter()
+                .flatten()
+                .filter(|d| {
+                    d.date.as_str() >= wk.week_start.as_str()
+                        && d.date.as_str() <= wk.week_end.as_str()
+                })
+                .cloned()
+                .collect();
+            let has_editable = week_days
+                .iter()
+                .any(|d| !d.is_match_day && d.slots.iter().any(|s| s.can_edit));
+            if !has_editable {
+                summary.weeks_skipped += 1;
+                continue;
+            }
+            let edits = crate::planning::training::build_calendar_grid_edits(&week_days, grid);
+            if edits.is_empty() {
+                summary.weeks_unchanged += 1;
+                continue;
+            }
+            match self.apply_calendar_edits(&edits, |_| {}) {
+                Ok(res) => {
+                    summary.slot_edits_applied += res.applied;
+                    if res.failed == 0 {
+                        summary.weeks_applied += 1;
+                    } else {
+                        summary.errors.push(format!(
+                            "{}: {} slot edit(s) failed ({})",
+                            wk.week_start,
+                            res.failed,
+                            res.notes.join("; ")
+                        ));
+                    }
+                }
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(e) => summary.errors.push(format!("{}: {e}", wk.week_start)),
+            }
+        }
+        Ok(())
     }
 
     /// Read visible `.fmf` training schedule entries from FM27's open Load dialog (`READAT auto`).
@@ -5884,6 +6141,19 @@ fn set_record_entry(rec: &mut Value, key: i64, ty: &str, val: Value) {
     }
 }
 
+/// A week still to apply: Monday, schedule, and the week's last live state.
+type PendingWeek<'a> = (&'a str, &'a BridgeFmSchedule, LiveTrainingWeek);
+
+/// A training week read through the bindings tree, with what applying a schedule to it needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveTrainingWeek {
+    pub week: BridgeTrainingWeek,
+    /// FM's `GeneralTrainingHumanControlled` record, sent back as the apply payload's control.
+    pub control: Option<Value>,
+    /// Pairs of the `CalendarReference` the week belongs to.
+    pub calendar_pairs: Option<String>,
+}
+
 fn calendar_slot_record(date: &str, slot_idx: i32, session_id: i32) -> Value {
     dyn_ref(vec![
         dyn_entry(
@@ -5897,29 +6167,38 @@ fn calendar_slot_record(date: &str, slot_idx: i32, session_id: i32) -> Value {
 }
 
 /// Build the `CAL_EV_CONFIRM_SCHEDULE` payload for applying a built-in or custom FM27 schedule
-/// to the week starting on `week_monday` (`YYYY-MM-DD`).
-pub fn calendar_week_schedule_record(week_monday: &str, sched: &BridgeFmSchedule) -> Value {
+/// to the week starting on `week_monday` (`YYYY-MM-DD`). `control` is FM's live
+/// `GeneralTrainingHumanControlled` record; `None` sends the recorded manager-controlled default.
+pub fn calendar_week_schedule_record(
+    week_monday: &str,
+    sched: &BridgeFmSchedule,
+    control: Option<&Value>,
+) -> Value {
+    let control = control.cloned().unwrap_or_else(|| {
+        dyn_ref(vec![
+            dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, true),
+            dyn_entry(
+                FmbIds::CAL_SCHED_KEY_STAFF_REF,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![dyn_num(
+                    FmbIds::KEY_PERSON_ID,
+                    FmbIds::CAL_SCHED_NO_STAFF_ID,
+                )]),
+            ),
+        ])
+    });
+    let control_type = control
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("SI.Bindable.DynamicReference")
+        .to_string();
     dyn_ref(vec![
         dyn_entry(
             FmbIds::CAL_KEY_DATE,
             "FM.GamePlugin.GameDate",
             Value::String(week_monday.to_string()),
         ),
-        dyn_entry(
-            FmbIds::CAL_SCHED_KEY_CONTROL,
-            "SI.Bindable.DynamicReference",
-            dyn_ref(vec![
-                dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, true),
-                dyn_entry(
-                    FmbIds::CAL_SCHED_KEY_STAFF_REF,
-                    "SI.Bindable.DynamicReference",
-                    dyn_ref(vec![dyn_num(
-                        FmbIds::KEY_PERSON_ID,
-                        FmbIds::CAL_SCHED_NO_STAFF_ID,
-                    )]),
-                ),
-            ]),
-        ),
+        dyn_entry(FmbIds::CAL_SCHED_KEY_CONTROL, &control_type, control),
         dyn_entry(FmbIds::CAL_SCHED_KEY_NULL_SLOT, "null", Value::Null),
         dyn_entry(
             FmbIds::CAL_SCHED_KEY_DESCRIPTOR,
@@ -9213,7 +9492,7 @@ mod tests {
             sub_variant: 2,
             description: Some("Ignored in payload".into()),
         };
-        let rec = calendar_week_schedule_record("2026-08-10", &sched);
+        let rec = calendar_week_schedule_record("2026-08-10", &sched, None);
         assert_eq!(
             FmbIds::CAL_KEY_DATE,
             1_131_498_817
@@ -9325,19 +9604,146 @@ mod tests {
         assert!(scan.is_complete);
     }
 
+    /// Fake FM for whole-week schedule applies: answers `TREE` week reads from `weeks`
+    /// (`monday -> (in_horizon, editable, schedule uid)`) and applies `CAL_EV_CONFIRM_SCHEDULE`
+    /// unless the week is listed in `ignored`.
+    fn fake_fm_weeks(
+        weeks: HashMap<&'static str, (bool, bool, i64)>,
+        ignored: &'static [&'static str],
+    ) -> MockTransport {
+        let state = std::rc::Rc::new(std::cell::RefCell::new(weeks));
+        MockTransport::new(move |cmd, _| {
+            if cmd == "REFS" {
+                return Ok(
+                    "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20".into(),
+                );
+            }
+            if let Some(spec) = cmd.strip_prefix("TREE ") {
+                let spec: Value = serde_json::from_str(spec).unwrap();
+                let nodes: Vec<String> = spec["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|node| {
+                        let monday = node["set"][2][1][1].as_str().unwrap();
+                        let Some(&(in_horizon, editable, uid)) = state.borrow().get(monday) else {
+                            return "[null,null,null,null,null,null,null]".to_string();
+                        };
+                        if !in_horizon {
+                            return "[null,null,null,null,null,null,null]".to_string();
+                        }
+                        json!([
+                            dyn_ref(vec![]),
+                            monday,
+                            if editable { "True" } else { "False" },
+                            uid.to_string(),
+                            if uid == 0 { String::new() } else { format!("Schedule {uid}") },
+                            dyn_ref(vec![dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, true)]),
+                            { "type": "FM.UI.CalendarReference", "pairs": [[825241632, 1], [825307168, 9]] },
+                        ])
+                        .to_string()
+                    })
+                    .collect();
+                return Ok(format!("OK {}", nodes.join("\u{1e}")));
+            }
+            if let Some(rest) =
+                cmd.strip_prefix(&format!("SENDJ {} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE))
+            {
+                let payload: Value =
+                    serde_json::from_str(rest.splitn(3, ' ').nth(2).unwrap()).unwrap();
+                let monday = FmbClient::<MockTransport>::text(FmbClient::<MockTransport>::field(
+                    Some(&payload),
+                    FmbIds::CAL_KEY_DATE,
+                ));
+                let desc = FmbClient::<MockTransport>::field(
+                    Some(&payload),
+                    FmbIds::CAL_SCHED_KEY_DESCRIPTOR,
+                );
+                let uid = FmbClient::<MockTransport>::num_i64(FmbClient::<MockTransport>::field(
+                    desc,
+                    FmbIds::SCHED_KEY_UID,
+                ))
+                .unwrap();
+                if !ignored.contains(&monday.as_str()) {
+                    if let Some(week) = state.borrow_mut().get_mut(monday.as_str()) {
+                        week.2 = uid;
+                    }
+                }
+                return Ok("OK".into());
+            }
+            Err(BridgeError::Transport(format!("unexpected cmd: {cmd}")))
+        })
+    }
+
     #[test]
-    fn apply_season_schedules_handles_native_and_grid_weeks() {
-        let fm_sched = BridgeFmSchedule {
-            uid: 5001,
-            name: "Attacking (1 match)".into(),
-            category: "Attacking".into(),
-            is_custom: false,
-            builtin_cat_id: 1,
-            match_variant: 1,
+    fn apply_native_weeks_skips_locked_and_set_weeks_and_verifies_each_week() {
+        let sched = BridgeFmSchedule {
+            uid: 7,
+            name: "Schedule 7".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 0,
             sub_variant: 0,
             description: None,
         };
-        let native_tpl = crate::planning::training::fm_schedule_to_template(&fm_sched);
+        let weeks = HashMap::from([
+            ("2026-09-07", (true, true, 0)),   // free: applied
+            ("2026-09-14", (true, false, 0)),  // locked
+            ("2026-09-21", (true, true, 7)),   // already on the schedule
+            ("2026-09-28", (true, true, 3)),   // FM ignores the apply
+            ("2026-10-05", (false, false, 0)), // past the horizon
+        ]);
+        let mut client = FmbClient::new(fake_fm_weeks(weeks, &["2026-09-28"]), Lang::En);
+        let items: Vec<(String, BridgeFmSchedule)> = [
+            "2026-09-07",
+            "2026-09-14",
+            "2026-09-21",
+            "2026-09-28",
+            "2026-10-05",
+        ]
+        .iter()
+        .map(|m| (m.to_string(), sched.clone()))
+        .collect();
+        let mut summary = BridgeSeasonApplySummary::default();
+        client
+            .apply_native_weeks(
+                BridgeContext {
+                    manager: 10,
+                    team: 20,
+                },
+                &items,
+                &mut summary,
+                &mut |_| {},
+            )
+            .unwrap();
+
+        assert_eq!(summary.weeks_applied, 1);
+        assert_eq!(summary.weeks_locked, 1);
+        assert_eq!(summary.weeks_unchanged, 1);
+        assert_eq!(summary.weeks_skipped, 1);
+        assert_eq!(
+            summary.errors,
+            vec!["2026-09-28: expected \"Schedule 7\", found \"Schedule 3\"".to_string()]
+        );
+        let sends: Vec<&String> = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|s| s.starts_with("SENDJ "))
+            .collect();
+        // One send for the free week, two (first pass + retry) for the ignored one; none for the rest.
+        assert_eq!(sends.len(), 3);
+        // Sent to the calendar the tree resolved, with FM's own training-control record.
+        let control = dyn_ref(vec![dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, true)]);
+        assert!(sends
+            .iter()
+            .all(|s| s.contains(" FM.UI.CalendarReference 825241632=1;825307168=9 ")));
+        assert!(sends.iter().all(|s| s.contains(&control.to_string())));
+    }
+
+    #[test]
+    fn apply_season_schedules_applies_grid_weeks_inside_the_calendar_window_only() {
         let grid_tpl = TrainingScheduleTemplate {
             id: "preset:meta_nomatch".into(),
             name: "Meta No Match".into(),
@@ -9347,19 +9753,8 @@ mod tests {
             grid: Some([[1, 200, 300]; 7]),
             recommended_mode: Some(crate::types::ScheduleMode::NoMatch),
         };
-        let templates = vec![native_tpl.clone(), grid_tpl.clone()];
+        let templates = vec![grid_tpl.clone()];
         let weeks = vec![
-            SeasonWeekPlan {
-                week_start: "2026-09-07".into(),
-                week_end: "2026-09-13".into(),
-                mode: crate::types::ScheduleMode::OneMatch,
-                match_dates: vec!["2026-09-12".into()],
-                match_labels: vec!["Sat 12 Sep".into()],
-                template_id: native_tpl.id.clone(),
-                template_name: native_tpl.name.clone(),
-                uses_native_fm_schedule: true,
-                is_overridden: false,
-            },
             SeasonWeekPlan {
                 week_start: "2026-09-14".into(),
                 week_end: "2026-09-20".into(),
@@ -9403,7 +9798,6 @@ mod tests {
         let mock = MockTransport::from_replies(vec![
             "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
             &format!("OK {live_days}"), // pre-read calendar
-            "OK", // week 1 native CAL_EV_CONFIRM_SCHEDULE
             "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20", // apply_calendar_edits ctx
             "OK", // begin
             "OK", // select
@@ -9416,12 +9810,11 @@ mod tests {
         let summary = client
             .apply_season_schedules(&weeks, &templates, |_| {})
             .unwrap();
-        assert_eq!(summary.weeks_planned, 3);
-        assert_eq!(summary.weeks_applied, 2);
+        assert_eq!(summary.weeks_planned, 2);
+        assert_eq!(summary.weeks_applied, 1);
         assert_eq!(summary.weeks_skipped, 1); // 2026-10-05 outside live window
         assert_eq!(summary.slot_edits_applied, 1);
         assert!(summary.errors.is_empty());
-        assert!(client.transport().sent.iter().any(|s| s.starts_with(&format!("SENDJ {} ", FmbIds::CAL_EV_CONFIRM_SCHEDULE))));
     }
 
     #[test]

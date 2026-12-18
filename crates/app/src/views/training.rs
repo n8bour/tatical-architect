@@ -629,17 +629,19 @@ fn spawn_apply_season_schedules(
                     let err_cnt = summary.errors.len();
                     let status = match lang {
                         Lang::Pt => format!(
-                            "Época aplicada: {} semanas aplicadas · {} ignoradas · {} sessões editadas · {} erros",
+                            "Época aplicada: {} semanas confirmadas · {} já certas · {} bloqueadas · {} ignoradas · {} erros",
                             summary.weeks_applied,
+                            summary.weeks_unchanged,
+                            summary.weeks_locked,
                             summary.weeks_skipped,
-                            summary.slot_edits_applied,
                             err_cnt
                         ),
                         Lang::En => format!(
-                            "Season apply complete: {} weeks applied · {} skipped · {} slot edits · {} errors",
+                            "Season apply complete: {} weeks verified · {} already set · {} locked · {} skipped · {} errors",
                             summary.weeks_applied,
+                            summary.weeks_unchanged,
+                            summary.weeks_locked,
                             summary.weeks_skipped,
-                            summary.slot_edits_applied,
                             err_cnt
                         ),
                     };
@@ -753,13 +755,29 @@ fn spawn_apply_single_season_week(
                         (msg, kind)
                     } else if !summary.errors.is_empty() {
                         (summary.errors[0].clone(), ToastKind::Error)
+                    } else if summary.weeks_unchanged > 0 {
+                        let msg = match lang {
+                            Lang::Pt => format!("A semana {week_start} já tem {template_name}"),
+                            Lang::En => format!("Week {week_start} already runs {template_name}"),
+                        };
+                        (msg, ToastKind::Info)
+                    } else if summary.weeks_locked > 0 {
+                        let msg = match lang {
+                            Lang::Pt => format!(
+                                "A semana {week_start} está bloqueada no FM27 (semana passada ou de descanso)"
+                            ),
+                            Lang::En => format!(
+                                "Week {week_start} is locked in FM27 (past or rest week)"
+                            ),
+                        };
+                        (msg, ToastKind::Warn)
                     } else if summary.weeks_skipped > 0 {
                         let msg = match lang {
                             Lang::Pt => format!(
-                                "Semana {week_start} ignorada (horário em grelha fora da janela do calendário aberto no FM — escolha um horário FM para qualquer semana)"
+                                "Semana {week_start} ignorada (fora das semanas que o FM27 deixa planear; horários em grelha só chegam às 2 semanas visíveis — escolha um horário FM)"
                             ),
                             Lang::En => format!(
-                                "Week {week_start} skipped (grid schedule outside open FM calendar window — pick an FM schedule for any week)"
+                                "Week {week_start} skipped (outside the weeks FM27 lets you plan; grid schedules only reach the 2 visible weeks — pick an FM schedule)"
                             ),
                         };
                         (msg, ToastKind::Warn)
@@ -1291,6 +1309,29 @@ fn render_season_planner_card(
             export_schedules_to_json(this, &plan_for_export, cx);
         }));
 
+    let blueprint_on = app.state.season_schedule_rules.freedom78_blueprint;
+    let blueprint_btn = Button::new("training-freedom78-blueprint")
+        .outline()
+        .small()
+        .label(match (lang, blueprint_on) {
+            (Lang::Pt, true) => "Plano Freedom78: ligado",
+            (Lang::Pt, false) => "Plano Freedom78: desligado",
+            (Lang::En, true) => "Freedom78 plan: on",
+            (Lang::En, false) => "Freedom78 plan: off",
+        })
+        .toggle_style(blueprint_on)
+        .tooltip(l(
+            lang,
+            "Escolhe o horário de cada semana dos 44 horários Freedom78 (FMPortugal): pré-época W1–W4, fase pela data (Desenvolvimento, Consolidação, Reta Final), tema 1→4 em ciclo e variante pelos jogos da semana. Precisa dos .fmf importados no FM; as regras abaixo cobrem as semanas sem horário Freedom78.",
+            "Picks each week from Freedom78's 44 schedules (FMPortugal): preseason W1–W4, phase from the date (Development, Consolidation, Run-In), theme cycling 1→4, and variant from the week's fixtures. Needs the .fmf files imported in FM; the rules below cover weeks with no Freedom78 schedule.",
+        ))
+        .on_click(cx.listener(|this, _, _, cx| {
+            let rules = &mut this.state.season_schedule_rules;
+            rules.freedom78_blueprint = !rules.freedom78_blueprint;
+            this.state.persist();
+            cx.notify();
+        }));
+
     let ready = bridge_ready(&app.state.bridge_status);
     let can_apply_season = ready && !season_plan.is_empty();
     let season_plan_for_btn = season_plan.clone();
@@ -1359,6 +1400,7 @@ fn render_season_planner_card(
                 .gap_2()
                 .child(scan_btn)
                 .child(import_fmf_btn)
+                .child(blueprint_btn)
                 .child(import_btn)
                 .child(export_btn),
         )
