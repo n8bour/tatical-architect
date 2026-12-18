@@ -2559,16 +2559,18 @@ pub fn changed_familiarity_areas(current: &Tactic, new: &Tactic) -> usize {
 
 /// Cost of switching from `current` to `new`, from Right Mate's FM27 study (parts 4–6, FMPortugal):
 /// day one of a new tactic won ~10 fewer matches per 100; one match a week takes ~12 weeks to
-/// relearn. `None` when the new tactic keeps every familiarity area.
+/// relearn, and the two shapes are the slowest areas. `None` when the new tactic keeps every
+/// familiarity area.
 pub fn tactic_change_note(current: &Tactic, new: &Tactic, lang: Lang) -> Option<String> {
     let changed = changed_familiarity_areas(current, new);
     if changed == 0 {
         return None;
     }
-    Some(if changed <= 2 {
+    let new_shape = current.ip_form != new.ip_form || current.oop_form != new.oop_form;
+    Some(if changed <= 2 && !new_shape {
         match lang {
-            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa: perto da atual, o custo de mudar é pequeno."),
-            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic: close to it, so the switch costs little."),
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa e mantém as formações: uma tática próxima partilha o treino com a atual (Right Mate, FM27)."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic and keeps both shapes: a close tactic shares training with the current one (Right Mate, FM27)."),
         }
     } else {
         match lang {
@@ -2873,8 +2875,12 @@ mod tests {
         assert_eq!(changed_familiarity_areas(&current, &close), 1);
         assert!(!warns(&close));
 
-        let mut far = new_tactic("4-2-3-1 DM Wide", "4-4-2", Lang::En);
-        far.ti.insert("press_trap".into(), flipped_trap);
-        assert!(warns(&far));
+        let mut new_shapes = new_tactic("4-2-3-1 DM Wide", "4-4-2", Lang::En);
+        new_shapes.ti = current.ti.clone();
+        assert_eq!(changed_familiarity_areas(&current, &new_shapes), 2);
+        assert!(
+            warns(&new_shapes),
+            "shapes are the slowest areas to relearn"
+        );
     }
 }
