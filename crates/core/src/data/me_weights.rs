@@ -5,6 +5,12 @@
 //! Purity's and caiograco's 3-4-2-1 tests and the value curves per attribute. Marking, Positioning, Passing,
 //! Technique, Tackling, Crossing, Vision and Decisions showed no effect and take no part in the bonus.
 //! Attributes not listed for a position do not take part in its match-engine bonus.
+//!
+//! Measured: the per-position weights (DeliciousFM table), GK Agility/Reflexes, Work Rate adding
+//! nothing above 12, Jumping Reach barely counting up to ~9. App estimates, not in the tests: the
+//! 0.5 factor above the soft knee, Stamina's knee at 10, the `OUTFIELD_COMMON` weights and caps
+//! (the article ranks those attributes but gives no per-position values) and the 2.0 weights for
+//! Dribbling (AM) and Finishing (ST), which Purity's test confirms without a comparable number.
 
 use crate::types::{Attr, PosGroup};
 
@@ -16,7 +22,8 @@ pub enum Curve {
     Cap(f32),
     /// Barely counts up to the floor (Jumping Reach up to ~9).
     Floor(f32),
-    /// Each point above the knee is worth half (Pace and Acceleration pay more below 12).
+    /// Points above the knee are worth less (Pace and Acceleration pay more below 12); the 0.5
+    /// factor is an app estimate.
     SoftAbove(f32),
 }
 
@@ -146,7 +153,7 @@ mod tests {
             9.0,
             "Jumping Reach barely counts up to 9"
         );
-        assert_eq!(SoftAbove(12.0).apply(18.0), 15.0, "Pace pays half above 12");
+        assert_eq!(SoftAbove(12.0).apply(18.0), 15.0, "Pace pays less above 12");
         assert_eq!(SoftAbove(12.0).apply(8.0), 8.0);
     }
 
