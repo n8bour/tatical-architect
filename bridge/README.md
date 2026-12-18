@@ -79,9 +79,9 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb training focus` / `oop` / `intensity PERSON_ID ID LABEL` **writes** | set a player's Additional Focus, OOP role training, or training intensity (`-1` Auto, `0` Half, `1` Normal, `2` Double, `9` No pitch/gym) |
 | `fmb training mentoring-create NAME PERSON_IDS…` / `mentoring-delete ID` **writes** | create a mentoring group (3+ FM `person_id`s) or delete an existing group by ID |
 | `fmb training calendar-set DATE SLOT CUR_ID NEW_ID` **writes** | replace one calendar slot session for `YYYY-MM-DD` (begin → select/confirm → commit + read-back retry) |
-| `fmb training weeks DATE [--count N]` | read N training weeks from the week of `DATE` through the bindings tree (editable/locked, schedule id and name, manager/staff control; plugin `0.4.4+`) |
-| `fmb training week-schedule MONDAY UID` **writes** | apply a built-in or custom FM27 schedule (by UID) to the week starting `YYYY-MM-DD`, skipping it if locked or already set, and read it back |
-| `fmb training season-apply [--preseason UID] [--no-match UID] [--one-match UID] [--two-matches UID]` **writes** | plan and apply FM27 weekly schedules across all scanned season weeks by fixture density (Freedom78 schedules win when loaded), with the same skip and read-back rules |
+| `fmb training weeks DATE [--count N] [--youth]` | read N training weeks from the week of `DATE` through the bindings tree (editable/locked, schedule id and name, manager/staff control; plugin `0.4.4+`); `--youth` reads the club's youth team |
+| `fmb training week-schedule MONDAY UID [--youth]` **writes** | apply a built-in or custom FM27 schedule (by UID) to the week starting `YYYY-MM-DD`, skipping it if locked or already set, and read it back; `--youth` targets the youth team, including weeks delegated to youth staff (FM applies the schedule and keeps the staff in charge). If a custom and a built-in schedule share the UID, the first one listed wins |
+| `fmb training season-apply [--preseason UID] [--no-match UID] [--one-match UID] [--two-matches UID] [--youth]` **writes** | plan and apply FM27 weekly schedules across all scanned season weeks by fixture density (Freedom78 schedules win when loaded), with the same skip and read-back rules; `--youth` targets the youth team, including weeks delegated to youth staff |
 | `fmb training import-fmf [--dir DIR] [NAME …]` **writes** | batch-import `.fmf` custom training schedules from FM27's open *Training › Schedules › Custom › Load* popup or automatically via disk scan of FM27's `schedules/` folder (`--dir` overrides; skips directories and already-loaded custom schedules; optional case-insensitive substring filters; requires plugin `0.4.3+`) |
 
 **`enumerate` prerequisites.** These commands read FM's own screen text from the plugin's channel log, `%APPDATA%\FM27TacticalBible\bridge_seq.txt`
@@ -287,6 +287,15 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Revert to role defaults: `1984657952` {slot, `1265792339`, `1936487524` {0, label}}: every tile back to Standard, the starting point for the presses.
 - Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
   (app has no such instruction), Marking Target options.
+
+### Youth team schedules (verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026, on a throwaway save)
+Binding `team` to `@game.GameCurrentManagerClubTeam.Club.YouthTeam` (`FmbIds::TREE_YOUTH_TEAM`) in the week `TREE` makes
+`~Human.TrainingCalendar` resolve the youth team's calendar: the returned `CalendarReference` carries that team
+(`1415930221`) and the week shows the youth team's own schedule. Its control record names the youth coach
+(`1986096245 = False`, staff person in `1313885274`). Sending `CAL_EV_CONFIRM_SCHEDULE` with the manager-control record to
+that calendar set the U19s' week (read back with `fmb training weeks --youth`) and left the first team's weeks unchanged.
+The read-back still shows the youth staff in control. `Club.ReserveTeam` and similar names resolve to null; a B team is
+only reachable through `Club.Teams` (not used).
 
 ### Tactical Effectiveness (read-only, verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026)
 `READ FM.UI.TeamTacticReference|<tactic_pairs>|1311855725` returns the report behind Tactics › Tactical Effectiveness

@@ -9,7 +9,7 @@ use crate::types::{
     Attr, AttrLookup, BridgeCalendarDay, BridgeCalendarSlot, BridgeCoachAssignments,
     BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFmSchedule,
     BridgeFocusArea, BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest,
-    BridgeFmfImportSummary, BridgeLivePerson, LiveTacticalEffectiveness,
+    BridgeFmfImportSummary, BridgeLivePerson, LiveTacticalEffectiveness, TrainingTeam,
     BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption, BridgeRoutineSlot,
     BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeSeasonApplySummary,
     BridgeSeasonFixture, BridgeSeasonScan, BridgeShortlistResult, BridgeSlot, BridgeSquadResult,
@@ -773,6 +773,9 @@ impl FmbIds {
     // Paths from FM27AutoTraining's source (kase93, MIT); verified live on FM27 27.2.1 with plugin 0.4.4.
     pub const TREE_MANAGER: &'static str = "@game.GameCurrentManager";
     pub const TREE_MAIN_TEAM: &'static str = "@game.GameCurrentManagerClubTeam.Club.MainTeam";
+    /// Youth team (verified live on FM27 27.2.1: resolves to the club's U19s, whose calendar
+    /// reference carries that team and whose control record names the youth coach).
+    pub const TREE_YOUTH_TEAM: &'static str = "@game.GameCurrentManagerClubTeam.Club.YouthTeam";
     pub const TREE_CALENDAR: &'static str = "~Human.TrainingCalendar";
     /// Week reads; the first one is null past the plannable horizon.
     pub const TREE_WEEK_READS: [&'static str; 7] = [
@@ -5516,7 +5519,12 @@ impl<T: BridgeTransport> FmbClient<T> {
     pub fn read_training_weeks(
         &mut self,
         mondays: &[String],
+        team: TrainingTeam,
     ) -> Result<Vec<Option<LiveTrainingWeek>>, BridgeError> {
+        let team_path = match team {
+            TrainingTeam::First => FmbIds::TREE_MAIN_TEAM,
+            TrainingTeam::Youth => FmbIds::TREE_YOUTH_TEAM,
+        };
         let mut out = Vec::with_capacity(mondays.len());
         for chunk in mondays.chunks(FmbIds::TREE_WEEKS_PER_CALL) {
             let nodes: Vec<Value> = chunk
@@ -5525,7 +5533,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                     json!({
                         "set": [
                             ["Human", FmbIds::TREE_MANAGER],
-                            ["team", FmbIds::TREE_MAIN_TEAM],
+                            ["team", team_path],
                             ["Date", ["FM.GamePlugin.GameDate", monday]],
                             ["calendar", FmbIds::TREE_CALENDAR],
                         ],
@@ -5608,6 +5616,7 @@ impl<T: BridgeTransport> FmbClient<T> {
     pub fn apply_native_weeks(
         &mut self,
         c: BridgeContext,
+        team: TrainingTeam,
         items: &[(String, BridgeFmSchedule)],
         summary: &mut BridgeSeasonApplySummary,
         say: &mut impl FnMut(&str),
@@ -5615,23 +5624,25 @@ impl<T: BridgeTransport> FmbClient<T> {
         self.validate_team_ctx(c)?;
         say(self.l("A ler semanas no FM27…", "Reading FM27 weeks…"));
         let mondays: Vec<String> = items.iter().map(|(m, _)| m.clone()).collect();
-        let live = self.read_training_weeks(&mondays)?;
-        let mut pending = self.weeks_to_apply(items, live, summary);
+        let live = self.read_training_weeks(&mondays, team)?;
+        let mut pending = self.weeks_to_apply(items, live, team, summary);
         for last_pass in [false, true] {
             if pending.is_empty() {
                 break;
             }
-            pending = self.send_and_verify(c, pending, last_pass, summary, say)?;
+            pending = self.send_and_verify(c, team, pending, last_pass, summary, say)?;
         }
         Ok(())
     }
 
     /// Count the weeks that need nothing (past the horizon, locked, already set, delegated) and
-    /// return the rest with their live state.
+    /// return the rest with their live state. Youth weeks delegated to staff are still sent, with
+    /// the manager-control record (FM applies the schedule and keeps the staff in charge).
     fn weeks_to_apply<'a>(
         &self,
         items: &'a [(String, BridgeFmSchedule)],
         live: Vec<Option<LiveTrainingWeek>>,
+        team: TrainingTeam,
         summary: &mut BridgeSeasonApplySummary,
     ) -> Vec<PendingWeek<'a>> {
         let mut pending = Vec::new();
@@ -5647,6 +5658,12 @@ impl<T: BridgeTransport> FmbClient<T> {
                 Some(s) if !s.week.in_horizon => summary.weeks_skipped += 1,
                 Some(s) if !s.week.editable => summary.weeks_locked += 1,
                 Some(s) if s.week.has_schedule(sched) => summary.weeks_unchanged += 1,
+                Some(mut s)
+                    if team == TrainingTeam::Youth && s.week.human_controlled == Some(false) =>
+                {
+                    s.control = None;
+                    pending.push((monday.as_str(), sched, s));
+                }
                 Some(s) if s.week.human_controlled == Some(false) => {
                     summary.weeks_skipped += 1;
                     summary.errors.push(format!(
@@ -5668,6 +5685,7 @@ impl<T: BridgeTransport> FmbClient<T> {
     fn send_and_verify<'a>(
         &mut self,
         c: BridgeContext,
+        team: TrainingTeam,
         pending: Vec<PendingWeek<'a>>,
         last_pass: bool,
         summary: &mut BridgeSeasonApplySummary,
@@ -5677,7 +5695,7 @@ impl<T: BridgeTransport> FmbClient<T> {
         let mut sent = Vec::with_capacity(total);
         for (i, (monday, sched, state)) in pending.into_iter().enumerate() {
             say(&format!("{}/{total} · {monday} -> {}", i + 1, sched.name));
-            match self.send_week_schedule(c, monday, sched, &state) {
+            match self.send_week_schedule(c, team, monday, sched, &state) {
                 Ok(()) => sent.push((monday, sched, state)),
                 Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
                 Err(e) => summary.errors.push(format!("{monday}: {e}")),
@@ -5687,7 +5705,7 @@ impl<T: BridgeTransport> FmbClient<T> {
         say(self.l("A verificar semanas…", "Verifying weeks…"));
         self.transport.sleep_ms(250);
         let sent_mondays: Vec<String> = sent.iter().map(|(m, _, _)| m.to_string()).collect();
-        let recheck = self.read_training_weeks(&sent_mondays)?;
+        let recheck = self.read_training_weeks(&sent_mondays, team)?;
         let mut unconfirmed = Vec::new();
         for ((monday, sched, state), after) in sent.into_iter().zip(recheck) {
             match after {
@@ -5698,7 +5716,15 @@ impl<T: BridgeTransport> FmbClient<T> {
                         .errors
                         .push(self.unconfirmed_week_error(monday, sched, &found));
                 }
-                after => unconfirmed.push((monday, sched, after.unwrap_or(state))),
+                after => {
+                    let mut retry = after
+                        .filter(|a| a.calendar_pairs.is_some())
+                        .unwrap_or(state);
+                    if team == TrainingTeam::Youth {
+                        retry.control = None;
+                    }
+                    unconfirmed.push((monday, sched, retry));
+                }
             }
         }
         Ok(unconfirmed)
@@ -5724,14 +5750,25 @@ impl<T: BridgeTransport> FmbClient<T> {
     fn send_week_schedule(
         &mut self,
         c: BridgeContext,
+        team: TrainingTeam,
         monday: &str,
         sched: &BridgeFmSchedule,
         state: &LiveTrainingWeek,
     ) -> Result<(), BridgeError> {
-        let pairs = state
-            .calendar_pairs
-            .clone()
-            .unwrap_or_else(|| FmbIds::calendar_training_pairs(c));
+        // The context calendar is the first team's: never a fallback for another team.
+        let pairs = match (&state.calendar_pairs, team) {
+            (Some(pairs), _) => pairs.clone(),
+            (None, TrainingTeam::First) => FmbIds::calendar_training_pairs(c),
+            (None, TrainingTeam::Youth) => {
+                return Err(BridgeError::State(
+                    self.l(
+                        "calendário da equipa de juniores não resolvido no FM27",
+                        "FM27 did not resolve the youth team calendar",
+                    )
+                    .to_string(),
+                ));
+            }
+        };
         let rec = calendar_week_schedule_record(monday, sched, state.control.as_ref());
         match self.send(
             FmbIds::CAL_EV_CONFIRM_SCHEDULE,
@@ -5761,6 +5798,7 @@ impl<T: BridgeTransport> FmbClient<T> {
     /// readable FM calendar window only.
     pub fn apply_season_schedules(
         &mut self,
+        team: TrainingTeam,
         weeks: &[SeasonWeekPlan],
         templates: &[TrainingScheduleTemplate],
         mut say: impl FnMut(&str),
@@ -5792,9 +5830,21 @@ impl<T: BridgeTransport> FmbClient<T> {
         }
 
         if !native.is_empty() {
-            self.apply_native_weeks(c, &native, &mut summary, &mut say)?;
+            self.apply_native_weeks(c, team, &native, &mut summary, &mut say)?;
         }
-        if !grids.is_empty() {
+        if team == TrainingTeam::Youth {
+            summary.weeks_skipped += grids.len();
+            summary.errors.extend(grids.iter().map(|(wk, _)| {
+                format!(
+                    "{}: {}",
+                    wk.week_start,
+                    self.l(
+                        "grelhas 7×3 só se aplicam à equipa principal",
+                        "7×3 grids only apply to the first team"
+                    )
+                )
+            }));
+        } else if !grids.is_empty() {
             self.apply_grid_weeks(c, &grids, &mut summary, &mut say)?;
         }
         Ok(summary)
@@ -9711,11 +9761,12 @@ mod tests {
     }
 
     /// Fake FM for whole-week schedule applies: answers `TREE` week reads from `weeks`
-    /// (`monday -> (in_horizon, editable, schedule uid)`) and applies `CAL_EV_CONFIRM_SCHEDULE`
-    /// unless the week is listed in `ignored`.
+    /// (`monday -> (in_horizon, editable, schedule uid)`, training under manager control when
+    /// `manager_ctrl`) and applies `CAL_EV_CONFIRM_SCHEDULE` unless the week is in `ignored`.
     fn fake_fm_weeks(
         weeks: HashMap<&'static str, (bool, bool, i64)>,
         ignored: &'static [&'static str],
+        manager_ctrl: bool,
     ) -> MockTransport {
         let state = std::rc::Rc::new(std::cell::RefCell::new(weeks));
         MockTransport::new(move |cmd, _| {
@@ -9744,7 +9795,7 @@ mod tests {
                             if editable { "True" } else { "False" },
                             uid.to_string(),
                             if uid == 0 { String::new() } else { format!("Schedule {uid}") },
-                            dyn_ref(vec![dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, true)]),
+                            dyn_ref(vec![dyn_bool(FmbIds::CAL_SCHED_KEY_MANAGER_CTRL, manager_ctrl)]),
                             { "type": "FM.UI.CalendarReference", "pairs": [[825241632, 1], [825307168, 9]] },
                         ])
                         .to_string()
@@ -9782,6 +9833,79 @@ mod tests {
     }
 
     #[test]
+    fn youth_weeks_delegated_to_staff_are_applied_only_for_the_youth_team() {
+        let sched = BridgeFmSchedule {
+            uid: 7,
+            name: "Schedule 7".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 0,
+            sub_variant: 0,
+            description: None,
+        };
+        let items = vec![("2026-09-07".to_string(), sched)];
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        for (team, applied) in [(TrainingTeam::First, 0), (TrainingTeam::Youth, 1)] {
+            let weeks = HashMap::from([("2026-09-07", (true, true, 0))]);
+            let mut client = FmbClient::new(fake_fm_weeks(weeks, &[], false), Lang::En);
+            let mut summary = BridgeSeasonApplySummary::default();
+            client
+                .apply_native_weeks(c, team, &items, &mut summary, &mut |_| {})
+                .unwrap();
+            assert_eq!(summary.weeks_applied, applied, "{team:?}");
+            let tree_paths_youth = client
+                .transport()
+                .sent
+                .iter()
+                .any(|s| s.starts_with("TREE ") && s.contains(FmbIds::TREE_YOUTH_TEAM));
+            assert_eq!(tree_paths_youth, team == TrainingTeam::Youth);
+        }
+    }
+
+    #[test]
+    fn youth_week_without_calendar_pairs_is_refused_not_sent_to_the_first_team() {
+        let sched = BridgeFmSchedule {
+            uid: 7,
+            name: "Schedule 7".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 0,
+            sub_variant: 0,
+            description: None,
+        };
+        let state = LiveTrainingWeek {
+            week: BridgeTrainingWeek {
+                monday: "2026-09-07".into(),
+                in_horizon: true,
+                editable: true,
+                ..Default::default()
+            },
+            control: None,
+            calendar_pairs: None,
+        };
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let weeks = HashMap::new();
+        let mut client = FmbClient::new(fake_fm_weeks(weeks, &[], false), Lang::En);
+        let err = client
+            .send_week_schedule(c, TrainingTeam::Youth, "2026-09-07", &sched, &state)
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::State(_)), "{err:?}");
+        assert!(client.transport().sent.is_empty());
+        client
+            .send_week_schedule(c, TrainingTeam::First, "2026-09-07", &sched, &state)
+            .unwrap();
+        assert_eq!(client.transport().sent.len(), 1);
+    }
+
+    #[test]
     fn apply_native_weeks_skips_locked_and_set_weeks_and_verifies_each_week() {
         let sched = BridgeFmSchedule {
             uid: 7,
@@ -9800,7 +9924,7 @@ mod tests {
             ("2026-09-28", (true, true, 3)),   // FM ignores the apply
             ("2026-10-05", (false, false, 0)), // past the horizon
         ]);
-        let mut client = FmbClient::new(fake_fm_weeks(weeks, &["2026-09-28"]), Lang::En);
+        let mut client = FmbClient::new(fake_fm_weeks(weeks, &["2026-09-28"], true), Lang::En);
         let items: Vec<(String, BridgeFmSchedule)> = [
             "2026-09-07",
             "2026-09-14",
@@ -9818,6 +9942,7 @@ mod tests {
                     manager: 10,
                     team: 20,
                 },
+                TrainingTeam::First,
                 &items,
                 &mut summary,
                 &mut |_| {},
@@ -9914,7 +10039,7 @@ mod tests {
         ]);
         let mut client = FmbClient::new(mock, Lang::En);
         let summary = client
-            .apply_season_schedules(&weeks, &templates, |_| {})
+            .apply_season_schedules(TrainingTeam::First, &weeks, &templates, |_| {})
             .unwrap();
         assert_eq!(summary.weeks_planned, 2);
         assert_eq!(summary.weeks_applied, 1);
