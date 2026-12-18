@@ -1485,8 +1485,8 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
                         },
                         Some(
                             lang.pick(
-                                "Reduza Trigger Press / LoE ou use Press Less nos Tactical Tweaks.",
-                                "Reduce Trigger Press / LoE or use Press Less in Tactical Tweaks.",
+                                "Reduza Trigger Press / LoE ou use «Pressionar com menos agressividade» nos Ajustes Táticos.",
+                                "Reduce Trigger Press / LoE or use Press Less Aggressively in Tactical Tweaks.",
                             )
                             .to_string(),
                         ),

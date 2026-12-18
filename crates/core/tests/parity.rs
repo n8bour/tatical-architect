@@ -1504,6 +1504,14 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
         for note in &gp.notes {
             check("gp:note", note);
         }
+        for tw in &gp.tweaks {
+            check("gp:tweak:name", &tw.name);
+            check("gp:tweak:why", &tw.why);
+            check("gp:tweak:when", &tw.when);
+            for line in &tw.effect {
+                check("gp:tweak:effect", line);
+            }
+        }
     }
 
     // Scouting presets + join likelihood

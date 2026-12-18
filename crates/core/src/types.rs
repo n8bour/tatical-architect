@@ -676,9 +676,30 @@ pub struct PlayerInstructionDef {
     pub fm27: bool,
 }
 
+/// One instruction a Tactical Tweak moves, as FM27's tweak card lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TweakMove {
+    /// Team instruction `key` set to option index.
+    Set(&'static str, usize),
+    /// Team instruction `key` one step up.
+    Up(&'static str),
+    /// Team instruction `key` one step down.
+    Down(&'static str),
+    Mentality(Mentality),
+    /// Listed on the card but not modelled by the app (player instructions, unmodelled options).
+    Note {
+        en: &'static str,
+        pt: &'static str,
+    },
+}
+
+/// One FM27 Tactical Tweak (team or individual) with the game's EN and PT names.
 #[derive(Debug, Clone, Copy)]
 pub struct TacticalTweakDef {
     pub name: &'static str,
+    pub name_pt: &'static str,
+    pub individual: bool,
+    pub moves: &'static [TweakMove],
     pub desc_pt: &'static str,
     pub when_pt: &'static str,
 }
@@ -1716,6 +1737,17 @@ pub struct GamePlanSub {
     pub gain: f32,
 }
 
+/// A Tactical Tweak suggested by a game plan, with what it would change on the plan's tactic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GamePlanTweak {
+    pub name: String,
+    pub why: String,
+    /// Localised advice from engine tests.
+    pub when: String,
+    /// `"Instruction: from → to"` lines; empty when the card lists nothing the app models.
+    pub effect: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GamePlanOi {
     pub player: String,
@@ -1731,7 +1763,7 @@ pub struct GamePlan {
     pub desc: String,
     pub tactic: Tactic,
     pub changes: Vec<GamePlanChange>,
-    pub tweaks: Vec<(String, String)>,
+    pub tweaks: Vec<GamePlanTweak>,
     pub subs: Vec<GamePlanSub>,
     pub ois: Vec<GamePlanOi>,
     pub notes: Vec<String>,

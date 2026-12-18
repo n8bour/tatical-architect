@@ -4,8 +4,9 @@
 //! Ported 1:1 from `src/core/gameplans.js`.
 
 use crate::data::{
-    group_of, has_player_instruction, has_tactical_tweak, l, pi_allowed, pi_conflicts, role_by_id,
-    role_name, slot_info, t_name, ti_by_key, ti_val, valid_role,
+    group_of, has_player_instruction, l, mentality_name, pi_allowed, pi_conflicts, role_by_id,
+    role_name, slot_info, t, t_name, tactical_tweak, ti_by_key, ti_name, ti_opt_name, ti_val,
+    tweak_changes_tactic, tweak_ti_step, tweaks_clash, valid_role,
 };
 use crate::engine::audit::audit_tactic;
 use crate::engine::insights::opponent_report;
@@ -13,8 +14,8 @@ use crate::engine::scoring::{pos_factor, role_score};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, GameIntent, GamePlan, GamePlanChange, GamePlanChangeKind, GamePlanOi,
-    GamePlanSub, GameStateKind, Lang, Mentality, Phase, Player, PosGroup, RoleTag, SynergyPhase,
-    Tactic,
+    GamePlanSub, GamePlanTweak, GameStateKind, Lang, Mentality, Phase, Player, PosGroup, RoleTag,
+    SynergyPhase, Tactic, TacticalTweakDef, TweakMove,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -159,6 +160,55 @@ pub fn game_intent(t: &Tactic) -> GameIntent {
     }
 }
 
+/// Keep the suggested tweaks that would still change the plan's tactic (FM greys out the rest)
+/// and drop any that FM would switch off because an earlier suggestion clashes with it.
+fn plan_tweaks(raw: Vec<(&'static str, String)>, tac: &Tactic, lang: Lang) -> Vec<GamePlanTweak> {
+    let mut kept: Vec<&TacticalTweakDef> = Vec::new();
+    let mut out = Vec::new();
+    for (name, why) in raw {
+        let tw = tactical_tweak(name).expect("game plans only suggest catalogued tweaks");
+        if !tweak_changes_tactic(tw, tac) || kept.iter().any(|k| tweaks_clash(k, tw)) {
+            continue;
+        }
+        kept.push(tw);
+        out.push(GamePlanTweak {
+            name: lang.pick(tw.name_pt, tw.name).to_string(),
+            why,
+            when: t(lang, tw.when_pt),
+            effect: tweak_effect(tw, tac, lang),
+        });
+    }
+    out
+}
+
+/// The card's instruction lines that would change on `tac`, as `"Instruction: from → to"`.
+fn tweak_effect(tw: &TacticalTweakDef, tac: &Tactic, lang: Lang) -> Vec<String> {
+    tw.moves
+        .iter()
+        .filter_map(|mv| match *mv {
+            TweakMove::Mentality(m) => (tac.ment != m).then(|| {
+                format!(
+                    "{}: {} → {}",
+                    l(lang, "Mentalidade", "Mentality"),
+                    mentality_name(tac.ment, lang),
+                    mentality_name(m, lang)
+                )
+            }),
+            TweakMove::Note { en, pt } => Some(lang.pick(pt, en).to_string()),
+            _ => {
+                let (key, from, to) = tweak_ti_step(mv, tac)?;
+                let def = ti_by_key(key)?;
+                Some(format!(
+                    "{}: {} → {}",
+                    ti_name(def, lang),
+                    ti_opt_name(def.opts[from], lang),
+                    ti_opt_name(def.opts[to], lang)
+                ))
+            }
+        })
+        .collect()
+}
+
 fn attr_or_10(p: Option<&Player>, k: Attr) -> f64 {
     p.and_then(|x| x.attr(k)).map(f64::from).unwrap_or(10.0)
 }
@@ -188,7 +238,7 @@ pub fn game_plan(
         .collect();
 
     let mut changes: Vec<GamePlanChange> = Vec::new();
-    let mut tweaks: Vec<(String, String)> = Vec::new();
+    let mut tweaks: Vec<(&'static str, String)> = Vec::new();
     let mut subs: Vec<GamePlanSub> = Vec::new();
     let mut ois: Vec<GamePlanOi> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -538,10 +588,8 @@ pub fn game_plan(
         }
     };
 
-    let add_tweak = |tweaks: &mut Vec<(String, String)>, n: &str, why: String| {
-        if has_tactical_tweak(n) {
-            tweaks.push((n.to_string(), why));
-        }
+    let add_tweak = |tweaks: &mut Vec<(&'static str, String)>, n: &'static str, why: String| {
+        tweaks.push((n, why));
     };
 
     let attack_q = |p: &Player| {
@@ -700,7 +748,7 @@ pub fn game_plan(
                 );
                 add_tweak(
                     &mut tweaks,
-                    "Play Longer",
+                    "Go Long",
                     l(
                         lang,
                         "Bolas para a referência aérea.",
@@ -846,18 +894,18 @@ pub fn game_plan(
             );
             add_tweak(
                 &mut tweaks,
-                "More Urgency",
+                "Play With More Urgency",
                 l(
                     lang,
-                    "Sobe ritmo e verticalidade de uma vez.",
-                    "Raises tempo and verticality in one go.",
+                    "Sobe o ritmo, cruza mais cedo e remata de longe, de uma vez.",
+                    "Raises the tempo, crosses earlier and shoots from distance, in one go.",
                 )
                 .to_string(),
             );
             if best_cross >= 14.0 {
                 add_tweak(
                     &mut tweaks,
-                    "Exploit Width",
+                    "Exploit the Width",
                     match lang {
                         Lang::Pt => format!("Cruzadores fortes ({:.0}).", best_cross),
                         Lang::En => format!("Strong crossers ({:.0}).", best_cross),
@@ -1126,9 +1174,29 @@ pub fn game_plan(
                     .to_string(),
                 );
             }
+            if t.ment < Mentality::Attacking {
+                add_tweak(
+                    &mut tweaks,
+                    "Throw the Kitchen Sink",
+                    l(
+                        lang,
+                        "Último recurso: só a partir dos 70 minutos, sobretudo fora de casa.",
+                        "Last resort: only from the 70th minute, above all away from home.",
+                    )
+                    .to_string(),
+                );
+            }
         }
 
         GameStateKind::Protect => {
+            notes.push(
+                l(
+                    lang,
+                    "Testes FM27: a ganhar, as mudanças defensivas não reduziram claramente os golos sofridos, mas cortaram os marcados. Evite «Fechar a loja», sobretudo com 10 jogadores.",
+                    "FM27 tests: when winning, defensive changes did not clearly cut goals conceded but did cut goals scored. Avoid Shut Up Shop, above all when down to 10 men.",
+                )
+                .to_string(),
+            );
             let next_m = step_ment(t.ment, -1, Mentality::Defensive, Mentality::Balanced);
             set_ment(
                 &mut t,
@@ -1361,7 +1429,7 @@ pub fn game_plan(
             if ti_val(&t, "loe") >= 1 {
                 add_tweak(
                     &mut tweaks,
-                    "Press Less",
+                    "Press Less Aggressively",
                     l(
                         lang,
                         "Baixa a intensidade da pressão de uma vez.",
@@ -2273,7 +2341,7 @@ pub fn game_plan(
             }
             add_tweak(
                 &mut tweaks,
-                "Exploit Width",
+                "Exploit the Width",
                 l(
                     lang,
                     "Contra bloco baixo, a largura abre o meio.",
@@ -2290,6 +2358,7 @@ pub fn game_plan(
     let intent_after = game_intent(&t);
     let audit_before = audit_tactic(base, players, lang);
     let audit_after = audit_tactic(&t, players, lang);
+    let tweaks = plan_tweaks(tweaks, &t, lang);
 
     GamePlan {
         kind,
