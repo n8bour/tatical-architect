@@ -8,9 +8,12 @@
 //! - Screens in `views/`: Home, My Team (Squad, Best XI, Generator, Opponent), Scouting,
 //!   Tactic (Analyse, Animated Pitch, Game States, Set Pieces, FM27 Sheet, Import), Training, Settings
 
+mod render_cache;
 mod state;
 mod views;
 mod widgets;
+
+use crate::render_cache::RenderCache;
 
 use crate::state::{
     bind_global_keys, non_empty, AppState, BackendBridgeTransport, NavSection, ReadSaveNow,
@@ -76,6 +79,7 @@ pub struct ArchitectApp {
     pub sheet_ui: SheetViewState,
     pub setpiece_ui: SetPiecesViewState,
     pub training_ui: TrainingViewState,
+    pub cache: RenderCache,
     focus_handle: FocusHandle,
 }
 
@@ -122,6 +126,7 @@ impl ArchitectApp {
             sheet_ui: SheetViewState::default(),
             setpiece_ui: SetPiecesViewState::default(),
             training_ui: TrainingViewState::default(),
+            cache: RenderCache::default(),
             focus_handle,
         }
     }

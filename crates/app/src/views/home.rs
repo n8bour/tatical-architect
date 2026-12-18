@@ -17,7 +17,6 @@ use gpui_kit::*;
 use ta_core::data::{
     l, mentality_name, t, t_name, template_by_id, ti_by_key, ti_name, ti_opt_name,
 };
-use ta_core::engine::audit::audit_tactic;
 use ta_core::engine::insights::opponent_report;
 use ta_core::engine::scoring::suggest_tactics;
 use ta_core::types::{Lang, Severity};
@@ -102,7 +101,7 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     let opp = &app.state.opponent;
 
     let fit_mode = app.state.fit_mode;
-    let audit = audit_tactic(tactic, squad, fit_mode, lang);
+    let audit = app.cache.audit(tactic, squad, fit_mode, lang);
     let top_findings: Vec<_> = audit
         .findings
         .iter()

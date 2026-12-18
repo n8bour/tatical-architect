@@ -33,8 +33,8 @@ use ta_core::data::{
     TEMPLATES,
 };
 use ta_core::engine::{
-    audit_tactic, auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
-    role_score, slot_score, synergy_part_name, synergy_phase_name, synergy_report,
+    auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
+    role_score, slot_score, synergy_part_name, synergy_phase_name,
     tactic_from_template,
 };
 use ta_core::engine::coverage::{compute_zone_coverage, CoveragePhase, ZoneCoverageReport};
@@ -385,8 +385,8 @@ pub fn render_tactic_analyse(
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let pmap: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let audit = audit_tactic(t, squad, fit_mode, lang);
-    let syn = synergy_report(t, squad, lang);
+    let audit = app.cache.audit(t, squad, fit_mode, lang);
+    let syn = app.cache.synergy(t, squad, lang);
 
     // ------------------------------------------------------------------ header
     let running = app.analyse_ui.bridge_running;
