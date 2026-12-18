@@ -4,10 +4,10 @@
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use clap::Subcommand;
-use ta_core::planning::optimize_coach_assignments;
 use ta_core::planning::training::{
     fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
 };
+use ta_core::planning::{optimize_coach_assignments, suggest_friendly_days};
 use ta_core::types::{
     BridgeSeasonApplySummary, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang,
     RestConditionRule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
@@ -37,6 +37,13 @@ pub enum TrainingCmd {
     Schedules,
     /// Scan FM27 season months and fixtures and summarize week modes.
     SeasonScan,
+    /// Suggest friendly days to book by hand (read-only): 1-8 friendlies, 2-10 days apart.
+    Friendlies {
+        #[arg(long, default_value_t = 3)]
+        count: usize,
+        #[arg(long, default_value_t = 4)]
+        gap: i64,
+    },
 
     /// Set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) (WRITES).
     RestSet {
@@ -157,6 +164,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
         TrainingCmd::Weeks { date, count } => weeks(ctx, &date, count),
         TrainingCmd::Schedules => schedules(ctx),
         TrainingCmd::SeasonScan => season_scan(ctx),
+        TrainingCmd::Friendlies { count, gap } => friendlies(ctx, count, gap),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
         TrainingCmd::CoachAssign { internal_id, cat_id } => {
             coach_toggle(ctx, internal_id, cat_id, true)
@@ -344,6 +352,19 @@ fn weeks(ctx: &mut Ctx, date: &str, count: u16) -> Result<()> {
             "{monday}  [{state}] control={control} id={id} {}",
             w.schedule_name
         );
+    }
+    Ok(())
+}
+
+fn friendlies(ctx: &mut Ctx, count: usize, gap: i64) -> Result<()> {
+    let c = ctx.context()?;
+    let scan = ctx.fmb.read_season_fixtures(c)?;
+    let (days, missing) = suggest_friendly_days(&scan, count, gap);
+    for day in &days {
+        println!("{day}");
+    }
+    if missing > 0 {
+        println!("({missing} did not fit before the first competitive match)");
     }
     Ok(())
 }

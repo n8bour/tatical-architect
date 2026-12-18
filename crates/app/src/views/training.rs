@@ -33,7 +33,8 @@ use ta_core::planning::training::{
     export_schedule_templates_json, parse_schedule_templates_json, plan_season_schedules,
 };
 use ta_core::planning::{
-    build_calendar_week_edits, optimize_coach_assignments, optimize_training, training_session,
+    build_calendar_week_edits, optimize_coach_assignments, optimize_training,
+    suggest_friendly_days, training_session,
 };
 use ta_core::types::{
     BridgeCalendarDay, BridgeCoachAssignments, BridgeError, BridgeSeasonScan,
@@ -53,6 +54,77 @@ pub struct TrainingViewState {
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
+    pub friendlies: FriendlySettings,
+}
+
+/// Friendly-day suggestion settings: how many friendlies and the minimum days between them.
+pub struct FriendlySettings {
+    pub count: usize,
+    pub gap: i64,
+}
+
+impl Default for FriendlySettings {
+    fn default() -> Self {
+        Self { count: 3, gap: 4 }
+    }
+}
+
+/// Friendly days to book by hand in FM, with steppers for how many and how far apart.
+fn render_friendly_days(
+    app: &ArchitectApp,
+    scan: &BridgeSeasonScan,
+    lang: Lang,
+    cx: &mut Context<ArchitectApp>,
+) -> Div {
+    let muted_fg = cx.theme().muted_foreground;
+    let FriendlySettings { count, gap } = app.training_ui.friendlies;
+    let (days, missing) = suggest_friendly_days(scan, count, gap);
+    let mut stepper = |id: &'static str, minus: bool, step: fn(&mut FriendlySettings, i64)| {
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .label(if minus { "−" } else { "+" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                step(&mut this.training_ui.friendlies, if minus { -1 } else { 1 });
+                cx.notify();
+            }))
+    };
+    fn step_count(s: &mut FriendlySettings, d: i64) {
+        s.count = (s.count as i64 + d).clamp(1, 8) as usize;
+    }
+    fn step_gap(s: &mut FriendlySettings, d: i64) {
+        s.gap = (s.gap + d).clamp(2, 10);
+    }
+    let list = if days.is_empty() {
+        l(lang, "nenhum dia livre", "no free day").to_string()
+    } else {
+        days.join(" · ")
+    };
+    let note = match (lang, missing) {
+        (_, 0) => String::new(),
+        (Lang::Pt, n) => format!(" ({n} não cabem)"),
+        (Lang::En, n) => format!(" ({n} don't fit)"),
+    };
+    div()
+        .h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .text_xs()
+        .text_color(muted_fg)
+        .child(l(
+            lang,
+            "Particulares a marcar no FM:",
+            "Friendlies to book in FM:",
+        ))
+        .child(stepper("training-friendly-less", true, step_count))
+        .child(format!("{count}"))
+        .child(stepper("training-friendly-more", false, step_count))
+        .child(l(lang, "· intervalo", "· gap"))
+        .child(stepper("training-friendly-gap-less", true, step_gap))
+        .child(format!("{gap}d"))
+        .child(stepper("training-friendly-gap-more", false, step_gap))
+        .child(format!("→ {list}{note}"))
 }
 
 fn area_display(key: &str, lang: Lang) -> String {
@@ -1872,6 +1944,7 @@ fn render_season_planner_card(
                             }),
                     ),
             )
+            .child(render_friendly_days(app, scan, lang, cx))
             .child(table_box);
     } else {
         body = body.child(

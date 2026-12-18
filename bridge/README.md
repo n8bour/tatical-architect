@@ -70,6 +70,7 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
 | `fmb fixture` | which `TeamReference` property holds the next fixture |
 | `fmb training coaches` / `rest` / `mentoring` / `calendar` | inspect live coaching staff, rest/condition rules, active mentoring group IDs, or weekly calendar (`READAT auto` with overview fallback) |
+| `fmb training friendlies [--count N] [--gap D]` | suggest N friendly days (1–8, at least D days apart, 2–10) to book by hand, from the scanned fixtures (read-only). Booking itself isn't automated: FM's Arrange Friendly dialog keeps the date in its own picker, and writing `ArrangeFriendlyReference|1131498817` (WRITE, WRITEUI or as an event) doesn't move it (tested on FM27 27.2.1 on a throwaway save) |
 | `fmb training schedules` / `season-scan` | list FM27 built-in & custom training schedules, or scan season months, fixtures, and week modes |
 | `fmb training rest-set T0 T1 T2 T3 T4` **writes** | set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) |
 | `fmb training coach-assign INTERNAL_ID CAT_ID` / `coach-unassign …` **writes** | assign or unassign one coach (by internal ID) on coaching category `0..=8` |
