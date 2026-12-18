@@ -505,6 +505,21 @@ pub fn core_record(entries: Vec<Value>) -> Value {
     })
 }
 
+/// Resolve a `Player`'s FM runtime `person_id` against a live `unique_id -> person_id` map.
+pub fn player_person_id(player: &Player, uid_map: &HashMap<String, i64>) -> Option<i64> {
+    let raw_id = player.id.trim();
+    player
+        .meta
+        .uid
+        .as_deref()
+        .or(player.uniq.as_deref())
+        .or(player.uid.as_deref())
+        .and_then(|u| uid_map.get(u.trim()).copied())
+        .or_else(|| uid_map.get(raw_id).copied())
+        .or_else(|| raw_id.strip_prefix('u').and_then(|u| uid_map.get(u).copied()))
+        .filter(|&id| id > 0)
+}
+
 /// FM `person_id`s of a mentoring group's members, deduplicated in member order.
 pub(super) fn mentoring_group_pids(
     group: &MentoringGroupRec,
@@ -518,14 +533,7 @@ pub(super) fn mentoring_group_pids(
         let from_squad = squad
             .iter()
             .find(|p| p.id == raw)
-            .and_then(|p| {
-                p.meta
-                    .uid
-                    .as_deref()
-                    .or(p.uniq.as_deref())
-                    .or(p.uid.as_deref())
-            })
-            .and_then(|u| uid_map.get(u.trim()).copied());
+            .and_then(|p| player_person_id(p, uid_map));
         let pid = from_squad
             .or_else(|| uid_map.get(raw).copied())
             .or_else(|| raw.strip_prefix('u').and_then(|u| uid_map.get(u).copied()))

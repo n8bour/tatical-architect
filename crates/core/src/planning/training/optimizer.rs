@@ -552,7 +552,7 @@ pub(super) fn mentoring_member(p: &Player, is_mentor: bool) -> MentoringMember {
     }
 }
 
-pub(super) fn build_mentoring(
+pub fn build_mentoring(
     players: &[Player],
     individual: &[IndividualTrainingRec],
     lang: Lang,

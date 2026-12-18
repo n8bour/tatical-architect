@@ -130,22 +130,10 @@ impl<T: BridgeTransport> FmbClient<T> {
         })
     }
 
-    /// Map `fmsave unique_id (string)` -> FM runtime `person_id`.
-    pub fn persons_of(&mut self, c: BridgeContext) -> Result<HashMap<String, i64>, BridgeError> {
-        let tp = FmbIds::training_pairs(c);
-        let list = self.read(&[(
-            "TeamTrainingReference",
-            &tp,
-            FmbIds::PROP_TRAINING_PLAYERS,
-        )])?;
-        let mut seen = HashSet::new();
-        let mut persons = Vec::new();
-        for x in Self::items(list.first().and_then(|v| v.as_ref())) {
-            let pid = Self::pair(Some(x), FmbIds::KEY_PERSON_ID);
-            if pid != 0 && seen.insert(pid) {
-                persons.push(pid);
-            }
-        }
+    pub(super) fn read_person_uid_map(
+        &mut self,
+        persons: Vec<i64>,
+    ) -> Result<HashMap<String, i64>, BridgeError> {
         if persons.is_empty() {
             return Ok(HashMap::new());
         }
@@ -165,6 +153,56 @@ impl<T: BridgeTransport> FmbClient<T> {
             }
         }
         Ok(map)
+    }
+
+    pub(super) fn collect_person_ids(val: Option<&Value>) -> Vec<i64> {
+        let mut seen = HashSet::new();
+        let mut persons = Vec::new();
+        for x in Self::items(val) {
+            let pid = Self::pair(Some(x), FmbIds::KEY_PERSON_ID);
+            if pid > 0 && seen.insert(pid) {
+                persons.push(pid);
+            }
+        }
+        persons
+    }
+
+    /// Map `fmsave unique_id (string)` -> FM runtime `person_id`.
+    pub fn persons_of(&mut self, c: BridgeContext) -> Result<HashMap<String, i64>, BridgeError> {
+        let tp = FmbIds::training_pairs(c);
+        let list = self.read(&[(
+            "TeamTrainingReference",
+            &tp,
+            FmbIds::PROP_TRAINING_PLAYERS,
+        )])?;
+        let persons = Self::collect_person_ids(list.first().and_then(|v| v.as_ref()));
+        self.read_person_uid_map(persons)
+    }
+
+    /// Map `fmsave unique_id (string)` -> FM runtime `person_id` for players eligible for
+    /// mentoring in FM27 (`TR_PROP_MENTORING_PLAYERS`), falling back to `persons_of` when
+    /// that property is empty or unavailable.
+    pub fn mentoring_persons_of(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<HashMap<String, i64>, BridgeError> {
+        let tp = FmbIds::training_pairs(c);
+        let list = self.read(&[(
+            "TeamTrainingReference",
+            &tp,
+            FmbIds::TR_PROP_MENTORING_PLAYERS,
+        )]);
+        if let Ok(res) = list {
+            let root = res.first().and_then(|v| v.as_ref());
+            let eligible = Self::field(root, FmbIds::TR_KEY_MG_ELIGIBLE).or(root);
+            let persons = Self::collect_person_ids(eligible);
+            if !persons.is_empty() {
+                return self.read_person_uid_map(persons);
+            }
+        } else if let Err(BridgeError::Transport(e)) = list {
+            return Err(BridgeError::Transport(e));
+        }
+        self.persons_of(c)
     }
 
     // ---- Place XI ----

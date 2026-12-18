@@ -2521,6 +2521,113 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     }
 
     #[test]
+    fn mentoring_groups_all_skipped_returns_without_writing() {
+        let refs = json!([
+            ["FM.UI.PersonReference", person_ref(501)],
+            ["FM.UI.PersonReference", person_ref(502)],
+        ]);
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {refs}"),
+            "OK 1001\x1e1002",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let groups = vec![MentoringGroupRec {
+            name: "Unresolved".into(),
+            unit: "DEF",
+            members: ["u9001", "u9002", "u9003"]
+                .map(|id| crate::types::MentoringMember {
+                    player_id: id.into(),
+                    player_name: "P".into(),
+                    is_mentor: false,
+                    age: 20,
+                    prof: None,
+                    det: None,
+                })
+                .to_vec(),
+            reason: String::new(),
+        }];
+        let summary = client.apply_mentoring_groups(&groups, &[]).unwrap();
+        assert_eq!(summary.applied, 0);
+        assert_eq!(summary.skipped, 1);
+        assert!(summary.notes[0].contains("< 3 resolved players"));
+        assert!(
+            client
+                .transport()
+                .sent
+                .iter()
+                .all(|s| !s.starts_with("SENDJ ")),
+            "must not delete existing groups when every target is skipped"
+        );
+    }
+
+    #[test]
+    fn mentoring_persons_of_uses_eligible_prop_and_falls_back() {
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let eligible_reply = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_ELIGIBLE,
+            "System.Collections.Generic.List`1",
+            json!([
+                [FmbIds::REF_PERSON, person_ref(701)],
+                [FmbIds::REF_PERSON, person_ref(702)],
+            ]),
+        )]);
+        let mock = MockTransport::from_replies(vec![
+            &format!("OK {eligible_reply}"),
+            "OK 2001\x1e2002",
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let map = client.mentoring_persons_of(c).unwrap();
+        assert_eq!(map.get("2001"), Some(&701));
+        assert_eq!(map.get("2002"), Some(&702));
+        assert!(
+            client.transport().sent[0].contains(&FmbIds::TR_PROP_MENTORING_PLAYERS.to_string()),
+            "should query TR_PROP_MENTORING_PLAYERS first"
+        );
+
+        let empty_eligible = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_ELIGIBLE,
+            "System.Collections.Generic.List`1",
+            json!([]),
+        )]);
+        let fallback_players = json!([[FmbIds::REF_PERSON, person_ref(801)]]);
+        let fallback_mock = MockTransport::from_replies(vec![
+            &format!("OK {empty_eligible}"),
+            &format!("OK {fallback_players}"),
+            "OK 3001",
+        ]);
+        let mut fallback_client = FmbClient::new(fallback_mock, Lang::En);
+        let fallback_map = fallback_client.mentoring_persons_of(c).unwrap();
+        assert_eq!(fallback_map.get("3001"), Some(&801));
+        assert!(
+            fallback_client.transport().sent[1]
+                .contains(&FmbIds::PROP_TRAINING_PLAYERS.to_string()),
+            "should fall back to PROP_TRAINING_PLAYERS when eligible list is empty"
+        );
+    }
+
+    #[test]
+    fn player_person_id_resolves_meta_and_prefixed_ids() {
+        let map = HashMap::from([("12345".to_string(), 900_i64)]);
+        let mut p = Player {
+            id: "u12345".into(),
+            ..Default::default()
+        };
+        assert_eq!(player_person_id(&p, &map), Some(900));
+
+        p.id = "other".into();
+        p.meta.uid = Some(" 12345 ".into());
+        assert_eq!(player_person_id(&p, &map), Some(900));
+
+        p.meta.uid = None;
+        p.id = "99999".into();
+        assert_eq!(player_person_id(&p, &map), None);
+    }
+
+    #[test]
     fn calendar_read_and_apply_handles_u32_high_event_ids_and_match_days() {
         let slot = |idx: i32, can_edit: bool, sess: Option<i32>, name: &str, has_match_team: bool| {
             let mut entries = vec![

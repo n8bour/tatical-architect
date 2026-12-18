@@ -14,7 +14,7 @@ mod training;
 pub use ids::{FmbIds, TacticPiSpec, TacticRoleSpec, TacticTiSpec};
 pub use protocol::{
     calendar_week_schedule_record, core_record, dyn_bool, dyn_entry, dyn_num, dyn_ref, dyn_str,
-    load_addon_schedule_record, move_record, pi_press_record, set_role_record,
+    load_addon_schedule_record, move_record, pi_press_record, player_person_id, set_role_record,
     synthesize_fmf_file_entry, ApplyTacticOptions, FmbClient, LiveTrainingWeek,
 };
 use protocol::*;

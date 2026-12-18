@@ -1160,6 +1160,20 @@ impl<T: BridgeTransport> FmbClient<T> {
         let c = self.context()?;
         self.validate_team_ctx(c)?;
         let uid_map = self.persons_of(c)?;
+        self.apply_mentoring_groups_with_map(c, groups, squad, &uid_map)
+    }
+
+    /// Replace all live FM27 mentoring groups using an already-fetched `unique_id -> person_id` map.
+    /// Skips the replace when the live groups already match by name and members, and refuses to wipe
+    /// existing groups when every requested group fails to resolve 3 players.
+    pub fn apply_mentoring_groups_with_map(
+        &mut self,
+        c: BridgeContext,
+        groups: &[MentoringGroupRec],
+        squad: &[Player],
+        uid_map: &HashMap<String, i64>,
+    ) -> Result<BridgeTrainingApplySummary, BridgeError> {
+        self.validate_team_ctx(c)?;
         let mut summary = BridgeTrainingApplySummary {
             section: "mentoring".to_string(),
             ..Default::default()
@@ -1167,7 +1181,7 @@ impl<T: BridgeTransport> FmbClient<T> {
 
         let mut targets = Vec::new();
         for group in groups {
-            let pids = mentoring_group_pids(group, squad, &uid_map);
+            let pids = mentoring_group_pids(group, squad, uid_map);
             if pids.len() < 3 {
                 summary.skipped += 1;
                 summary.notes.push(format!(
@@ -1178,6 +1192,10 @@ impl<T: BridgeTransport> FmbClient<T> {
                 continue;
             }
             targets.push((group.name.as_str(), pids));
+        }
+
+        if targets.is_empty() && summary.skipped > 0 {
+            return Ok(summary);
         }
 
         let mut existing = self.read_mentoring_group_ids(c)?;
