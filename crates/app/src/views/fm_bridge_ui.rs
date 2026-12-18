@@ -9,7 +9,7 @@ use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::Sizable;
 use gpui_kit::*;
 use ta_core::data::{l, pi_violations};
-use ta_core::live::{ApplyTacticOptions, FmbClient};
+use ta_core::live::ApplyTacticOptions;
 use ta_core::types::{BridgeStatus, Lang};
 
 pub fn bridge_ready(st: &BridgeStatus) -> bool {
@@ -73,7 +73,7 @@ pub fn spawn_refresh_bridge_status(app: &mut ArchitectApp, cx: &mut Context<Arch
     cx.spawn(async move |this, cx| {
         let st = cx
             .background_executor()
-            .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).status(true) })
+            .spawn(async move { BackendBridgeTransport::client(lang).status(true) })
             .await;
         let _ = this.update(cx, |this, cx| {
             if this.state.bridge_status != st {
@@ -135,7 +135,7 @@ pub fn spawn_bridge_tactic(app: &mut ArchitectApp, create: bool, cx: &mut Contex
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 client.apply_tactic(&tactic, &squad, ApplyTacticOptions { create }, |_| {})
             })
             .await;

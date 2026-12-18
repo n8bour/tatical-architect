@@ -9,3 +9,4 @@ description = "Native OS backend (FM27 save discovery/fmsave, TCP bridge, BepInE
 serde.workspace = true
 serde_json.workspace = true
 rfd.workspace = true
+thiserror.workspace = true

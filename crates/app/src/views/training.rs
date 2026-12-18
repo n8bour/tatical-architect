@@ -28,7 +28,6 @@ use ta_backend::os::{pick_open_file, pick_save_file};
 use ta_core::data::{attr_name, l, pt_terms, role_by_id, role_name, t_name, training_area};
 use ta_core::engine::audit::audit_tactic;
 use ta_core::engine::hungarian::auto_pick_xi;
-use ta_core::live::FmbClient;
 use ta_core::planning::training::{
     export_schedule_templates_json, parse_schedule_templates_json, plan_season_schedules,
 };
@@ -589,7 +588,7 @@ fn spawn_scan_season_schedules(app: &mut ArchitectApp, cx: &mut Context<Architec
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let c = client.context()?;
                 let schedules = client.read_fm_schedules(c)?;
                 let scan = client.read_season_fixtures(c)?;
@@ -706,7 +705,7 @@ fn spawn_apply_season_schedules(
             let (progress, done) = (progress.clone(), done.clone());
             async move {
                 let _done = DoneGuard(done);
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let mut step_idx = 0usize;
                 client.apply_season_schedules(team, &season_plan, &templates, |msg| {
                     step_idx += 1;
@@ -876,7 +875,7 @@ fn spawn_apply_single_season_week(
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 client.apply_season_schedules(team, &[week], &templates, |_| {})
             })
             .await;
@@ -1008,7 +1007,7 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
                 let disk_files = ta_backend::os::fm_schedules_dir_with(custom_save_dir.as_deref())
                     .and_then(|dir| ta_backend::os::list_fmf_schedule_files(&dir).ok())
                     .unwrap_or_default();
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let summary =
                     client.batch_import_fmf_schedules_with_fallback(&disk_files, None, |msg| {
                         if let Ok(mut guard) = progress.lock() {
@@ -2102,7 +2101,7 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                 };
                 let audit = audit_tactic(&tactic, &squad, lang);
                 let plan = optimize_training(&tactic, &squad, &audit, mode, live_te.as_ref(), lang);
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let c = client.context()?;
 
                 let mut total = BridgeTrainingApplySummary {
@@ -2302,7 +2301,7 @@ fn spawn_apply_week(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
         move |lang| {
             let audit = audit_tactic(&tactic, &squad, lang);
             let plan = optimize_training(&tactic, &squad, &audit, mode, live_te.as_ref(), lang);
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let c = client.context()?;
             let days = client.read_training_calendar(c)?;
             let slice = next_editable_week(&days);
@@ -2339,7 +2338,7 @@ fn spawn_apply_rest(app: &mut ArchitectApp, rules: Vec<RestConditionRule>, cx: &
         "A aplicar regras de descanso no FM…",
         "Applying rest intensity rules in FM…",
         move |lang| {
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let mut summary = client.apply_rest_intensity(&rules)?;
             summary.section = l(lang, "Descanso e Intensidade", "Rest & Intensity").to_string();
             Ok(summary)
@@ -2364,7 +2363,7 @@ fn spawn_read_effectiveness(app: &mut ArchitectApp, cx: &mut Context<ArchitectAp
         "A ler a Eficácia Tática do FM27…",
         "Reading FM27's Tactical Effectiveness…",
         move |lang| {
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let c = client.context()?;
             client.read_tactical_effectiveness(c)
         },
@@ -2388,7 +2387,7 @@ fn spawn_scan_coaches(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
         "A ler treinadores do FM27…",
         "Scanning FM27 coaching staff…",
         move |lang| {
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let c = client.context()?;
             let live = client.read_coach_assignments(c)?;
             let plan = optimize_coach_assignments(&live, lang);
@@ -2433,7 +2432,7 @@ fn spawn_apply_coaches(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
         "A aplicar distribuição de treinadores no FM…",
         "Applying coach assignments in FM…",
         move |lang| {
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let mut summary = client.apply_coach_assignments(&plan)?;
             summary.section = l(lang, "Treinadores", "Coaches").to_string();
             let refreshed = client
@@ -2482,7 +2481,7 @@ fn spawn_apply_individual(
         "A aplicar treino individual no FM…",
         "Applying individual training in FM…",
         move |lang| {
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let mut summary = client.apply_individual_training(&recs, &squad, |_| {})?;
             summary.section = l(lang, "Treino Individual", "Individual Training").to_string();
             Ok(summary)
@@ -2520,7 +2519,7 @@ fn spawn_apply_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>)
         "A aplicar grupos de mentoria no FM…",
         "Applying mentoring groups in FM…",
         move |lang| {
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let mut client = BackendBridgeTransport::client(lang);
             let mut summary = client.apply_mentoring_groups(&groups, &squad)?;
             summary.section = l(lang, "Grupos de Mentoria", "Mentoring Groups").to_string();
             Ok(summary)

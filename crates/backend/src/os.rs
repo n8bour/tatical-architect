@@ -2,21 +2,33 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use thiserror::Error;
+
+/// Typed errors returned by OS launcher helpers.
+#[derive(Debug, Error)]
+pub enum OsError {
+    #[error("Invalid URL (only clean https:// links are allowed)")]
+    InvalidUrl,
+    #[error("{0}: not a file")]
+    NotAFile(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
 
 /// Validates that `url` is a safe `https://` link without whitespace, quotes, or control chars.
-pub fn validate_https_url(url: &str) -> Result<(), String> {
+pub fn validate_https_url(url: &str) -> Result<(), OsError> {
     if !url.starts_with("https://")
         || url.len() <= "https://".len()
         || url.contains('"')
         || url.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err("Link inválido".into());
+        return Err(OsError::InvalidUrl);
     }
     Ok(())
 }
 
 /// Opens a validated `https://` URL in the default system browser.
-pub fn open_url(url: &str) -> Result<(), String> {
+pub fn open_url(url: &str) -> Result<(), OsError> {
     validate_https_url(url)?;
     #[cfg(windows)]
     let r = Command::new("rundll32")
@@ -26,13 +38,13 @@ pub fn open_url(url: &str) -> Result<(), String> {
     let r = Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = Command::new("xdg-open").arg(url).spawn();
-    r.map(|_| ()).map_err(|e| e.to_string())
+    r.map(|_| ()).map_err(OsError::Io)
 }
 
 /// Opens a local file with the system's default application (e.g. an `.html` in the browser).
-pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+pub fn open_path(path: &std::path::Path) -> Result<(), OsError> {
     if !path.is_file() {
-        return Err(format!("{}: not a file", path.display()));
+        return Err(OsError::NotAFile(path.display().to_string()));
     }
     #[cfg(windows)]
     let r = Command::new("explorer").arg(path).spawn();
@@ -40,7 +52,7 @@ pub fn open_path(path: &std::path::Path) -> Result<(), String> {
     let r = Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = Command::new("xdg-open").arg(path).spawn();
-    r.map(|_| ()).map_err(|e| e.to_string())
+    r.map(|_| ()).map_err(OsError::Io)
 }
 
 /// Opens a native OS file picker dialog and returns the selected file path, if any.

@@ -37,7 +37,6 @@ use ta_core::engine::hungarian::{auto_pick_xi, tactic_from_template};
 use ta_core::engine::insights::{bench_and_successors, opponent_report, recommend_pis};
 use ta_core::engine::parsers::{majority_club, parse_positions, parse_squad};
 use ta_core::engine::scoring::{best_roles_for_player, role_score, slot_score, suggest_tactics};
-use ta_core::live::fmbridge::FmbClient;
 use ta_core::live::sim_model::sim_model;
 use ta_core::planning::best_roles;
 use ta_core::types::{
@@ -483,7 +482,7 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let squad_res = client.read_squad(|_| {});
                 let person_ids = client.person_id_cache().clone();
                 (squad_res, person_ids)
@@ -571,7 +570,7 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let next_res = client.next_opponent();
                 let person_ids = client.person_id_cache().clone();
                 (next_res, person_ids)

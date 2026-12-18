@@ -27,7 +27,6 @@ use ta_backend::{
     scout_db_cache_key, write_scout_db_bin_cache,
 };
 use ta_core::data::{attr_name, role_by_id, role_name, ROLES};
-use ta_core::live::fmbridge::FmbClient;
 use ta_core::planning::{
     best_gain, best_roles, game_date_from_info, infer_game_date, join_likelihood,
     merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
@@ -591,7 +590,7 @@ fn spawn_live_refresh_scout_players(app: &mut ArchitectApp, cx: &mut Context<Arc
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 client.seed_person_ids(&seed_ids);
                 client.refresh_players_by_uniq(&targets, true, |_| {})
             })
@@ -654,7 +653,7 @@ fn spawn_push_shortlist_to_fm(app: &mut ArchitectApp, cx: &mut Context<Architect
         let res = cx
             .background_executor()
             .spawn(async move {
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 client.push_shortlist(&list, |_, _| {})
             })
             .await;

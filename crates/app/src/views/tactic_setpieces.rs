@@ -21,7 +21,6 @@ use ta_core::data::{attr_name, l, pt_terms, t_name, ti_by_key, ti_name, ti_opt_n
 use ta_core::data::setpiece_routines::{SET_PIECES_OVERVIEW_EN, SET_PIECES_OVERVIEW_PT, SET_PIECE_CATEGORIES};
 use ta_core::engine::{fm27_set_piece_notes, set_piece_plan};
 use ta_core::engine::{rank_routines_in, routine_pool, RoutineEval};
-use ta_core::live::fmbridge::FmbClient;
 use ta_core::types::{Attr, Lang, Player, SetPiecePlan, SetPieceRole, SetPieceTaker};
 
 /// "Apply in FM" popup: live prompts from the bridge while it waits for the user's clicks in FM,
@@ -320,7 +319,7 @@ fn spawn_apply_set_pieces(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>
                     }
                 }
                 let _finished = Finished(finished);
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 // The bridge repeats the same prompt every poll; queue it once until it changes.
                 let mut last = String::new();
                 client.apply_set_pieces(&plan, &squad, |m| {

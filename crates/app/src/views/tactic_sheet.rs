@@ -403,7 +403,7 @@ pub fn spawn_print_sheet(app: &mut ArchitectApp, analysis: bool, cx: &mut Contex
     let res = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(&path, html))
         .map_err(|e| e.to_string())
-        .and_then(|_| open_path(&path));
+        .and_then(|_| open_path(&path).map_err(|e| e.to_string()));
     match res {
         Ok(()) => app.state.set_toast(
             l(

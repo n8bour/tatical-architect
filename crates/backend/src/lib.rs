@@ -13,11 +13,13 @@ pub mod plugin;
 pub mod save;
 pub mod storage;
 
-pub use bridge::{bridge_call, BridgeClient, BRIDGE_PORT};
-pub use os::{open_path, open_url, pick_folder, pick_open_file, pick_save_file, validate_https_url};
+pub use bridge::{bridge_call, is_mutating_cmd, BridgeClient, BridgeClientError, BRIDGE_PORT};
+pub use os::{
+    open_path, open_url, pick_folder, pick_open_file, pick_save_file, validate_https_url, OsError,
+};
 pub use plugin::{
-    fm_dir, parse_vdf_library_paths, plugin_install, plugin_path, plugin_status, PluginStatus,
-    PLUGIN_VERSION,
+    fm_dir, parse_vdf_library_paths, plugin_install, plugin_path, plugin_status, PluginError,
+    PluginStatus, PLUGIN_VERSION,
 };
 pub use save::{
     auto_update_fmsave_if_due, export_save, export_save_db, fmsave_update_due, latest_save,
@@ -25,5 +27,5 @@ pub use save::{
     write_scout_db_bin_cache, SaveDb, SaveExport, SaveInfo,
 };
 pub use storage::{
-    app_data_dir, import_legacy_file, parse_legacy_backup, LegacyBackup, StateStore,
+    app_data_dir, import_legacy_file, parse_legacy_backup, LegacyBackup, StateStore, StorageError,
 };

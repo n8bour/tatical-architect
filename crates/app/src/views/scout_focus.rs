@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ta_core::engine::slot_score;
-use ta_core::live::fmbridge::{FmbClient, FmbIds};
+use ta_core::live::fmbridge::FmbIds;
 use ta_core::planning::{scout_presets, weak_spots};
 use ta_core::types::{
     BridgeFocusArea, BridgeFocusItem, BridgeFocusRequest, Lang, Player, PosGroup, ScoutDb,
@@ -693,7 +693,7 @@ fn set_name_input(app: &ArchitectApp, name: &str, window: &mut Window, cx: &mut 
 // ============================================================================
 
 fn fetch_focus_list(lang: Lang) -> Result<Vec<BridgeFocusItem>, String> {
-    let mut client = FmbClient::new(BackendBridgeTransport, lang);
+    let mut client = BackendBridgeTransport::client(lang);
     let ctx = client.context().map_err(|e| e.to_string())?;
     client.focus_list(ctx).map_err(|e| e.to_string())
 }
@@ -705,7 +705,7 @@ fn spawn_open_fetch(app: &mut ArchitectApp, gen: u64, missing: Vec<i32>, cx: &mu
     cx.spawn(async move |this, cx| {
         let catalog = cx
             .background_executor()
-            .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).area_catalog() })
+            .spawn(async move { BackendBridgeTransport::client(lang).area_catalog() })
             .await
             .map_err(|e| e.to_string());
         let failed = catalog.as_ref().err().cloned();
@@ -731,7 +731,7 @@ fn spawn_open_fetch(app: &mut ArchitectApp, gen: u64, missing: Vec<i32>, cx: &mu
         if !missing.is_empty() {
             let names = cx
                 .background_executor()
-                .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).nation_names(&missing) })
+                .spawn(async move { BackendBridgeTransport::client(lang).nation_names(&missing) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let (Ok(names), Some(db)) = (names, &mut this.state.scout_db) {
@@ -805,7 +805,7 @@ fn spawn_delete_focus(app: &mut ArchitectApp, id: i64, cx: &mut Context<Architec
         let res = cx
             .background_executor()
             .spawn(async move {
-                FmbClient::new(BackendBridgeTransport, lang)
+                BackendBridgeTransport::client(lang)
                     .delete_focus(id)
                     .map_err(|e| e.to_string())?;
                 fetch_focus_list(lang)
@@ -849,7 +849,7 @@ fn spawn_create(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                     }
                 }
                 let _done = DoneGuard(done);
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let res = client.create_focus(&req, |s| {
                     if let Ok(mut v) = steps.lock() {
                         v.push(s.to_string());

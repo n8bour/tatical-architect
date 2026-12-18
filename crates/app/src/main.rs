@@ -52,7 +52,6 @@ use ta_backend::{
     plugin_status, scout_db_cache_key, SaveDb, SaveExport,
 };
 use ta_core::live::sim_model::sim_model;
-use ta_core::live::FmbClient;
 use ta_core::engine::parsers::majority_club;
 use ta_core::planning::parse_scout_db;
 use ta_core::types::{Lang, Player};
@@ -361,7 +360,23 @@ impl ArchitectApp {
                         );
                     }
                     Err(err) => {
-                        this.state.set_toast(err, ToastKind::Error);
+                        let lang = this.state.lang;
+                        let msg = match err {
+                            ta_backend::PluginError::FmDirNotFound => lang
+                                .pick("Não encontrei a pasta do FM27", "FM27 installation folder not found")
+                                .to_string(),
+                            ta_backend::PluginError::BepInExMissing => lang
+                                .pick("O BepInEx não está instalado no FM27", "BepInEx is not installed in FM27")
+                                .to_string(),
+                            ta_backend::PluginError::PluginInUse => lang
+                                .pick(
+                                    "Feche o FM27 e tente outra vez (o plugin está em uso)",
+                                    "Close FM27 and try again (the plugin DLL is in use)",
+                                )
+                                .to_string(),
+                            ta_backend::PluginError::Io(e) => e.to_string(),
+                        };
+                        this.state.set_toast(msg, ToastKind::Error);
                     }
                 }
                 cx.notify();
@@ -382,7 +397,7 @@ impl ArchitectApp {
         cx.spawn(async move |this, cx| {
             let status = cx
                 .background_executor()
-                .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).status(true) })
+                .spawn(async move { BackendBridgeTransport::client(lang).status(true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.state.clear_busy();
