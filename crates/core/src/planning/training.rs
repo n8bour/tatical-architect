@@ -982,6 +982,21 @@ fn to_opt_u8(v: Option<f32>) -> Option<u8> {
     v.map(|x| x.round().clamp(0.0, 20.0) as u8)
 }
 
+/// Most groups the app suggests at once (app choice, not an FM27 limit).
+const MAX_MENTORING_GROUPS: usize = 6;
+
+fn mentoring_member(p: &Player, is_mentor: bool) -> MentoringMember {
+    let default_age = if is_mentor { 25.0 } else { 18.0 };
+    MentoringMember {
+        player_id: p.id.clone(),
+        player_name: p.name.clone(),
+        is_mentor,
+        age: p.age.unwrap_or(default_age).round().clamp(15.0, 50.0) as u8,
+        prof: to_opt_u8(pers_val(p, "professionalism", "pro")),
+        det: to_opt_u8(p.attr(Attr::Det)),
+    }
+}
+
 fn build_mentoring(
     players: &[Player],
     individual: &[IndividualTrainingRec],
@@ -1007,10 +1022,12 @@ fn build_mentoring(
 
         let low_prof = prof.is_some_and(|v| v < 10.0);
         let low_det = det.is_some_and(|v| v < 10.0);
+        // App choice: a high-Controversy senior is not trusted as a mentor.
+        let high_con = pers_val(p, "controversy", "con").is_some_and(|v| v >= 15.0);
         let unit = player_unit(p, &slot_by_pid);
 
         if age >= 25.0 {
-            if low_prof || low_det {
+            if low_prof || low_det || high_con {
                 unsafe_mentors.push(p.name.clone());
                 continue;
             }
@@ -1050,56 +1067,31 @@ fn build_mentoring(
         mentors.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
         mentees.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
 
-        let chosen_mentors = mentors.iter().take(if mentees.len() >= 4 && mentors.len() >= 2 { 2 } else { 1 });
-        let mentor_count = chosen_mentors.clone().count();
-        let max_mentees = (5 - mentor_count).min(mentees.len());
-
-        let mut members = Vec::new();
-        for &(m, _) in chosen_mentors {
-            members.push(MentoringMember {
-                player_id: m.id.clone(),
-                player_name: m.name.clone(),
-                is_mentor: true,
-                age: m.age.unwrap_or(25.0).round().clamp(15.0, 50.0) as u8,
-                prof: to_opt_u8(pers_val(m, "professionalism", "pro")),
-                det: to_opt_u8(m.attr(Attr::Det)),
-            });
-        }
-        for &(y, _) in mentees.iter().take(max_mentees) {
-            members.push(MentoringMember {
-                player_id: y.id.clone(),
-                player_name: y.name.clone(),
-                is_mentor: false,
-                age: y.age.unwrap_or(18.0).round().clamp(15.0, 50.0) as u8,
-                prof: to_opt_u8(pers_val(y, "professionalism", "pro")),
-                det: to_opt_u8(y.attr(Attr::Det)),
-            });
-        }
-
-        if members.len() >= 3 {
-            let group_name = match unit {
-                "GK" => l(lang, "Guarda-redes", "Goalkeepers"),
-                "DEF" => l(lang, "Defesas", "Defenders"),
-                "MID" => l(lang, "Médios", "Midfielders"),
-                _ => l(lang, "Avançados", "Attackers"),
-            }
-            .to_string();
-            let top_q = mentors[0].1;
-            let avg_mentee_prio =
-                mentees.iter().take(max_mentees).map(|x| x.1).sum::<f32>() / max_mentees as f32;
-            let score = top_q * 2.0 + avg_mentee_prio;
+        let group_name = match unit {
+            "GK" => l(lang, "Guarda-redes", "Goalkeepers"),
+            "DEF" => l(lang, "Defesas", "Defenders"),
+            "MID" => l(lang, "Médios", "Midfielders"),
+            _ => l(lang, "Avançados", "Attackers"),
+        };
+        // FM27 requires groups of exactly three; the app builds them as one mentor + two mentees.
+        for (n, (&(mentor, quality), pair)) in
+            mentors.iter().zip(mentees.chunks_exact(2)).enumerate()
+        {
+            let members = vec![
+                mentoring_member(mentor, true),
+                mentoring_member(pair[0].0, false),
+                mentoring_member(pair[1].0, false),
+            ];
+            let score = quality * 2.0 + (pair[0].1 + pair[1].1) / 2.0;
             let reason = format!(
-                "{} · {} {} + {} {}",
-                group_name,
-                mentor_count,
-                l(lang, "mentor(es)", "mentor(s)"),
-                max_mentees,
+                "{group_name} · 1 {} + 2 {}",
+                l(lang, "mentor", "mentor"),
                 l(lang, "jovens", "mentees")
             );
             candidates.push((
                 score,
                 MentoringGroupRec {
-                    name: group_name,
+                    name: format!("{group_name} {}", n + 1),
                     unit,
                     members,
                     reason,
@@ -1109,7 +1101,7 @@ fn build_mentoring(
     }
 
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    candidates.truncate(3);
+    candidates.truncate(MAX_MENTORING_GROUPS);
     let groups = candidates.into_iter().map(|(_, g)| g).collect();
 
     (groups, unsafe_mentors)
@@ -2343,16 +2335,77 @@ mod tests {
             .unsafe_mentors
             .contains(&"Veteran Bad Mentor".to_string()));
         for g in &plan.mentoring_groups {
-            assert!((3..=5).contains(&g.members.len()));
-            assert!(g.members.iter().any(|m| m.is_mentor));
-            assert!(g.members.iter().filter(|m| !m.is_mentor).count() >= 2);
+            assert_eq!(g.members.len(), 3, "FM27 groups hold exactly three players");
+            assert_eq!(g.members.iter().filter(|m| m.is_mentor).count(), 1);
             assert!(g
                 .members
                 .iter()
                 .all(|m| m.player_name != "Veteran Bad Mentor"));
         }
         assert!(!plan.mentoring_groups.is_empty());
-        assert!(plan.mentoring_groups.len() <= 3);
+        assert!(plan.mentoring_groups.len() <= MAX_MENTORING_GROUPS);
+    }
+
+    #[test]
+    fn high_controversy_veteran_is_kept_out_of_mentoring() {
+        let (tactic, mut squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let mentor = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En)
+            .mentoring_groups
+            .iter()
+            .flat_map(|g| &g.members)
+            .find(|m| m.is_mentor)
+            .map(|m| m.player_id.clone())
+            .expect("fixture squad yields a mentor");
+        let p = squad.iter_mut().find(|p| p.id == mentor).unwrap();
+        p.pers.insert("controversy".into(), 17.0);
+        let name = p.name.clone();
+
+        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        assert!(plan.unsafe_mentors.contains(&name));
+        assert!(plan
+            .mentoring_groups
+            .iter()
+            .flat_map(|g| &g.members)
+            .all(|m| m.player_id != mentor));
+    }
+
+    #[test]
+    fn mentors_limit_groups_and_each_player_joins_one() {
+        let strong = |id: &str, name: &str| {
+            let mut p = make_player(id, name, &["DC"], 30.0, 130.0, 130.0);
+            p.pers.insert("professionalism".into(), 16.0);
+            p.a.insert(Attr::Det, 16.0);
+            p
+        };
+        // Mentee priority = headroom + youth bonus; headroom 10..=50 ranks m1 lowest.
+        let mentee = |i: u32| {
+            let ca = 100.0;
+            make_player(
+                &format!("m{i}"),
+                &format!("Mentee {i}"),
+                &["DC"],
+                19.0,
+                ca,
+                ca + 10.0 * i as f32,
+            )
+        };
+        let mut players = vec![strong("v1", "Vet One"), strong("v2", "Vet Two")];
+        players.extend((1..=5).map(mentee));
+
+        let (groups, unsafe_mentors) = build_mentoring(&players, &[], Lang::En);
+
+        assert!(unsafe_mentors.is_empty());
+        assert_eq!(groups.len(), 2);
+        let mut ids: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.members.iter().map(|m| m.player_id.as_str()))
+            .collect();
+        assert_eq!(ids.len(), 6);
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 6, "a player appears in two groups");
+        assert!(!ids.contains(&"m1"), "lowest-priority mentee is left out");
     }
 
     #[test]
