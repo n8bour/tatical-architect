@@ -351,32 +351,34 @@ pub fn paint_ellipse_fill(
     }
 }
 
+/// Geometry and stroke options for [`paint_arc_stroke`].
+pub struct ArcStroke<'a> {
+    pub center: Point<Pixels>,
+    pub radius: f32,
+    pub start_rad: f32,
+    pub end_rad: f32,
+    pub width: f32,
+    pub color: Hsla,
+    pub dash: Option<&'a [Pixels]>,
+    pub segments: usize,
+}
+
 /// Paints a stroked circular arc (`start_rad..=end_rad`, clockwise in screen coords).
-pub fn paint_arc_stroke(
-    window: &mut Window,
-    center: Point<Pixels>,
-    radius: f32,
-    start_rad: f32,
-    end_rad: f32,
-    width: f32,
-    color: Hsla,
-    dash: Option<&[Pixels]>,
-    segments: usize,
-) {
-    if radius <= 0.1 || width <= 0.05 {
+pub fn paint_arc_stroke(window: &mut Window, arc: ArcStroke<'_>) {
+    if arc.radius <= 0.1 || arc.width <= 0.05 {
         return;
     }
-    let steps = segments.max(8);
-    let mut pb = PathBuilder::stroke(px(width));
-    if let Some(d) = dash {
+    let steps = arc.segments.max(8);
+    let mut pb = PathBuilder::stroke(px(arc.width));
+    if let Some(d) = arc.dash {
         pb = pb.dash_array(d);
     }
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let a = start_rad + (end_rad - start_rad) * t;
+        let a = arc.start_rad + (arc.end_rad - arc.start_rad) * t;
         let p = point(
-            center.x + px(a.cos() * radius),
-            center.y + px(a.sin() * radius),
+            arc.center.x + px(a.cos() * arc.radius),
+            arc.center.y + px(a.sin() * arc.radius),
         );
         if i == 0 {
             pb.move_to(p);
@@ -385,7 +387,7 @@ pub fn paint_arc_stroke(
         }
     }
     if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
+        window.paint_path(path, arc.color);
     }
 }
 
@@ -514,17 +516,26 @@ pub fn paint_centered_text(
     let _ = line.paint(origin, fs * 1.25, TextAlign::Left, None, window, cx);
 }
 
+/// Options for [`paint_canvas_pill`].
+pub struct CanvasPill<'a> {
+    pub bounds: Bounds<Pixels>,
+    pub text: &'a str,
+    pub center: Point<Pixels>,
+    pub fg: Hsla,
+    pub bg: Hsla,
+    pub font_size: f32,
+}
+
 /// Paints a rounded dark pill badge with centered text inside a canvas (clamped to `bounds`).
-pub fn paint_canvas_pill(
-    window: &mut Window,
-    cx: &mut App,
-    bounds: Bounds<Pixels>,
-    text: &str,
-    center: Point<Pixels>,
-    fg: Hsla,
-    bg: Hsla,
-    font_size: f32,
-) {
+pub fn paint_canvas_pill(window: &mut Window, cx: &mut App, pill: CanvasPill<'_>) {
+    let CanvasPill {
+        bounds,
+        text,
+        center,
+        fg,
+        bg,
+        font_size,
+    } = pill;
     if text.is_empty() {
         return;
     }
@@ -591,19 +602,33 @@ pub fn score_ring(score: u8, size_px: f32, cx: &App) -> impl IntoElement {
                     let stroke = (size_px * 0.11).max(4.0);
                     let r = (size_px * 0.5 - stroke * 0.7).max(6.0);
 
-                    paint_arc_stroke(window, center, r, 0.0, TAU, stroke, track, None, 40);
+                    paint_arc_stroke(
+                        window,
+                        ArcStroke {
+                            center,
+                            radius: r,
+                            start_rad: 0.0,
+                            end_rad: TAU,
+                            width: stroke,
+                            color: track,
+                            dash: None,
+                            segments: 40,
+                        },
+                    );
                     if clamped > 0 {
                         let sweep = TAU * (clamped as f32 / 100.0);
                         paint_arc_stroke(
                             window,
-                            center,
-                            r,
-                            -FRAC_PI_2,
-                            -FRAC_PI_2 + sweep,
-                            stroke,
-                            fg,
-                            None,
-                            40,
+                            ArcStroke {
+                                center,
+                                radius: r,
+                                start_rad: -FRAC_PI_2,
+                                end_rad: -FRAC_PI_2 + sweep,
+                                width: stroke,
+                                color: fg,
+                                dash: None,
+                                segments: 40,
+                            },
                         );
                     }
                     paint_centered_text(

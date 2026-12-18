@@ -196,9 +196,7 @@ fn band_of(col: usize) -> ZoneBand {
 /// Classify a 0..=100 zone score. `heavy_count` is the number of players with a strong
 /// (>= 0.58) influence on the zone; three of them make a zone crowded from 82 instead of 92.
 pub fn classify_zone(score: u8, heavy_count: usize) -> ZoneStatus {
-    if heavy_count >= 3 && score >= 82 {
-        ZoneStatus::Crowded
-    } else if score >= 92 {
+    if score >= 92 || (heavy_count >= 3 && score >= 82) {
         ZoneStatus::Crowded
     } else if score >= 68 {
         ZoneStatus::Strong

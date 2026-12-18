@@ -429,7 +429,7 @@ impl ArchitectApp {
     /// so the "… in FM" buttons reflect whether FM and the plugin are up.
     pub fn start_bridge_status_poll(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
-            if this.update(cx, |this, cx| spawn_refresh_bridge_status(this, cx)).is_err() {
+            if this.update(cx, spawn_refresh_bridge_status).is_err() {
                 break;
             }
             cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
@@ -1028,7 +1028,7 @@ mod tests {
             assert_eq!(screens.len(), 14);
             for squad in [false, true] {
                 for &(section, team_tab, tactic_tab) in &screens {
-                    cx.update_window(handle.into(), |_, window, cx| {
+                    cx.update_window(handle, |_, window, cx| {
                         app.update(cx, |app, cx| {
                             if squad && app.state.squad.is_empty() {
                                 load_sample_squad(app, cx);
@@ -1051,7 +1051,7 @@ mod tests {
             }
             // Apply-in-FM popup phases (state set directly: no bridge connection is opened).
             for phase in 0..3 {
-                cx.update_window(handle.into(), |_, window, cx| {
+                cx.update_window(handle, |_, window, cx| {
                     app.update(cx, |app, cx| {
                         app.section = NavSection::Tactic;
                         app.tactic_tab = TacticTab::SetPieces;
@@ -1080,7 +1080,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{lang:?} apply popup phase {phase}: {e}"));
             }
             // Scouting with a loaded DB: the Scout in FM modal in every preset and state.
-            cx.update_window(handle.into(), |_, window, cx| {
+            cx.update_window(handle, |_, window, cx| {
                 app.update(cx, |app, cx| {
                     if app.state.squad.is_empty() {
                         load_sample_squad(app, cx);
@@ -1227,6 +1227,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(target_os = "macos")]
     fn screen_list() -> Vec<(String, NavSection, Option<TeamTab>, Option<TacticTab>)> {
         let mut v = vec![("home".to_string(), NavSection::Home, None, None)];
         v.extend(TeamTab::ALL.iter().map(|t| (format!("team-{t:?}"), NavSection::Team, Some(*t), None)));

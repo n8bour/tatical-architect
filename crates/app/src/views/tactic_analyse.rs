@@ -1012,7 +1012,7 @@ fn render_slot_editor(
     // Player picker (sorted by fit for this slot; picking an assigned player swaps them).
     if !squad.is_empty() {
         let mut plist: Vec<(&Player, u8)> = squad.iter().map(|q| (q, slot_score(q, t, s))).collect();
-        plist.sort_by(|x, y| y.1.cmp(&x.1));
+        plist.sort_by_key(|x| std::cmp::Reverse(x.1));
         let mut items: Vec<(SharedString, bool)> = vec![(
             SharedString::from(l(lang, "— vazio —", "— empty —")),
             s.pid.is_none(),

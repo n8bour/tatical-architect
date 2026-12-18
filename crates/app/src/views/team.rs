@@ -296,7 +296,7 @@ pub(crate) fn ingest_squad_text(
                 && mc
                     .club
                     .as_deref()
-                    .map_or(false, |c| c != app.state.my_club.as_str())
+                    .is_some_and(|c| c != app.state.my_club.as_str())
         }
     };
 
@@ -1597,7 +1597,7 @@ fn render_player_profile(
         .iter()
         .map(|s| (s, slot_score(p, tactic, s)))
         .collect();
-    slot_fits.sort_by(|a, b| b.1.cmp(&a.1));
+    slot_fits.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut fit_box = div().v_flex().child(profile_heading(
         l(lang, "Encaixe na tática atual (XI)", "Fit in current tactic (XI)"),
         cx,

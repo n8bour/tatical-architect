@@ -3,6 +3,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_arrow, paint_centered_text, paint_circle_fill, paint_rect_stroke,
+    ArcStroke,
     rgba_f32,
 };
 use gpui_kit::component::{ActiveTheme, StyledExt};
@@ -47,7 +48,8 @@ pub fn synergy_map_canvas(
             .unwrap_or((50.0, 32.0))
     };
 
-    let arrow_data: Vec<((f32, f32), (f32, f32), Hsla, f32, bool)> = links
+    type ArrowGeom = ((f32, f32), (f32, f32), Hsla, f32, bool);
+    let arrow_data: Vec<ArrowGeom> = links
         .iter()
         .map(|l| {
             let (x1, y1) = node_xy(&l.from_code);
@@ -108,7 +110,19 @@ pub fn synergy_map_canvas(
                     if let Ok(p) = mid.build() {
                         window.paint_path(p, line_col);
                     }
-                    paint_arc_stroke(window, pt(50.0, 32.0), 7.0 * scale, 0.0, TAU, 1.1, line_col, None, 28);
+                    paint_arc_stroke(
+                        window,
+                        ArcStroke {
+                            center: pt(50.0, 32.0),
+                            radius: 7.0 * scale,
+                            start_rad: 0.0,
+                            end_rad: TAU,
+                            width: 1.1,
+                            color: line_col,
+                            dash: None,
+                            segments: 28,
+                        },
+                    );
                     paint_rect_stroke(window, pt(2.0, 17.0), 15.0 * sx, 30.0 * sy, 1.1, line_col, None);
                     paint_rect_stroke(window, pt(83.0, 17.0), 15.0 * sx, 30.0 * sy, 1.1, line_col, None);
 
@@ -138,14 +152,16 @@ pub fn synergy_map_canvas(
                         paint_circle_fill(window, c, r, node_fill, 20);
                         paint_arc_stroke(
                             window,
-                            c,
-                            r,
-                            0.0,
-                            TAU,
-                            1.2,
-                            rgba_f32(1.0, 1.0, 1.0, 0.92),
-                            None,
-                            20,
+                            ArcStroke {
+                                center: c,
+                                radius: r,
+                                start_rad: 0.0,
+                                end_rad: TAU,
+                                width: 1.2,
+                                color: rgba_f32(1.0, 1.0, 1.0, 0.92),
+                                dash: None,
+                                segments: 20,
+                            },
                         );
                         paint_centered_text(window, cx, ab, c, (r * 0.78).max(8.0), rgb(0xffffff).into(), true);
                     }

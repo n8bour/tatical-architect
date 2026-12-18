@@ -1040,7 +1040,7 @@ fn build_mentoring(
         };
         // FM27 requires groups of exactly three; the app builds them as one mentor + two mentees.
         for (n, (&(mentor, quality), pair)) in
-            mentors.iter().zip(mentees.chunks_exact(2)).enumerate()
+            mentors.iter().zip(mentees.as_chunks::<2>().0).enumerate()
         {
             let members = vec![
                 mentoring_member(mentor, true),

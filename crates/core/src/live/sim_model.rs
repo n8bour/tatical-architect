@@ -2444,7 +2444,7 @@ mod tests {
             .iter()
             .find(|f| {
                 f.slots.iter().any(|s| {
-                    slot_info(f.name, s.code).map_or(false, |a| {
+                    slot_info(f.name, s.code).is_some_and(|a| {
                         valid_role(r.id, a.group, r.phase, Some(&a.code), a.wide_cb)
                     })
                 })

@@ -113,7 +113,7 @@ fn render_friendly_days(
     let muted_fg = cx.theme().muted_foreground;
     let FriendlySettings { count, gap } = app.training_ui.friendlies;
     let (days, missing) = suggest_friendly_days(scan, count, gap);
-    let mut stepper = |id: &'static str, minus: bool, step: fn(&mut FriendlySettings, i64)| {
+    let stepper = |id: &'static str, minus: bool, step: fn(&mut FriendlySettings, i64)| {
         Button::new(id)
             .ghost()
             .xsmall()
@@ -301,10 +301,10 @@ fn resolve_template_for_mode<'a>(
         .or_else(|| templates.first())
 }
 
-fn cycle_ordered_templates<'a>(
-    templates: &'a [TrainingScheduleTemplate],
+fn cycle_ordered_templates(
+    templates: &[TrainingScheduleTemplate],
     mode: ScheduleMode,
-) -> Vec<&'a TrainingScheduleTemplate> {
+) -> Vec<&TrainingScheduleTemplate> {
     let mut ordered = Vec::with_capacity(templates.len());
     let is_user_source = |s: ScheduleTemplateSource| {
         matches!(
@@ -413,10 +413,10 @@ fn next_editable_week(days: &[BridgeCalendarDay]) -> &[BridgeCalendarDay] {
     &days[start..end]
 }
 
-fn visible_individual_recs<'a>(
-    plan: &'a OptimizedTrainingPlan,
+fn visible_individual_recs(
+    plan: &OptimizedTrainingPlan,
     full_squad: bool,
-) -> Vec<&'a IndividualTrainingRec> {
+) -> Vec<&IndividualTrainingRec> {
     plan.individual
         .iter()
         .filter(|r| full_squad || r.is_starter)
@@ -1415,7 +1415,7 @@ fn render_season_planner_card(
             "Reads FM27's custom & built-in training schedules and season fixtures.",
         ),
         any_busy,
-        |this, cx| spawn_scan_season_schedules(this, cx),
+        spawn_scan_season_schedules,
         cx,
     );
 
@@ -1429,7 +1429,7 @@ fn render_season_planner_card(
             "Automatically scans FM27's schedules/ folder and batch-imports all .fmf schedules not yet loaded (falls back to the open Training › Schedules › Custom › Load popup if FM27's loader isn't active yet; plugin 0.4.3+).",
         ),
         any_busy,
-        |this, cx| spawn_batch_import_fmf_schedules(this, cx),
+        spawn_batch_import_fmf_schedules,
         cx,
     );
 
@@ -2749,7 +2749,7 @@ fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>
             "Read-only. Areas below 60% move up the priorities.",
         ),
         busy,
-        |this, cx| spawn_read_effectiveness(this, cx),
+        spawn_read_effectiveness,
         cx,
     );
     let mut col = div().v_flex().w_full().min_w_0().gap_1().child(btn);
@@ -2823,7 +2823,7 @@ fn render_week_card(
             "Reads FM27's live calendar (with 2-week overview fallback) and applies the next editable week with read-back confirmation.",
         ),
         any_busy,
-        |this, cx| spawn_apply_week(this, cx),
+        spawn_apply_week,
         cx,
     );
 
@@ -3050,7 +3050,7 @@ fn render_coaches_card(
             "Reads your live coaching staff from FM27 and optimizes all 9 categories.",
         ),
         any_busy,
-        |this, cx| spawn_scan_coaches(this, cx),
+        spawn_scan_coaches,
         cx,
     );
 
@@ -3066,7 +3066,7 @@ fn render_coaches_card(
                 "Applies the proposed coach assignment diff in FM27.",
             ),
             any_busy,
-            |this, cx| spawn_apply_coaches(this, cx),
+            spawn_apply_coaches,
             cx,
         )
     });
@@ -3537,7 +3537,7 @@ fn render_mentoring_card(
             "Replaces active mentoring groups in FM27 with the recommended groups.",
         ),
         any_busy,
-        |this, cx| spawn_apply_mentoring(this, cx),
+        spawn_apply_mentoring,
         cx,
     );
 
@@ -3764,7 +3764,7 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
             "Applies rest rules, individual training, mentoring, live coach optimization, and weekly calendar (if available) in FM27.",
         ),
         any_busy,
-        |this, cx| spawn_apply_all(this, cx),
+        spawn_apply_all,
         cx,
     );
     let muted_fg = cx.theme().muted_foreground;
@@ -4026,7 +4026,7 @@ mod tests {
             .into_iter()
             .enumerate()
             {
-                cx.update_window(handle.into(), |_, window, cx| {
+                cx.update_window(handle, |_, window, cx| {
                     app.update(cx, |app, _| {
                         app.section = NavSection::Training;
                         app.training_ui.mode = mode;

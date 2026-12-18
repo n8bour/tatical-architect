@@ -203,7 +203,7 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
                 .iter()
                 .filter(|p| {
                     let age = p.age.unwrap_or(0);
-                    age >= 21 && age <= 29 && p.ca.unwrap_or(0) + 5 >= xi_ca
+                    (21..=29).contains(&age) && p.ca.unwrap_or(0) + 5 >= xi_ca
                 })
                 .filter_map(|p| p.value)
                 .collect(),

@@ -1,4 +1,4 @@
-//! Shared FM Bridge controls (JS `fmButton` / `A.bridgeTactic`): quiet status refresh, the
+//! Shared FM Bridge controls: quiet status refresh, the
 //! "… in FM" buttons (connected: primary + action; not connected: outline, opens Settings and the
 //! tooltip says what is missing) and the off-thread tactic write.
 

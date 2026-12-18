@@ -1,6 +1,5 @@
 //! Tactical Bible Bridge — FM27 live bridge protocol client (`127.0.0.1:27029`).
 //!
-//! Faithful 1:1 Rust port of `src/ui/fmbridge.js`.
 //! ALL FM27-specific numeric IDs live in [`FmbIds`] below: after an FM27 patch
 //! this is the only block to re-check. Capture new IDs with the plugin's
 //! `EVENTS` / `RECORD` commands (do the action by hand in FM, then read what FM sent).
@@ -3167,7 +3166,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             .collect();
         let uq = self.read(&reqs)?;
         let mut uniqs = Vec::new();
-        for (&person_id, v) in persons.iter().zip(uq.into_iter()) {
+        for (&person_id, v) in persons.iter().zip(uq) {
             if let Some(u) = value_to_id_string(v.as_ref()).filter(|s| !s.is_empty()) {
                 self.person_ids.insert(u.clone(), person_id);
                 uniqs.push(u);
@@ -4190,6 +4189,7 @@ impl<T: BridgeTransport> FmbClient<T> {
     /// Read `(name, sorted member person_ids)` of each mentoring group in `ids` in one `READ`
     /// using live-verified `MG_PROP_NAME` (`1851878757`) and `MG_PROP_MEMBERS` (`1919492167`).
     /// Returns `None` if any group read failed.
+    #[allow(clippy::type_complexity)]
     fn read_mentoring_groups(
         &mut self,
         c: BridgeContext,

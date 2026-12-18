@@ -8,6 +8,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_arrow, paint_canvas_pill, paint_centered_text, paint_circle_fill,
+    ArcStroke, CanvasPill,
     paint_ellipse_fill, paint_rect_stroke, parse_css_color, rgba_f32, short_surname, with_alpha,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -419,7 +420,19 @@ fn paint_animated_frame(
     if let Ok(p) = mid.build() {
         window.paint_path(p, pline);
     }
-    paint_arc_stroke(window, pt(55.0, 36.0), 9.2 * sc, 0.0, TAU, (0.36 * sc).max(1.0), pline, None, 36);
+    paint_arc_stroke(
+        window,
+        ArcStroke {
+            center: pt(55.0, 36.0),
+            radius: 9.2 * sc,
+            start_rad: 0.0,
+            end_rad: TAU,
+            width: (0.36 * sc).max(1.0),
+            color: pline,
+            dash: None,
+            segments: 36,
+        },
+    );
     paint_circle_fill(window, pt(55.0, 36.0), (0.55 * sc).max(2.0), pline, 12);
 
     paint_rect_stroke(window, pt(3.0, 15.8), 16.6 * sx, 40.4 * sy, (0.36 * sc).max(1.0), pline, None);
@@ -428,17 +441,31 @@ fn paint_animated_frame(
     paint_rect_stroke(window, pt(101.4, 26.8), 5.6 * sx, 18.4 * sy, (0.36 * sc).max(1.0), pline, None);
     paint_circle_fill(window, pt(14.5, 36.0), (0.45 * sc).max(1.8), pline, 10);
     paint_circle_fill(window, pt(95.5, 36.0), (0.45 * sc).max(1.8), pline, 10);
-    paint_arc_stroke(window, pt(14.5, 36.0), 8.2 * sc, -0.65, 0.65, (0.36 * sc).max(1.0), pline, None, 16);
     paint_arc_stroke(
         window,
-        pt(95.5, 36.0),
-        8.2 * sc,
-        PI - 0.65,
-        PI + 0.65,
-        (0.36 * sc).max(1.0),
-        pline,
-        None,
-        16,
+        ArcStroke {
+            center: pt(14.5, 36.0),
+            radius: 8.2 * sc,
+            start_rad: -0.65,
+            end_rad: 0.65,
+            width: (0.36 * sc).max(1.0),
+            color: pline,
+            dash: None,
+            segments: 16,
+        },
+    );
+    paint_arc_stroke(
+        window,
+        ArcStroke {
+            center: pt(95.5, 36.0),
+            radius: 8.2 * sc,
+            start_rad: PI - 0.65,
+            end_rad: PI + 0.65,
+            width: (0.36 * sc).max(1.0),
+            color: pline,
+            dash: None,
+            segments: 16,
+        },
     );
 
     // Goal frames
@@ -475,15 +502,17 @@ fn paint_animated_frame(
         paint_canvas_pill(
             window,
             cx,
-            bounds,
-            lang.pick(
-                "Simulador 11v11 pronto — aguarda ta-core::live::sim_model",
-                "11v11 canvas renderer ready — awaiting ta-core::live::sim_model",
-            ),
-            pt(55.0, 36.0),
-            rgb(0xffffff).into(),
-            rgba_f32(0.08, 0.08, 0.1, 0.8),
-            12.0,
+            CanvasPill {
+                bounds,
+                text: lang.pick(
+                    "Simulador 11v11 pronto — aguarda ta-core::live::sim_model",
+                    "11v11 canvas renderer ready — awaiting ta-core::live::sim_model",
+                ),
+                center: pt(55.0, 36.0),
+                fg: rgb(0xffffff).into(),
+                bg: rgba_f32(0.08, 0.08, 0.1, 0.8),
+                font_size: 12.0,
+            },
         );
         return;
     };
@@ -526,12 +555,14 @@ fn paint_animated_frame(
             paint_canvas_pill(
                 window,
                 cx,
-                bounds,
-                &o.label,
-                pt((x1 + x2) * 0.5, 5.4),
-                rgb(0xffffff).into(),
-                rgba_f32(0.08, 0.07, 0.06, 0.74),
-                10.0,
+                CanvasPill {
+                    bounds,
+                    text: &o.label,
+                    center: pt((x1 + x2) * 0.5, 5.4),
+                    fg: rgb(0xffffff).into(),
+                    bg: rgba_f32(0.08, 0.07, 0.06, 0.74),
+                    font_size: 10.0,
+                },
             );
         }
     }
@@ -548,25 +579,29 @@ fn paint_animated_frame(
                 paint_circle_fill(window, c, r, with_alpha(fill_c, 0.24), 28);
                 paint_arc_stroke(
                     window,
-                    c,
-                    r,
-                    0.0,
-                    TAU,
-                    (0.4 * sc).max(1.1),
-                    stroke_c,
-                    Some(&zone_dash),
-                    28,
+                    ArcStroke {
+                        center: c,
+                        radius: r,
+                        start_rad: 0.0,
+                        end_rad: TAU,
+                        width: (0.4 * sc).max(1.1),
+                        color: stroke_c,
+                        dash: Some(&zone_dash),
+                        segments: 28,
+                    },
                 );
                 if !z.label.is_empty() {
                     paint_canvas_pill(
                         window,
                         cx,
-                        bounds,
-                        &z.label,
-                        point(c.x, c.y - px(r + 10.0)),
-                        rgb(0xffffff).into(),
-                        rgba_f32(0.08, 0.07, 0.06, 0.75),
-                        10.0,
+                        CanvasPill {
+                            bounds,
+                            text: &z.label,
+                            center: point(c.x, c.y - px(r + 10.0)),
+                            fg: rgb(0xffffff).into(),
+                            bg: rgba_f32(0.08, 0.07, 0.06, 0.75),
+                            font_size: 10.0,
+                        },
                     );
                 }
             }
@@ -587,12 +622,14 @@ fn paint_animated_frame(
                     paint_canvas_pill(
                         window,
                         cx,
-                        bounds,
-                        &z.label,
-                        pt((x1 + x2) * 0.5, y1.min(y2) + 2.8),
-                        rgb(0xffffff).into(),
-                        rgba_f32(0.08, 0.07, 0.06, 0.75),
-                        10.0,
+                        CanvasPill {
+                            bounds,
+                            text: &z.label,
+                            center: pt((x1 + x2) * 0.5, y1.min(y2) + 2.8),
+                            fg: rgb(0xffffff).into(),
+                            bg: rgba_f32(0.08, 0.07, 0.06, 0.75),
+                            font_size: 10.0,
+                        },
                     );
                 }
             }
@@ -614,12 +651,14 @@ fn paint_animated_frame(
             paint_canvas_pill(
                 window,
                 cx,
-                bounds,
-                &ln.label,
-                pt(x, 5.2),
-                col,
-                rgba_f32(0.08, 0.07, 0.06, 0.78),
-                10.0,
+                CanvasPill {
+                    bounds,
+                    text: &ln.label,
+                    center: pt(x, 5.2),
+                    fg: col,
+                    bg: rgba_f32(0.08, 0.07, 0.06, 0.78),
+                    font_size: 10.0,
+                },
             );
         }
     }
@@ -731,14 +770,16 @@ fn paint_animated_frame(
             paint_circle_fill(window, c, opp_r, rgba_f32(0.89, 0.91, 0.94, 0.82), 18);
             paint_arc_stroke(
                 window,
-                c,
-                opp_r,
-                0.0,
-                TAU,
-                1.1,
-                rgba_f32(0.06, 0.09, 0.16, 0.6),
-                None,
-                18,
+                ArcStroke {
+                    center: c,
+                    radius: opp_r,
+                    start_rad: 0.0,
+                    end_rad: TAU,
+                    width: 1.1,
+                    color: rgba_f32(0.06, 0.09, 0.16, 0.6),
+                    dash: None,
+                    segments: 18,
+                },
             );
         }
     }
@@ -768,14 +809,16 @@ fn paint_animated_frame(
             let pr = r + (1.1 + 1.1 * pulse) * sc;
             paint_arc_stroke(
                 window,
-                c,
-                pr,
-                0.0,
-                TAU,
-                (0.55 * sc).max(1.8),
-                rgba_f32(1.0, 0.42, 0.35, (0.95 - pulse * 0.6).clamp(0.1, 1.0)),
-                None,
-                24,
+                ArcStroke {
+                    center: c,
+                    radius: pr,
+                    start_rad: 0.0,
+                    end_rad: TAU,
+                    width: (0.55 * sc).max(1.8),
+                    color: rgba_f32(1.0, 0.42, 0.35, (0.95 - pulse * 0.6).clamp(0.1, 1.0)),
+                    dash: None,
+                    segments: 24,
+                },
             );
         }
 
@@ -824,7 +867,19 @@ fn paint_animated_frame(
 
         // Focus ring
         if is_f {
-            paint_arc_stroke(window, c, r + 4.0, 0.0, TAU, 2.2, rgb(0xffe27a).into(), None, 24);
+            paint_arc_stroke(
+                window,
+                ArcStroke {
+                    center: c,
+                    radius: r + 4.0,
+                    start_rad: 0.0,
+                    end_rad: TAU,
+                    width: 2.2,
+                    color: rgb(0xffe27a).into(),
+                    dash: None,
+                    segments: 24,
+                },
+            );
         }
 
         // Token body & border
@@ -849,7 +904,19 @@ fn paint_animated_frame(
             rgb(0xffffff).into()
         };
         paint_circle_fill(window, c, r, body_col, 24);
-        paint_arc_stroke(window, c, r, 0.0, TAU, if is_f { 2.0 } else { 1.4 }, rim_col, None, 24);
+        paint_arc_stroke(
+            window,
+            ArcStroke {
+                center: c,
+                radius: r,
+                start_rad: 0.0,
+                end_rad: TAU,
+                width: if is_f { 2.0 } else { 1.4 },
+                color: rim_col,
+                dash: None,
+                segments: 24,
+            },
+        );
 
         let role_id = if oopish { p.oop_role } else { p.ip_role };
         let ab = role_by_id(role_id).map(|rr| rr.ab).unwrap_or("?");
@@ -902,7 +969,19 @@ fn paint_animated_frame(
     );
     let ball_air = pt(bx_v, by_v - ball_now.z * 3.1);
     paint_circle_fill(window, ball_air, br, rgb(0xffffff).into(), 16);
-    paint_arc_stroke(window, ball_air, br, 0.0, TAU, 1.1, rgb(0x111111).into(), None, 16);
+    paint_arc_stroke(
+        window,
+        ArcStroke {
+            center: ball_air,
+            radius: br,
+            start_rad: 0.0,
+            end_rad: TAU,
+            width: 1.1,
+            color: rgb(0x111111).into(),
+            dash: None,
+            segments: 16,
+        },
+    );
     paint_circle_fill(
         window,
         point(ball_air.x + px(br * 0.22), ball_air.y - px(br * 0.18)),
@@ -915,12 +994,14 @@ fn paint_animated_frame(
     paint_canvas_pill(
         window,
         cx,
-        bounds,
-        phase_label,
-        pt(18.0, 67.2),
-        rgb(0xffffff).into(),
-        rgba_f32(0.08, 0.07, 0.06, 0.78),
-        11.0,
+        CanvasPill {
+            bounds,
+            text: phase_label,
+            center: pt(18.0, 67.2),
+            fg: rgb(0xffffff).into(),
+            bg: rgba_f32(0.08, 0.07, 0.06, 0.78),
+            font_size: 11.0,
+        },
     );
 }
 

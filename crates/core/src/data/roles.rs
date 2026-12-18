@@ -694,7 +694,7 @@ pub fn role_index(role: &Role) -> Option<usize> {
     let start = range.start as usize;
     let end = range.end as usize;
     let stride = std::mem::size_of::<Role>();
-    if stride > 0 && ptr >= start && ptr < end && (ptr - start) % stride == 0 {
+    if stride > 0 && ptr >= start && ptr < end && (ptr - start).is_multiple_of(stride) {
         return Some((ptr - start) / stride);
     }
     ROLES.iter().position(|r| r.id == role.id)

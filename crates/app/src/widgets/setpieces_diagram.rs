@@ -5,6 +5,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_centered_text, paint_circle_fill, paint_rect_stroke, rgba_f32,
+    ArcStroke,
     short_surname,
 };
 use gpui_kit::component::{ActiveTheme, StyledExt};
@@ -142,27 +143,31 @@ pub fn setpiece_half_pitch(
                             paint_circle_fill(window, pt(34.0, 11.0), 2.2, line_col, 12);
                             paint_arc_stroke(
                                 window,
-                                pt(34.0, 11.0),
-                                9.15 * scale,
-                                0.64,
-                                PI - 0.64,
-                                1.2,
-                                line_col,
-                                None,
-                                24,
+                                ArcStroke {
+                                    center: pt(34.0, 11.0),
+                                    radius: 9.15 * scale,
+                                    start_rad: 0.64,
+                                    end_rad: PI - 0.64,
+                                    width: 1.2,
+                                    color: line_col,
+                                    dash: None,
+                                    segments: 24,
+                                },
                             );
 
                             // Corner arc (top-left)
                             paint_arc_stroke(
                                 window,
-                                pt(0.0, 0.0),
-                                2.0 * scale,
-                                0.0,
-                                FRAC_PI_2,
-                                1.2,
-                                line_col,
-                                None,
-                                12,
+                                ArcStroke {
+                                    center: pt(0.0, 0.0),
+                                    radius: 2.0 * scale,
+                                    start_rad: 0.0,
+                                    end_rad: FRAC_PI_2,
+                                    width: 1.2,
+                                    color: line_col,
+                                    dash: None,
+                                    segments: 12,
+                                },
                             );
 
                             // Goal bar
@@ -178,14 +183,16 @@ pub fn setpiece_half_pitch(
                                 paint_circle_fill(window, gk_c, gk_r, rgb(0x3c3f46).into(), 18);
                                 paint_arc_stroke(
                                     window,
-                                    gk_c,
-                                    gk_r,
-                                    0.0,
-                                    TAU,
-                                    1.1,
-                                    rgb(0xffffff).into(),
-                                    None,
-                                    18,
+                                    ArcStroke {
+                                        center: gk_c,
+                                        radius: gk_r,
+                                        start_rad: 0.0,
+                                        end_rad: TAU,
+                                        width: 1.1,
+                                        color: rgb(0xffffff).into(),
+                                        dash: None,
+                                        segments: 18,
+                                    },
                                 );
                                 paint_centered_text(
                                     window,
@@ -205,14 +212,16 @@ pub fn setpiece_half_pitch(
                                 paint_circle_fill(window, c, r, *col, 20);
                                 paint_arc_stroke(
                                     window,
-                                    c,
-                                    r,
-                                    0.0,
-                                    TAU,
-                                    1.2,
-                                    rgb(0xffffff).into(),
-                                    None,
-                                    20,
+                                    ArcStroke {
+                                        center: c,
+                                        radius: r,
+                                        start_rad: 0.0,
+                                        end_rad: TAU,
+                                        width: 1.2,
+                                        color: rgb(0xffffff).into(),
+                                        dash: None,
+                                        segments: 20,
+                                    },
                                 );
                                 paint_centered_text(
                                     window,

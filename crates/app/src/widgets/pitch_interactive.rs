@@ -3,6 +3,7 @@
 
 use crate::widgets::common::{
     paint_arc_stroke, paint_arrow, paint_circle_fill, paint_rect_stroke, rgba_f32, score_color,
+    ArcStroke,
     short_surname, RADIUS,
 };
 use gpui_kit::component::button::Button;
@@ -149,7 +150,19 @@ pub fn interactive_pitch(
 
                 // Center circle & spot
                 let center = point(px(ox + bw * 0.5), px(oy + bh * 0.5));
-                paint_arc_stroke(window, center, fw * 0.145, 0.0, TAU, 1.3, line_col, None, 36);
+                paint_arc_stroke(
+                    window,
+                    ArcStroke {
+                        center,
+                        radius: fw * 0.145,
+                        start_rad: 0.0,
+                        end_rad: TAU,
+                        width: 1.3,
+                        color: line_col,
+                        dash: None,
+                        segments: 36,
+                    },
+                );
                 paint_circle_fill(window, center, 2.6, line_col, 14);
 
                 // Top & bottom penalty boxes + 6-yard boxes
@@ -181,14 +194,16 @@ pub fn interactive_pitch(
                 );
                 paint_arc_stroke(
                     window,
-                    point(px(ox + bw * 0.5), px(oy + pad_y + fh * 0.11)),
-                    fw * 0.125,
-                    0.52,
-                    PI - 0.52,
-                    1.2,
-                    line_col,
-                    None,
-                    20,
+                    ArcStroke {
+                        center: point(px(ox + bw * 0.5), px(oy + pad_y + fh * 0.11)),
+                        radius: fw * 0.125,
+                        start_rad: 0.52,
+                        end_rad: PI - 0.52,
+                        width: 1.2,
+                        color: line_col,
+                        dash: None,
+                        segments: 20,
+                    },
                 );
 
                 // Bottom box (own goal)
@@ -212,14 +227,16 @@ pub fn interactive_pitch(
                 );
                 paint_arc_stroke(
                     window,
-                    point(px(ox + bw * 0.5), px(oy + pad_y + fh * 0.89)),
-                    fw * 0.125,
-                    PI + 0.52,
-                    TAU - 0.52,
-                    1.2,
-                    line_col,
-                    None,
-                    20,
+                    ArcStroke {
+                        center: point(px(ox + bw * 0.5), px(oy + pad_y + fh * 0.89)),
+                        radius: fw * 0.125,
+                        start_rad: PI + 0.52,
+                        end_rad: TAU - 0.52,
+                        width: 1.2,
+                        color: line_col,
+                        dash: None,
+                        segments: 20,
+                    },
                 );
 
                 // IP -> OOP shift arrows in BOTH mode
