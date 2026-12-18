@@ -5589,7 +5589,7 @@ impl<T: BridgeTransport> FmbClient<T> {
         let mut sent = Vec::with_capacity(total);
         for (i, (monday, sched, state)) in pending.into_iter().enumerate() {
             say(&format!("{}/{total} · {monday} -> {}", i + 1, sched.name));
-            match self.send_week_schedule(c, monday, sched, &state) {
+            match self.send_week_schedule(c, team, monday, sched, &state) {
                 Ok(()) => sent.push((monday, sched, state)),
                 Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
                 Err(e) => summary.errors.push(format!("{monday}: {e}")),
@@ -5611,7 +5611,9 @@ impl<T: BridgeTransport> FmbClient<T> {
                         .push(self.unconfirmed_week_error(monday, sched, &found));
                 }
                 after => {
-                    let mut retry = after.unwrap_or(state);
+                    let mut retry = after
+                        .filter(|a| a.calendar_pairs.is_some())
+                        .unwrap_or(state);
                     if team == TrainingTeam::Youth {
                         retry.control = None;
                     }
@@ -5642,14 +5644,25 @@ impl<T: BridgeTransport> FmbClient<T> {
     fn send_week_schedule(
         &mut self,
         c: BridgeContext,
+        team: TrainingTeam,
         monday: &str,
         sched: &BridgeFmSchedule,
         state: &LiveTrainingWeek,
     ) -> Result<(), BridgeError> {
-        let pairs = state
-            .calendar_pairs
-            .clone()
-            .unwrap_or_else(|| FmbIds::calendar_training_pairs(c));
+        // The context calendar is the first team's: never a fallback for another team.
+        let pairs = match (&state.calendar_pairs, team) {
+            (Some(pairs), _) => pairs.clone(),
+            (None, TrainingTeam::First) => FmbIds::calendar_training_pairs(c),
+            (None, TrainingTeam::Youth) => {
+                return Err(BridgeError::State(
+                    self.l(
+                        "calendário da equipa de juniores não resolvido no FM27",
+                        "FM27 did not resolve the youth team calendar",
+                    )
+                    .to_string(),
+                ));
+            }
+        };
         let rec = calendar_week_schedule_record(monday, sched, state.control.as_ref());
         match self.send(
             FmbIds::CAL_EV_CONFIRM_SCHEDULE,
@@ -9745,6 +9758,45 @@ mod tests {
                 .any(|s| s.starts_with("TREE ") && s.contains(FmbIds::TREE_YOUTH_TEAM));
             assert_eq!(tree_paths_youth, team == TrainingTeam::Youth);
         }
+    }
+
+    #[test]
+    fn youth_week_without_calendar_pairs_is_refused_not_sent_to_the_first_team() {
+        let sched = BridgeFmSchedule {
+            uid: 7,
+            name: "Schedule 7".into(),
+            category: "Custom".into(),
+            is_custom: true,
+            builtin_cat_id: 0,
+            match_variant: 0,
+            sub_variant: 0,
+            description: None,
+        };
+        let state = LiveTrainingWeek {
+            week: BridgeTrainingWeek {
+                monday: "2026-09-07".into(),
+                in_horizon: true,
+                editable: true,
+                ..Default::default()
+            },
+            control: None,
+            calendar_pairs: None,
+        };
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let weeks = HashMap::new();
+        let mut client = FmbClient::new(fake_fm_weeks(weeks, &[], false), Lang::En);
+        let err = client
+            .send_week_schedule(c, TrainingTeam::Youth, "2026-09-07", &sched, &state)
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::State(_)), "{err:?}");
+        assert!(client.transport().sent.is_empty());
+        client
+            .send_week_schedule(c, TrainingTeam::First, "2026-09-07", &sched, &state)
+            .unwrap();
+        assert_eq!(client.transport().sent.len(), 1);
     }
 
     #[test]

@@ -711,21 +711,22 @@ fn season_team_pills(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectA
     .into_iter()
     .enumerate()
     {
-        row = row.child(
-            Button::new(("training-season-team", idx))
-                .xsmall()
-                .toggle_style(app.training_ui.season_team == team)
-                .label(label)
-                .tooltip(l(
-                    lang,
-                    "Juniores: aplica horários nativos do FM à equipa de juniores do clube, mesmo com o treino delegado na equipa técnica de formação (que continua responsável).",
-                    "Youth team: applies native FM schedules to the club's youth team, even when its training is delegated to the youth staff (who stay in charge).",
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.training_ui.season_team = team;
-                    cx.notify();
-                })),
-        );
+        let mut button = Button::new(("training-season-team", idx))
+            .xsmall()
+            .toggle_style(app.training_ui.season_team == team)
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.training_ui.season_team = team;
+                cx.notify();
+            }));
+        if team == TrainingTeam::Youth {
+            button = button.tooltip(l(
+                lang,
+                "Juniores: aplica horários nativos do FM à equipa de juniores do clube, mesmo com o treino delegado na equipa técnica de formação (que continua responsável).",
+                "Youth team: applies native FM schedules to the club's youth team, even when its training is delegated to the youth staff (who stay in charge).",
+            ));
+        }
+        row = row.child(button);
     }
     row
 }
