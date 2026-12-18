@@ -71,6 +71,7 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb fixture` | which `TeamReference` property holds the next fixture |
 | `fmb training coaches` / `rest` / `mentoring` / `calendar` | inspect live coaching staff, rest/condition rules, active mentoring group IDs, or weekly calendar (`READAT auto` with overview fallback) |
 | `fmb training friendlies [--count N] [--gap D]` | suggest N friendly days (1–8, at least D days apart, 2–10) to book by hand, from the scanned fixtures (read-only). Booking itself isn't automated: FM's Arrange Friendly dialog keeps the date in its own picker, and writing `ArrangeFriendlyReference|1131498817` (WRITE, WRITEUI or as an event) doesn't move it (tested on FM27 27.2.1 on a throwaway save) |
+| `fmb training effectiveness` | print FM27's Tactical Effectiveness report for the active tactic: overall, the four areas, Tactical Complexity, the eight Tactical Understanding areas and staff feedback (read-only) |
 | `fmb training schedules` / `season-scan` | list FM27 built-in & custom training schedules, or scan season months, fixtures, and week modes |
 | `fmb training rest-set T0 T1 T2 T3 T4` **writes** | set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) |
 | `fmb training coach-assign INTERNAL_ID CAT_ID` / `coach-unassign …` **writes** | assign or unassign one coach (by internal ID) on coaching category `0..=8` |
@@ -287,6 +288,18 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
   (app has no such instruction), Marking Target options.
 
+### Tactical Effectiveness (read-only, verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026)
+`READ FM.UI.TeamTacticReference|<tactic_pairs>|1311855725` returns the report behind Tactics › Tactical Effectiveness
+(`FmbClient::read_tactical_effectiveness`, `fmb training effectiveness`). Every value sits at `<node>/1769485108/1298233430`
+(0–100): the root is the overall value; areas `1365450872` Next Match Info, `1865496643` Player Ability, `1949593395`
+Player Buy-In, `1467490370` Tactical Understanding. Inside Tactical Understanding: Tactical Complexity `829771887` and the
+eight areas Passing Style `1682337336`, Build Up `1346983500`, Chance Creation `1851221328`, In Possession Shape
+`1766019907`, Line of Engagement `1465214799`, Pressing Intensity `893544560`, Pressing Trap `1482045284`, Out Of
+Possession Shape `1127771733` (each carries code 13–20 in FM's session order under `944066665/825241632`). Feedback text
+is at `<area>/540165714/1952807028` and, for Tactical Understanding, `1835545161` / `1953919297`. The mapping was checked
+against the screen: each area's feedback text and factor count, the eight TU colours, and "dedicate more time to Build
+Up" pointing at the lowest area (39). Per-player values sit in list `926359584` (not read yet).
+
 ### Training (verified on FM27 27.2.1, plugin 0.4.2)
 All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
 
@@ -315,7 +328,7 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised 
 - **Schedule Library & Whole-Week Apply (`FM.UI.CustomTrainingScheduleReference`, pair type `26`, + `CalendarReference` mode `1`):**
   Pairs `825307168=26;<session>;1214805357=<manager>;1415930221=<team>`. Read prop `2004448103` (`SCHED_PROP_ALL_LIST`) for all built-in and custom schedules (category header `1383036740`, children `876950356`, custom flag `1886745411`, built-in category `1953723504`, match variant `1953713495`, sub-variant `1953715785`, uid `1970170212`, description `1953719397`, name `1851878757`; skips action rows `"Delete Schedule"` / `"New Schedule"`).
   Apply a whole native FM schedule to any Monday `YYYY-MM-DD` with a single event `1632595570` (`CAL_EV_CONFIRM_SCHEDULE`) on `CalendarReference` mode `1` (`calendar_week_schedule_record`, using `CAL_KEY_DATE` `1131498817`, control `1832409396` → `1986096245` / `1313885274` / `-8388609`, null slot `1698255955`, descriptor `1702257780`).
-- **Training weeks for any date (`TREE`, plugin `0.4.4+`; paths from FM27AutoTraining by kase93, MIT, not yet verified with this plugin):**
+- **Training weeks for any date (`TREE`, plugin `0.4.4+`; paths from FM27AutoTraining by kase93, MIT; verified live on FM27 27.2.1 on 18 Dec 2026: `fmb training weeks` read Jul 2026–Mar 2027 including a locked week, and a season apply read back on the planned schedules):**
   `FmbClient::read_training_weeks` builds one context node per Monday: `Human` = `@game.GameCurrentManager`, `team` = `@game.GameCurrentManagerClubTeam.Club.MainTeam`, `Date` = the Monday, `calendar` = `~Human.TrainingCalendar`, plus the `FmbIds::TREE_WEEK_BINDS` context FM needs before it exposes the control record. It reads `calendar.TrainingScheduleWeek` (null past the plannable horizon) and its `WeekStartDate`, `CanEditTrainingSchedule`, `TrainingScheduleID`, `TrainingScheduleName`, plus `Human.TrainingCalendar.GeneralTrainingHumanControlled` and the `calendar` reference (8 weeks per call, 4 s materialisation wait).
   `apply_native_weeks` (season apply, single-week apply, `fmb training week-schedule`) uses it: weeks past the horizon are skipped, locked weeks (`CanEditTrainingSchedule = false`) and weeks already on the schedule (same UID or name) are left alone, weeks with training delegated to staff (`1986096245 = false`) are reported. The rest get `CAL_EV_CONFIRM_SCHEDULE` sent to the calendar reference the tree returned, with FM's own control record (the recorded default if the plugin cannot rebuild it). Every week is then read back; unconfirmed weeks are resent once and reported as `expected "X", found "Y"`.
 - **Batch `.fmf` Custom Schedule Import (`FM.UI.ApplicationReference`, pair type `5`, plugin `0.4.3+`):**

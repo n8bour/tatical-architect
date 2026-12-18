@@ -7,10 +7,11 @@ use crate::engine::scoring::{slot_score, training_plan};
 use crate::types::{
     AdditionalFocusSpec, Attr, AttrLookup, AuditReport, BridgeCalendarDay, BridgeCoachAssignments,
     BridgeCoachEntry, BridgeFmSchedule, BridgeSeasonFixture, BridgeSeasonScan, CalendarSlotEdit,
-    CoachAssignmentPlan, CoachCategoryChange, IndividualTrainingRec, Lang, MentoringGroupRec,
-    MentoringMember, OptimizedTrainingPlan, Player, PosGroup, RestConditionRule, Role, ScheduleMode,
-    ScheduleTemplateSource, SeasonScheduleRules, SeasonWeekPlan, SlotAssignment, Tactic,
-    TrainingAreaPriority, TrainingIntensity, TrainingScheduleTemplate, TrainingSessionSpec,
+    CoachAssignmentPlan, CoachCategoryChange, IndividualTrainingRec, Lang,
+    LiveTacticalEffectiveness, MentoringGroupRec, MentoringMember, OptimizedTrainingPlan, Player,
+    PosGroup, RestConditionRule, Role, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
+    SeasonWeekPlan, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity,
+    TrainingScheduleTemplate, TrainingSessionSpec,
     WeeklyDayPlan,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -429,10 +430,14 @@ pub fn optimize_training(
     players: &[Player],
     audit: &AuditReport,
     mode: ScheduleMode,
+    live_te: Option<&LiveTacticalEffectiveness>,
     lang: Lang,
 ) -> OptimizedTrainingPlan {
     let base = training_plan(tactic, players, audit, lang);
-    let areas = base.areas;
+    let mut areas = base.areas;
+    if let Some(te) = live_te {
+        weight_by_live_understanding(&mut areas, te, lang);
+    }
     let cohesion_needed = base.cohesion;
 
     let week = build_week_plan(&areas, cohesion_needed, mode);
@@ -526,6 +531,38 @@ fn build_week_plan(
         .enumerate()
         .map(|(day_idx, sessions)| WeeklyDayPlan { day_idx, sessions })
         .collect()
+}
+
+/// Raise the areas FM's own Tactical Effectiveness report shows as least understood: since
+/// 27.2.0 delegated training also prioritises the weakest areas (FMPortugal patch notes).
+fn weight_by_live_understanding(
+    areas: &mut Vec<TrainingAreaPriority>,
+    te: &LiveTacticalEffectiveness,
+    lang: Lang,
+) {
+    for &(key, pct) in &te.tu_areas {
+        let extra = match pct {
+            0..50 => 3,
+            50..60 => 1,
+            _ => continue,
+        };
+        let why = match lang {
+            Lang::Pt => format!("FM: compreendida a {pct}%."),
+            Lang::En => format!("FM: {pct}% understood."),
+        };
+        match areas.iter_mut().find(|a| a.key == key) {
+            Some(a) => {
+                a.weight += extra;
+                a.why.push(why);
+            }
+            None => areas.push(TrainingAreaPriority {
+                key,
+                weight: extra,
+                why: vec![why],
+            }),
+        }
+    }
+    areas.sort_by_key(|a| std::cmp::Reverse(a.weight));
 }
 
 fn rest_intensity_label(intensity_id: i32) -> &'static str {
@@ -2339,7 +2376,7 @@ mod tests {
             ScheduleMode::TwoMatches,
             ScheduleMode::NoMatch,
         ] {
-            let plan = optimize_training(&tactic, &squad, &audit, mode, Lang::En);
+            let plan = optimize_training(&tactic, &squad, &audit, mode, None, Lang::En);
             assert_eq!(plan.mode, mode);
             assert_eq!(plan.week.len(), 7);
             for (i, d) in plan.week.iter().enumerate() {
@@ -2359,7 +2396,14 @@ mod tests {
             }
         }
 
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         assert_eq!(plan.individual.len(), squad.len());
         let first_non_starter = plan.individual.iter().position(|r| !r.is_starter).unwrap();
         assert_eq!(first_non_starter, 11);
@@ -2411,7 +2455,14 @@ mod tests {
     fn high_controversy_veteran_is_kept_out_of_mentoring() {
         let (tactic, mut squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let mentor = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En)
+        let mentor = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        )
             .mentoring_groups
             .iter()
             .flat_map(|g| &g.members)
@@ -2422,7 +2473,14 @@ mod tests {
         p.pers.insert("controversy".into(), 17.0);
         let name = p.name.clone();
 
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         assert!(plan.unsafe_mentors.contains(&name));
         assert!(plan
             .mentoring_groups
@@ -2473,7 +2531,14 @@ mod tests {
     fn build_calendar_week_edits_respects_match_days_and_non_editable_slots() {
         let (tactic, squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
 
         let mk_day = |date: &str, is_match_day: bool, slots: [(i32, bool, i32); 3]| BridgeCalendarDay {
             date: date.into(),
@@ -2772,7 +2837,14 @@ mod tests {
         // Round-trip export of built-in templates -> wrapper { "schedules": [...] }
         let (tactic, squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         let builtins = builtin_app_schedule_templates(&plan);
         assert_eq!(builtins.len(), 4);
 
@@ -2802,7 +2874,14 @@ mod tests {
     fn plan_season_schedules_classifies_weeks_formats_labels_and_caps_at_52() {
         let (tactic, squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         let mut templates = builtin_app_schedule_templates(&plan);
         templates.push(fm_schedule_to_template(&BridgeFmSchedule {
             uid: 777,
@@ -2881,7 +2960,14 @@ mod tests {
     fn plan_season_schedules_applies_week_overrides_and_falls_back_when_missing() {
         let (tactic, squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         let mut templates = builtin_app_schedule_templates(&plan);
         templates.push(fm_schedule_to_template(&BridgeFmSchedule {
             uid: 888,
@@ -3145,5 +3231,32 @@ mod tests {
         let weeks_off =
             plan_season_schedules("2026-08-03", "2026-08-09", &fixtures, &off, &templates);
         assert_eq!(weeks_off[0].template_id, "fm:custom:1");
+    }
+
+    #[test]
+    fn live_effectiveness_lifts_least_understood_areas() {
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, Lang::En);
+        let te = LiveTacticalEffectiveness {
+            tu_areas: vec![("buildup", 39), ("chance", 70)],
+            ..Default::default()
+        };
+        let plan = |te| {
+            optimize_training(
+                &tactic,
+                &squad,
+                &audit,
+                ScheduleMode::OneMatch,
+                te,
+                Lang::En,
+            )
+        };
+        let weight = |p: &OptimizedTrainingPlan, k| {
+            p.areas.iter().find(|a| a.key == k).map_or(0, |a| a.weight)
+        };
+        let (before, after) = (plan(None), plan(Some(&te)));
+        assert_eq!(weight(&after, "buildup"), weight(&before, "buildup") + 3);
+        assert_eq!(weight(&after, "chance"), weight(&before, "chance"));
+        assert!(after.areas.windows(2).all(|w| w[0].weight >= w[1].weight));
     }
 }

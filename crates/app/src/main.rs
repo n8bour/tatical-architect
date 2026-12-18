@@ -439,6 +439,7 @@ impl ArchitectApp {
                     Ok(msg) => {
                         self.state.apply_theme(Some(window), cx);
                         self.settings_inputs.sync_from_state(self, window, cx);
+                        self.training_ui.live_te = None;
                         self.state.set_toast(msg, ToastKind::Success);
                     }
                     Err(err) => self.state.set_toast(err, ToastKind::Error),

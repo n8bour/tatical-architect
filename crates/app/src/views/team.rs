@@ -174,6 +174,7 @@ pub(crate) fn replace_squad(
 ) {
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
     app.state.squad = players;
+    app.training_ui.live_te = None;
     app.state.squad_source = source;
     if let Some(club) = club.filter(|c| !c.is_empty()) {
         app.state.my_club = club;
@@ -370,6 +371,7 @@ pub(crate) fn import_squad_from_picker(
     if ext == "json" && !force_opp {
         match app.state.import_backup_path(&path) {
             Ok(msg) => {
+                app.training_ui.live_te = None;
                 sync_animated_pitch(app, cx);
                 app.state.set_toast(msg, ToastKind::Success);
                 cx.notify();
@@ -676,6 +678,7 @@ pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<Archite
     let lang = app.state.lang;
     let ps = make_sample_squad();
     app.state.squad = ps;
+    app.training_ui.live_te = None;
     app.state.squad_source = l(lang, "exemplo (fictício)", "sample (fictional)").to_string();
     app.state.my_club.clear();
     auto_pick_xi(&mut app.state.tactic, &app.state.squad);
@@ -908,6 +911,7 @@ pub fn render_team_squad(
                             .label(l(lang, "Limpar", "Clear"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.squad.clear();
+                                this.training_ui.live_te = None;
                                 this.state.squad_source.clear();
                                 this.state.my_club.clear();
                                 for s in &mut this.state.tactic.slots {
@@ -1950,8 +1954,10 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
             }
             _ => None,
         };
-        let cur_ip_sc = match (p, ri) {
-            (Some(pl), Some(r)) => role_score(pl, r).map_or(0, |rf| rf.score),
+        let cur_ip_sc = match (p, ri, &a) {
+            (Some(pl), Some(r), Some(meta)) => {
+                role_score(pl, r, meta.group).map_or(0, |rf| rf.score)
+            }
             _ => 0,
         };
         let recs = match (p, &a) {

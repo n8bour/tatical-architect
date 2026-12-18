@@ -8,11 +8,12 @@ use crate::data::pi_rules::{pi_allowed, pi_conflicts};
 use crate::data::roles::{role_index, ROLES};
 use crate::data::{
     l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role, FORMATIONS,
+    TRAINING_AREAS,
 };
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::insights::sp_aerial;
-use crate::engine::scoring::{complexity_of, foot_factor, pos_factor, role_score, slot_score};
+use crate::engine::scoring::{complexity_of, foot_factor, role_score, slot_pos_factor, slot_score};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
@@ -95,22 +96,22 @@ impl<'a> Scorer<'a> {
     fn new(players: &'a [Player]) -> Self {
         Self {
             players,
-            cache: vec![f64::NAN; players.len() * ROLES.len()],
+            cache: vec![f64::NAN; players.len() * ROLES.len() * PosGroup::COUNT],
         }
     }
 
-    fn rs(&mut self, pi: usize, role: &'static Role) -> f64 {
+    fn rs(&mut self, pi: usize, role: &'static Role, group: PosGroup) -> f64 {
         let Some(ri) = role_index(role) else {
-            return role_score(&self.players[pi], role)
+            return role_score(&self.players[pi], role, group)
                 .map(|rf| rf.score as f64)
                 .unwrap_or(0.0);
         };
-        let idx = pi * ROLES.len() + ri;
+        let idx = (pi * ROLES.len() + ri) * PosGroup::COUNT + group as usize;
         let cached = self.cache[idx];
         if !cached.is_nan() {
             return cached;
         }
-        let v = role_score(&self.players[pi], role)
+        let v = role_score(&self.players[pi], role, group)
             .map(|rf| rf.score as f64)
             .unwrap_or(0.0);
         self.cache[idx] = v;
@@ -126,8 +127,8 @@ impl<'a> Scorer<'a> {
         ro: &'static Role,
     ) -> f64 {
         let p = &self.players[pi];
-        let base = self.rs(pi, ri) * 0.55 + self.rs(pi, ro) * 0.45;
-        let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
+        let base = self.rs(pi, ri, a.group) * 0.55 + self.rs(pi, ro, b.group) * 0.45;
+        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
         let ff = foot_factor(p, a, ri) as f64;
         base * pf * ff
     }
@@ -386,13 +387,13 @@ pub fn generate_tactic(
             for (pi, p) in players.iter().enumerate() {
                 let bi = ip_roles
                     .iter()
-                    .map(|r| scorer.rs(pi, r))
+                    .map(|r| scorer.rs(pi, r, a.group))
                     .fold(0.0f64, f64::max);
                 let bo = op_roles
                     .iter()
-                    .map(|r| scorer.rs(pi, r))
+                    .map(|r| scorer.rs(pi, r, b.group))
                     .fold(0.0f64, f64::max);
-                let pf = pos_factor(p, a.group, a.side).min(pos_factor(p, b.group, b.side)) as f64;
+                let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                 let bp = (bi * 0.55 + bo * 0.45) * pf;
                 best_table[si][pi] = bp;
                 let must_pen = if must.contains(p.id.as_str()) {
@@ -529,14 +530,13 @@ pub fn generate_tactic(
                         let p = &players[pi];
                         let bi = ip_roles
                             .iter()
-                            .map(|r| scorer.rs(pi, r) * foot_factor(p, &a, r) as f64)
+                            .map(|r| scorer.rs(pi, r, a.group) * foot_factor(p, &a, r) as f64)
                             .fold(0.0f64, f64::max);
                         let bo = oop_roles
                             .iter()
-                            .map(|r| scorer.rs(pi, r))
+                            .map(|r| scorer.rs(pi, r, b.group))
                             .fold(0.0f64, f64::max);
-                        let pf = pos_factor(p, a.group, a.side)
-                            .min(pos_factor(p, b.group, b.side)) as f64;
+                        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                         ((bi * 0.55 + bo * 0.45) * pf, pi)
                     })
                     .collect();
@@ -2535,6 +2535,41 @@ pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
     out
 }
 
+/// Familiarity areas of `current` that switching to `new` would change (0..=8): both shapes, then
+/// the team-instruction keys each Tactical Understanding area trains.
+pub fn changed_familiarity_areas(current: &Tactic, new: &Tactic) -> usize {
+    let shapes =
+        usize::from(current.ip_form != new.ip_form) + usize::from(current.oop_form != new.oop_form);
+    let tis = TRAINING_AREAS
+        .iter()
+        .filter(|a| a.ti_keys.iter().any(|k| ti_val(current, k) != ti_val(new, k)))
+        .count();
+    shapes + tis
+}
+
+/// Cost of switching from `current` to `new`, from Right Mate's FM27 study (parts 4–6, FMPortugal):
+/// day one of a new tactic won ~10 fewer matches per 100; one match a week takes ~12 weeks to
+/// relearn, and the two shapes are the slowest areas. `None` when the new tactic keeps every
+/// familiarity area.
+pub fn tactic_change_note(current: &Tactic, new: &Tactic, lang: Lang) -> Option<String> {
+    let changed = changed_familiarity_areas(current, new);
+    if changed == 0 {
+        return None;
+    }
+    let new_shape = current.ip_form != new.ip_form || current.oop_form != new.oop_form;
+    Some(if changed <= 2 && !new_shape {
+        match lang {
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa e mantém as formações: uma tática próxima partilha o treino com a atual (Right Mate, FM27)."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic and keeps both shapes: a close tactic shares training with the current one (Right Mate, FM27)."),
+        }
+    } else {
+        match lang {
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa. Nos testes FM27, uma tática nova perde ~10 vitórias em 100 no primeiro dia e leva ~12 semanas a recuperar com um jogo por semana. Mude cedo (pré-época), faça dela a tática principal e treine-a."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic. In FM27 tests a brand-new tactic won ~10 fewer matches per 100 on day one and took ~12 weeks to relearn at one match a week. Switch early (pre-season), make it your main tactic and train it."),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2811,5 +2846,41 @@ mod tests {
                 mcs.iter().map(|r| r.id).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn tactic_change_note_scales_with_changed_familiarity_areas() {
+        let current = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        assert_eq!(tactic_change_note(&current, &current, Lang::En), None);
+
+        let flipped_trap = (ti_val(&current, "press_trap") + 1) % 2;
+        let warns = |new: &Tactic| {
+            tactic_change_note(&current, new, Lang::En)
+                .unwrap()
+                .contains("~10")
+        };
+
+        let mut close = current.clone();
+        close.ti.insert("press_trap".into(), flipped_trap);
+        assert_eq!(changed_familiarity_areas(&current, &close), 1);
+        assert!(!warns(&close));
+
+        let mut deeper_line = current.clone();
+        deeper_line
+            .ti
+            .insert("dline".into(), (ti_val(&current, "dline") + 1) % 5);
+        assert_eq!(
+            changed_familiarity_areas(&current, &deeper_line),
+            0,
+            "the defensive line is not part of Line of Engagement training"
+        );
+
+        let mut new_shapes = new_tactic("4-2-3-1 DM Wide", "4-4-2", Lang::En);
+        new_shapes.ti = current.ti.clone();
+        assert_eq!(changed_familiarity_areas(&current, &new_shapes), 2);
+        assert!(
+            warns(&new_shapes),
+            "shapes are the slowest areas to relearn"
+        );
     }
 }
