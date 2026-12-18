@@ -1,6 +1,6 @@
 //! My Team › Generate Tactic view wired to `ta_core::planning::generator`.
 
-use crate::state::{NavSection, TacticTab, ToastKind};
+use crate::state::{default_tactic, NavSection, TacticTab, ToastKind};
 use crate::widgets::common::{
     badge_pill, empty_state_card, page_title, panel, panel_title, score_color, score_ring,
     suitability_bar, BadgeTone,
@@ -20,16 +20,33 @@ use ta_core::data::{
     ti_opt_name, ti_val, training_area, FM_SECTIONS,
 };
 use ta_core::engine::{recommend_pis, set_piece_plan, slot_score, training_plan};
-use ta_core::planning::{depth_chart, generate_tactic, weak_spots};
-use ta_core::types::{Expectation, GeneratorConfig, GeneratorResult, Lang, PlanStyle, Player, SynergyPhase};
+use ta_core::planning::{depth_chart, generate_tactic, tactic_change_note, weak_spots};
+use ta_core::types::{
+    Expectation, GeneratorConfig, GeneratorResult, Lang, Mentality, PlanStyle, Player,
+    SynergyPhase, Tactic,
+};
 
 /// View-local UI state for the Tactic Generator.
 #[derive(Debug, Clone)]
 pub struct GeneratorViewState {
     pub config: GeneratorConfig,
     pub result: Option<GeneratorResult>,
+    /// The active tactic when `result` was generated, when it was really in use: the switch cost
+    /// is measured against it, not against whatever "View on pitch" later applies.
+    pub baseline: Option<Tactic>,
     pub pick: usize,
     pub weak_foot_flanks: bool,
+}
+
+/// Whether `t` is a tactic the user set up or loaded, not the untouched starting template that
+/// squad loading auto-picks an XI for.
+fn tactic_in_use(t: &Tactic, lang: Lang) -> bool {
+    let start = default_tactic(lang);
+    t.source != start.source
+        || !t.ti.is_empty()
+        || t.ment != Mentality::Balanced
+        || t.ip_form != start.ip_form
+        || t.oop_form != start.oop_form
 }
 
 impl Default for GeneratorViewState {
@@ -37,6 +54,7 @@ impl Default for GeneratorViewState {
         Self {
             config: GeneratorConfig::default(),
             result: None,
+            baseline: None,
             pick: 0,
             weak_foot_flanks: true,
         }
@@ -59,7 +77,9 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
         return;
     }
 
-    let cfg = app.gen_ui.config.clone();
+    let mut cfg = app.gen_ui.config.clone();
+    cfg.fit_mode = app.state.fit_mode;
+    let baseline = tactic_in_use(&app.state.tactic, lang).then(|| app.state.tactic.clone());
     app.state.set_busy(
         lang.pick(
             "A gerar tática ideal para o plantel…",
@@ -88,6 +108,7 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
                         this.state.lang.pick("pares avaliados", "pairs evaluated")
                     );
                     this.gen_ui.result = Some(gen);
+                    this.gen_ui.baseline = baseline;
                     this.gen_ui.pick = 0;
                     this.state.set_toast(msg, ToastKind::Success);
                 }
@@ -481,10 +502,11 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
 
     // Precompute rich report sections
     let pm: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let sp = set_piece_plan(tac, squad, &app.state.opponent, lang);
+    let fit_mode = app.state.fit_mode;
+    let sp = set_piece_plan(tac, squad, &app.state.opponent, fit_mode, lang);
     let tp = training_plan(tac, squad, &cand.audit, lang);
-    let dc = depth_chart(tac, squad, 3);
-    let weak = weak_spots(tac, squad);
+    let dc = depth_chart(tac, squad, 3, fit_mode);
+    let weak = weak_spots(tac, squad, fit_mode);
 
     // Header actions
     let tac_for_use = tac.clone();
@@ -575,6 +597,21 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 ),
         );
 
+    let change_note = app
+        .gen_ui
+        .baseline
+        .as_ref()
+        .and_then(|base| tactic_change_note(base, tac, lang));
+    let header = header.when_some(change_note, |h, note| {
+        h.child(
+            div()
+                .w_full()
+                .text_xs()
+                .text_color(theme.warning)
+                .child(note),
+        )
+    });
+
     // Section 1: Mentality
     let sec1 = panel(cx)
         .gap_1()
@@ -597,7 +634,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     let mut xi_rows = div().v_flex().gap_1();
     for s in &tac.slots {
         let player = s.pid.as_deref().and_then(|id| pm.get(id)).copied();
-        let sc = player.map(|p| slot_score(p, tac, s));
+        let sc = player.map(|p| slot_score(p, tac, s, fit_mode));
         let ip_r = role_by_id(&s.ip)
             .map(|r| role_name(r, lang))
             .unwrap_or_else(|| s.ip.clone());

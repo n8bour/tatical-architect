@@ -5,7 +5,7 @@ use crate::data::roles::{role_by_id, valid_role};
 use crate::data::tactics_data::{slot_info, ti_label, ti_val};
 use crate::engine::coverage::{compute_zone_coverage, zone_label, CoveragePhase, ZoneStatus};
 use crate::engine::scoring::{
-    avg_attr, best_roles_for_player, complexity_of, pos_factor, role_score, slot_score,
+    avg_attr, best_roles_for_player, complexity_of, pos_factor, role_score, slot_score, FitMode,
 };
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditFinding, AuditReport, Lang, Phase, Player, PosGroup, Role,
@@ -45,7 +45,7 @@ pub fn shape_gap(t: &Tactic) -> f64 {
 }
 
 /// Run the full 12-rule tactical audit on `t` with optional `squad` players.
-pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
+pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> AuditReport {
     let mut findings: Vec<AuditFinding> = Vec::new();
     let mut add = |cat: AuditCat, sev: Severity, title: String, text: String, fix: Option<String>| {
         findings.push(AuditFinding {
@@ -1368,9 +1368,9 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
     if !xi_players.is_empty() {
         for x in &slots {
             let Some(p) = x.p else { continue };
-            let sc = slot_score(p, t, x.s);
-            let ri = x.ip.and_then(|r| role_score(p, r));
-            let ro = x.oop.and_then(|r| role_score(p, r));
+            let sc = slot_score(p, t, x.s, mode);
+            let ri = x.ip.and_then(|r| role_score(p, r, x.a.group, mode));
+            let ro = x.oop.and_then(|r| role_score(p, r, x.b.group, mode));
             if sc < 50 {
                 let alt = best_roles_for_player(
                     p,
@@ -1379,6 +1379,7 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
                     Some(&x.a.code),
                     x.a.wide_cb,
                     1,
+                    mode,
                 )
                 .into_iter()
                 .next();
@@ -1485,8 +1486,8 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
                         },
                         Some(
                             lang.pick(
-                                "Reduza Trigger Press / LoE ou use Press Less nos Tactical Tweaks.",
-                                "Reduce Trigger Press / LoE or use Press Less in Tactical Tweaks.",
+                                "Reduza Trigger Press / LoE ou use «Pressionar com menos agressividade» nos Ajustes Táticos.",
+                                "Reduce Trigger Press / LoE or use Press Less Aggressively in Tactical Tweaks.",
                             )
                             .to_string(),
                         ),

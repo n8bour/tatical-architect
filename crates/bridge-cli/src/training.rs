@@ -4,12 +4,14 @@
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use clap::Subcommand;
-use ta_core::planning::optimize_coach_assignments;
-use ta_core::planning::training::{fm_schedule_to_template, plan_season_schedules};
+use ta_core::planning::training::{
+    fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
+};
+use ta_core::planning::{optimize_coach_assignments, suggest_friendly_days};
 use ta_core::types::{
-    CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang, RestConditionRule,
-    ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules, TrainingIntensity,
-    TrainingScheduleTemplate,
+    BridgeSeasonApplySummary, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang,
+    RestConditionRule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
+    TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
 };
 
 /// Training commands: read ones need no flag; write commands require `--yes`.
@@ -17,16 +19,36 @@ use ta_core::types::{
 pub enum TrainingCmd {
     /// Print live coaches, internal IDs, assigned categories, and star ratings.
     Coaches,
+    /// Print FM27's Tactical Effectiveness report for the active tactic (read-only).
+    Effectiveness,
     /// Print current rest / condition intensity rules.
     Rest,
     /// Print active mentoring group IDs.
     Mentoring,
     /// Print live calendar days and 3 slots per day (`READAT auto` with overview fallback).
     Calendar,
+    /// Print FM27 training weeks from the week of `DATE` through the bindings tree (plugin 0.4.4+):
+    /// editable/locked, current schedule, and training control.
+    Weeks {
+        #[arg(value_name = "DATE")]
+        date: String,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u16).range(1..=60))]
+        count: u16,
+        /// Read the club's youth team (`Club.YouthTeam`) instead of the first team.
+        #[arg(long)]
+        youth: bool,
+    },
     /// Print FM27 training schedule library (custom and built-in schedules).
     Schedules,
     /// Scan FM27 season months and fixtures and summarize week modes.
     SeasonScan,
+    /// Suggest friendly days to book by hand (read-only): 1-8 friendlies, 2-10 days apart.
+    Friendlies {
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=8))]
+        count: u8,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(2..=10))]
+        gap: u8,
+    },
 
     /// Set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) (WRITES).
     RestSet {
@@ -116,6 +138,9 @@ pub enum TrainingCmd {
         monday: String,
         #[arg(value_name = "UID", allow_hyphen_values = true)]
         uid: i64,
+        /// Apply to the club's youth team, even when its training is delegated to youth staff.
+        #[arg(long)]
+        youth: bool,
     },
     /// Plan and apply FM27 weekly schedules across the scanned season (WRITES).
     SeasonApply {
@@ -127,6 +152,9 @@ pub enum TrainingCmd {
         one_match: Option<i64>,
         #[arg(long, value_name = "UID", allow_hyphen_values = true)]
         two_matches: Option<i64>,
+        /// Apply to the club's youth team, even when its training is delegated to youth staff.
+        #[arg(long)]
+        youth: bool,
     },
     /// Batch-import `.fmf` custom training schedules from FM27's open Load dialog or disk folder (WRITES).
     ImportFmf {
@@ -141,11 +169,14 @@ pub enum TrainingCmd {
 pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
     match cmd {
         TrainingCmd::Coaches => coaches(ctx),
+        TrainingCmd::Effectiveness => effectiveness(ctx),
         TrainingCmd::Rest => rest(ctx),
         TrainingCmd::Mentoring => mentoring(ctx),
         TrainingCmd::Calendar => calendar(ctx),
+        TrainingCmd::Weeks { date, count, youth } => weeks(ctx, &date, count, team_of(youth)),
         TrainingCmd::Schedules => schedules(ctx),
         TrainingCmd::SeasonScan => season_scan(ctx),
+        TrainingCmd::Friendlies { count, gap } => friendlies(ctx, count, gap),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
         TrainingCmd::CoachAssign { internal_id, cat_id } => {
             coach_toggle(ctx, internal_id, cat_id, true)
@@ -180,13 +211,23 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
             cur_session_id,
             new_session_id,
         } => calendar_set(ctx, &date, slot, cur_session_id, new_session_id),
-        TrainingCmd::WeekSchedule { monday, uid } => week_schedule(ctx, &monday, uid),
+        TrainingCmd::WeekSchedule { monday, uid, youth } => {
+            week_schedule(ctx, &monday, uid, team_of(youth))
+        }
         TrainingCmd::SeasonApply {
             preseason,
             no_match,
             one_match,
             two_matches,
-        } => season_apply(ctx, preseason, no_match, one_match, two_matches),
+            youth,
+        } => season_apply(
+            ctx,
+            preseason,
+            no_match,
+            one_match,
+            two_matches,
+            team_of(youth),
+        ),
         TrainingCmd::ImportFmf { dir, names } => import_fmf(ctx, dir.as_deref(), &names),
     }
 }
@@ -217,6 +258,31 @@ fn parse_intensity_id(intensity_id: i32) -> Result<TrainingIntensity> {
 // ---------------------------------------------------------------------------------------------
 // read-only commands
 // ---------------------------------------------------------------------------------------------
+
+fn effectiveness(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let te = ctx.fmb.read_tactical_effectiveness(c)?;
+    println!(
+        "overall={} tactical_understanding={} player_ability={} player_buy_in={} next_match_info={} complexity={}",
+        te.overall,
+        te.tactical_understanding,
+        pct_or_dash(te.player_ability),
+        pct_or_dash(te.player_buy_in),
+        pct_or_dash(te.next_match_info),
+        pct_or_dash(te.complexity)
+    );
+    for (key, pct) in &te.tu_areas {
+        println!("  {key:<10} {pct}");
+    }
+    for line in &te.feedback {
+        println!("  · {line}");
+    }
+    Ok(())
+}
+
+fn pct_or_dash(pct: Option<u8>) -> String {
+    pct.map_or_else(|| "-".into(), |p| p.to_string())
+}
 
 fn coaches(ctx: &mut Ctx) -> Result<()> {
     let c = ctx.context()?;
@@ -306,6 +372,64 @@ fn calendar(ctx: &mut Ctx) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn weeks(ctx: &mut Ctx, date: &str, count: u16, team: TrainingTeam) -> Result<()> {
+    let first = monday_of_week(date)
+        .ok_or_else(|| CliError(format!("invalid date {date} (expected YYYY-MM-DD)")))?;
+    let mondays = following_mondays(&first, usize::from(count));
+    let live = ctx.fmb.read_training_weeks(&mondays, team)?;
+    for (monday, week) in mondays.iter().zip(live) {
+        let Some(w) = week.map(|w| w.week) else {
+            println!("{monday}  (not resolved)");
+            continue;
+        };
+        if !w.in_horizon {
+            println!("{monday}  (past the plannable horizon)");
+            continue;
+        }
+        let state = if w.editable { "edit" } else { "lock" };
+        let control = match w.human_controlled {
+            Some(true) => "manager",
+            Some(false) => "staff",
+            None => "?",
+        };
+        let id = w.schedule_id.map_or("-".to_string(), |id| id.to_string());
+        println!(
+            "{monday}  [{state}] control={control} id={id} {}",
+            w.schedule_name
+        );
+    }
+    Ok(())
+}
+
+fn friendlies(ctx: &mut Ctx, count: u8, gap: u8) -> Result<()> {
+    let c = ctx.context()?;
+    let scan = ctx.fmb.read_season_fixtures(c)?;
+    let (days, missing) = suggest_friendly_days(&scan, count.into(), gap.into());
+    for day in &days {
+        println!("{day}");
+    }
+    if missing > 0 {
+        println!("({missing} did not fit)");
+    }
+    Ok(())
+}
+
+fn print_season_summary(label: &str, s: &BridgeSeasonApplySummary) {
+    println!(
+        "{label}: planned={} applied={} unchanged={} locked={} skipped={} slot_edits={} errors={}",
+        s.weeks_planned,
+        s.weeks_applied,
+        s.weeks_unchanged,
+        s.weeks_locked,
+        s.weeks_skipped,
+        s.slot_edits_applied,
+        s.errors.len()
+    );
+    for err in &s.errors {
+        println!("  error: {err}");
+    }
 }
 
 fn mode_label(mode: ScheduleMode) -> &'static str {
@@ -540,9 +664,17 @@ fn calendar_set(
     Ok(())
 }
 
-fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64) -> Result<()> {
+fn team_of(youth: bool) -> TrainingTeam {
+    if youth {
+        TrainingTeam::Youth
+    } else {
+        TrainingTeam::First
+    }
+}
+
+fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64, team: TrainingTeam) -> Result<()> {
     ctx.require_yes(&format!(
-        "apply FM training schedule {uid} to week {monday}"
+        "apply FM training schedule {uid} to {team:?} team week {monday}"
     ))?;
     let c = ctx.context()?;
     let schedules = ctx.fmb.read_fm_schedules(c)?;
@@ -554,11 +686,18 @@ fn week_schedule(ctx: &mut Ctx, monday: &str, uid: i64) -> Result<()> {
                 "unknown FM training schedule uid {uid} (run `fmb training schedules` first)"
             ))
         })?;
-    ctx.fmb.apply_week_fm_schedule(c, monday, &sched)?;
-    println!(
-        "week-schedule: applied uid={} ({}) to week {monday}",
-        sched.uid, sched.name
-    );
+    let mut summary = BridgeSeasonApplySummary {
+        weeks_planned: 1,
+        ..Default::default()
+    };
+    ctx.fmb.apply_native_weeks(
+        c,
+        team,
+        &[(monday.to_string(), sched)],
+        &mut summary,
+        &mut |msg: &str| println!("  {msg}"),
+    )?;
+    print_season_summary("week-schedule", &summary);
     Ok(())
 }
 
@@ -603,6 +742,7 @@ fn season_apply(
     no_match: Option<i64>,
     one_match: Option<i64>,
     two_matches: Option<i64>,
+    team: TrainingTeam,
 ) -> Result<()> {
     ctx.require_yes("plan and apply FM training schedules across the season")?;
     let c = ctx.context()?;
@@ -628,18 +768,8 @@ fn season_apply(
     }
     let summary = ctx
         .fmb
-        .apply_season_schedules(&weeks, &templates, |msg| println!("  {msg}"))?;
-    println!(
-        "season-apply: planned={} applied={} skipped={} slot_edits={} errors={}",
-        summary.weeks_planned,
-        summary.weeks_applied,
-        summary.weeks_skipped,
-        summary.slot_edits_applied,
-        summary.errors.len()
-    );
-    for err in &summary.errors {
-        println!("  error: {err}");
-    }
+        .apply_season_schedules(team, &weeks, &templates, |msg| println!("  {msg}"))?;
+    print_season_summary("season-apply", &summary);
     Ok(())
 }
 

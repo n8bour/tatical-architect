@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 use ta_backend::{
-    bridge_call, import_legacy_file, latest_save, plugin_status, LegacyBackup, PluginStatus,
-    SaveInfo, StateStore,
+    bridge_call, import_legacy_file, latest_save, plugin_status, BridgeClientError, LegacyBackup,
+    PluginStatus, SaveInfo, StateStore, StorageError,
 };
-use ta_core::engine::{new_tactic, set_fit_mode, FitMode};
+use ta_core::engine::{new_tactic, FitMode};
 use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
@@ -20,11 +20,79 @@ use ta_core::types::{
 };
 
 /// `FmbClient` transport over the backend's TCP bridge (`127.0.0.1:27029`).
-pub struct BackendBridgeTransport;
+pub struct BackendBridgeTransport {
+    lang: Lang,
+}
+
+impl BackendBridgeTransport {
+    pub fn new(lang: Lang) -> Self {
+        Self { lang }
+    }
+
+    pub fn client(lang: Lang) -> ta_core::live::FmbClient<Self> {
+        ta_core::live::FmbClient::new(Self::new(lang), lang)
+    }
+}
+
+pub fn format_bridge_client_error(err: BridgeClientError, lang: Lang) -> String {
+    match err {
+        BridgeClientError::InvalidCommand => lang.pick("Comando inválido", "Invalid bridge command").to_string(),
+        BridgeClientError::NotResponding => lang
+            .pick(
+                "O Bridge não responde (FM27 aberto com o plugin instalado?)",
+                "Bridge is not responding (is FM27 open with the plugin installed?)",
+            )
+            .to_string(),
+        BridgeClientError::Timeout => lang
+            .pick("O Bridge não respondeu a tempo (timeout)", "Bridge did not reply: timeout")
+            .to_string(),
+        BridgeClientError::Closed => lang
+            .pick("O Bridge fechou a ligação", "Bridge did not reply: connection closed")
+            .to_string(),
+        BridgeClientError::ReplyTooLarge => lang
+            .pick("Resposta do Bridge demasiado grande", "Bridge did not reply: reply too large")
+            .to_string(),
+        BridgeClientError::Io(msg) => match lang {
+            Lang::Pt => format!("O Bridge não respondeu: {msg}"),
+            Lang::En => format!("Bridge did not reply: {msg}"),
+        },
+        BridgeClientError::LockPoisoned(msg) => match lang {
+            Lang::Pt => format!("Erro interno no Bridge: {msg}"),
+            Lang::En => format!("Bridge client lock poisoned: {msg}"),
+        },
+    }
+}
+
+pub fn format_storage_error(err: StorageError, lang: Lang) -> String {
+    match err {
+        StorageError::Io(e) => e.to_string(),
+        StorageError::InvalidJson(e) => match lang {
+            Lang::Pt => format!("JSON inválido: {e}"),
+            Lang::En => format!("Invalid JSON: {e}"),
+        },
+        StorageError::ExpectedObject => lang
+            .pick(
+                "Ficheiro de cópia deve ser um objeto JSON",
+                "Backup file must be a JSON object",
+            )
+            .to_string(),
+        StorageError::UnsupportedFormat(fmt) => match lang {
+            Lang::Pt => format!("Formato de cópia não suportado: {fmt}"),
+            Lang::En => format!("Unsupported backup format: {fmt}"),
+        },
+        StorageError::UnrecognizedBackup => lang
+            .pick(
+                "JSON não reconhecido como cópia FM27 Tactical Architect / fm27tb.v1",
+                "Unrecognized FM27 Tactical Architect / fm27tb.v1 backup JSON",
+            )
+            .to_string(),
+    }
+}
 
 impl BridgeTransport for BackendBridgeTransport {
     fn call(&mut self, cmd: &str, timeout_ms: u64) -> Result<String, BridgeError> {
-        bridge_call(cmd, Some(timeout_ms)).map_err(BridgeError::Transport)
+        bridge_call(cmd, Some(timeout_ms))
+            .map_err(|e| BridgeError::Transport(format_bridge_client_error(e, self.lang)))
     }
 }
 
@@ -381,7 +449,6 @@ impl AppState {
         self.nav_compact = stored.nav_compact;
         self.collapsed_panels = stored.collapsed_panels.into_iter().collect();
         self.fit_mode = stored.fit_mode;
-        set_fit_mode(self.fit_mode);
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
@@ -406,7 +473,6 @@ impl AppState {
         self.nav_compact = stored.nav_compact;
         self.collapsed_panels = stored.collapsed_panels.into_iter().collect();
         self.fit_mode = stored.fit_mode;
-        set_fit_mode(self.fit_mode);
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
@@ -498,7 +564,6 @@ impl AppState {
     /// Switches the role-fit scoring mode globally and persists it.
     pub fn set_fit_mode(&mut self, mode: FitMode) {
         self.fit_mode = mode;
-        set_fit_mode(mode);
         self.persist();
     }
 
@@ -595,11 +660,13 @@ impl AppState {
     /// Imports either our `StoredAppData`, an `AppBackup` (`fm27tb-all` / `fm27tb-tactic`),
     /// or a raw `fm27tb.v1` JSON snapshot from disk.
     pub fn import_backup_path(&mut self, path: &std::path::Path) -> Result<String, String> {
-        let legacy = import_legacy_file(path)?;
+        let legacy = import_legacy_file(path).map_err(|e| format_storage_error(e, self.lang))?;
         match legacy {
             LegacyBackup::SingleTactic(val) => {
-                let tac: Tactic =
-                    serde_json::from_value(val).map_err(|e| format!("Tática inválida: {}", e))?;
+                let tac: Tactic = serde_json::from_value(val).map_err(|e| match self.lang {
+                    Lang::Pt => format!("Tática inválida: {e}"),
+                    Lang::En => format!("Invalid tactic: {e}"),
+                })?;
                 let name = tac.name.clone();
                 if !tac.slots.is_empty() {
                     self.tactic = tac;
@@ -881,8 +948,21 @@ mod tests {
                 description: None,
             },
         ];
-        let audit = ta_core::engine::audit::audit_tactic(&st_order.tactic, &st_order.squad, Lang::En);
-        let plan = optimize_training(&st_order.tactic, &st_order.squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let audit = ta_core::engine::audit::audit_tactic(
+            &st_order.tactic,
+            &st_order.squad,
+            st_order.fit_mode,
+            Lang::En,
+        );
+        let plan = optimize_training(
+            &st_order.tactic,
+            &st_order.squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            st_order.fit_mode,
+            None,
+            Lang::En,
+        );
         let combined = st_order.combined_schedule_templates(&plan);
         assert_eq!(combined[0].source, ScheduleTemplateSource::FmCustom);
         assert_eq!(combined[1].source, ScheduleTemplateSource::FmBuiltin);

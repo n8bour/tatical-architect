@@ -1,16 +1,19 @@
-## FM27 Tactical Architect 5.6.2
+## FM27 Tactical Architect 5.7.0
 
-**Verified on FM27 27.2.1 with Tactical Bible Bridge 0.4.3 (no plugin update needed if already on 0.4.3).**
+**Verified on FM27 27.2.1.2536568 with Tactical Bible Bridge 0.4.5 (reinstall the plugin from *Settings › Integrations* and restart FM27 if updating from 0.4.3/0.4.4).**
 
-- **2.5× Faster Save Reading (Single-Pass `fmsave` Export)**:
-  - `Read Save` now runs a single-pass `fmsave` export (managed squad + full 100k+ scouting DB in one `.fm` decompression instead of decompressing the save twice back-to-back), paired with a direct column CSV writer (~3.6× faster CSV output).
-  - Caches the working `fmsave`/Python runner per session, prefers offline `uvx --offline` before online fallback, and defers the 24h background `fmsave` update check by 60 seconds after launch so it never contends with initial save reads.
-- **Training Schedule Apply Fixes & Speedups**:
-  - Removed invalid FM27 calendar session ID `109` (which FM27 rejected on live calendars, causing pre-match slot edits to fail and trigger slow retries) and replaced it with live-verified Match Preparation sessions (`101` Ball Progression / `102` Final Third, keeping `109` aliased to `101` for legacy JSON imports).
-  - Sped up `apply_calendar_edits` (~4× faster slot spacing + batched per-week retry instead of single-slot retry loops), `apply_week_fm_schedule` (~3× faster season apply), and `apply_individual_training` (~2.4× faster per-player spacing).
-  - Persisted auto-promoted native FM27 season schedule rules immediately after scanning so rules stop reverting to grid-only presets on restart, and added 5-step live progress feedback to **Apply All in FM**.
-- **`.fmf` Schedule Import Improvements**:
-  - Respects `custom_save_dir` when scanning FM27's `schedules/` folder, highlights error guidance in the Season Planner status banner, and reports the exact `.fmf` file count found on disk when FM27's *Training › Schedules › Custom › Load* popup needs to be open.
+- **Training & Season Planning**:
+  - Freedom78 season schedule planner with whole-week apply, read-back verification, and youth team support (`--youth` in `fmb` / team selector in the app; youth staff remain in charge when applying).
+  - Live FM27 **Tactical Effectiveness** reading to weight Tactical Understanding training priorities toward the weakest areas, plus **friendly day suggestions** to book by hand before the opener and around fixtures.
+  - Updated **ZaZ FM27 rest rules** and TU areas weighted by tested points.
+  - **Mentoring fixes**: groups of 3 built from FM27's live eligible player pool (works for any save or team), writes `MG_PROP_MEMBERS` (`1919492167`) before `MG_EV_EDIT` (`64`) so FM27 `27.2.1` persists members, discovers existing groups via `UIKEYS` fallback, updates existing groups in place (deleting extras), and adds a **Delete in FM** button.
+- **Tactics, Role Fit & Scouting**:
+  - FM27's 21 tactical tweaks with greyed-out and clash rules, plus tactic switching-cost warnings when changing shape or instructions.
+  - Per-position FM27 engine role-fit weights and in-possession-led familiarity.
+  - FM27 engine-physicals scouting preset and set-piece notes/test tips.
+- **Bridge 0.4.5 & Architecture Hardening**:
+  - Split `Plugin.cs` into modular files, fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race, and replaced per-write `Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()`.
+  - Prevented mutating bridge command retries after timeout/EOF, typed backend errors with `thiserror`, removed global `FIT_MODE` atomic, split large core/UI modules, memoized expensive render analyses, centralized theme colors into `pal::`, and gated `clippy -D warnings` in CI.
 
 ### Installation
-Download `FM27-Tactical-Architect-5.6.2-setup.exe` (installer) or `FM27-Tactical-Architect-portable.exe` (runs without installing).
+Download `FM27-Tactical-Architect-5.7.0-setup.exe` (installer) or `FM27-Tactical-Architect-5.7.0-portable.exe` (runs without installing).

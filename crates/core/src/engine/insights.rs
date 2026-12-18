@@ -8,7 +8,7 @@ use crate::data::tactics_data::{
 };
 use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
 use crate::engine::parsers::{majority_club, surname};
-use crate::engine::scoring::slot_score;
+use crate::engine::scoring::{slot_score, FitMode};
 use crate::types::{
     Attr, AttrLookup, BenchCandidate, CornerTaker, Foot, Lang, OpponentDanger, OpponentPlanItem,
     OpponentReport, OpponentSector, PiRecommendation, Player, PosGroup, Role, RoleTag,
@@ -325,7 +325,7 @@ pub fn recommend_pis(
 }
 
 /// Best bench cover and best U21 successor per slot in `t`.
-pub fn bench_and_successors(t: &Tactic, players: &[Player]) -> Vec<SlotBench> {
+pub fn bench_and_successors(t: &Tactic, players: &[Player], mode: FitMode) -> Vec<SlotBench> {
     let used: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
     let rest: Vec<&Player> = players
         .iter()
@@ -336,7 +336,7 @@ pub fn bench_and_successors(t: &Tactic, players: &[Player]) -> Vec<SlotBench> {
         .iter()
         .map(|s| {
             let mut ranked: Vec<(&Player, u8)> =
-                rest.iter().map(|&p| (p, slot_score(p, t, s))).collect();
+                rest.iter().map(|&p| (p, slot_score(p, t, s, mode))).collect();
             ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
 
             let bench = ranked
@@ -483,10 +483,10 @@ impl XiSlotRef<'_> {
     }
 }
 
-fn opponent_xi_refs(opp_players: &[Player]) -> Vec<XiSlotRef<'_>> {
+fn opponent_xi_refs(opp_players: &[Player], mode: FitMode) -> Vec<XiSlotRef<'_>> {
     let tp = template_by_id("balanced4231").unwrap_or(&TEMPLATES[0]);
     let mut t = tactic_from_template(tp);
-    auto_pick_xi(&mut t, opp_players);
+    auto_pick_xi(&mut t, opp_players, mode);
     let pm: HashMap<&str, &Player> = opp_players.iter().map(|p| (p.id.as_str(), p)).collect();
     t.slots
         .iter()
@@ -503,7 +503,7 @@ fn opponent_xi_refs(opp_players: &[Player]) -> Vec<XiSlotRef<'_>> {
         .collect()
 }
 
-fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player]) -> Vec<XiSlotRef<'a>> {
+fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player], mode: FitMode) -> Vec<XiSlotRef<'a>> {
     let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
     let assigned = t
         .slots
@@ -512,7 +512,7 @@ fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player]) -> Vec<XiSlotRef<'a>> {
         .count();
     let owned: Option<Tactic> = if assigned < 9 && players.len() >= 11 {
         let mut tt = t.clone();
-        auto_pick_xi(&mut tt, players);
+        auto_pick_xi(&mut tt, players, mode);
         Some(tt)
     } else {
         None
@@ -539,13 +539,14 @@ pub fn opponent_report(
     t: &Tactic,
     my_players: &[Player],
     opp_players: &[Player],
+    mode: FitMode,
     lang: Lang,
 ) -> OpponentReport {
-    let them = opponent_xi_refs(opp_players);
+    let them = opponent_xi_refs(opp_players, mode);
     let us = if my_players.is_empty() {
         Vec::new()
     } else {
-        my_xi_refs(t, my_players)
+        my_xi_refs(t, my_players, mode)
     };
 
     fn pick<'a>(xi: &[XiSlotRef<'a>], gs: &[PosGroup]) -> Vec<&'a Player> {
@@ -1027,15 +1028,37 @@ fn why_attrs(p: &Player, keys: &[Attr], lang: Lang) -> String {
         .join(", ")
 }
 
+/// Fixed FM27 set-piece notes from the FMPortugal set-piece guide (Dec 2026); they do not depend on
+/// the squad, so they are shown apart from [`SetPiecePlan::tips`].
+pub fn fm27_set_piece_notes(lang: Lang) -> impl Iterator<Item = &'static str> {
+    [
+        (
+            "Cantos: numa época testada (FM Rensie), o segundo poste deu 11 golos e 38% de acerto contra 3 golos e 8% no primeiro. É um resultado de testes, não uma regra: confirme no seu Data Hub (Primeiros Contactos em Bolas Paradas).",
+            "Corners: in one tested season (FM Rensie), the far post gave 11 goals and a 38% success rate against 3 goals and 8% at the near post. That is a test result, not a rule: check your own Data Hub (Set Piece First Contacts).",
+        ),
+        (
+            "Penáltis: as três opções por baixo da lista (deixar marcar quem já bisou, trocar se o jogador já marcou um penálti, trocar se já falhou um) vêm desligadas. Reveja a lista de vez em quando: quem sai deixa buracos.",
+            "Penalties: the three options below the list (let a player on two goals take it, change taker if he has already taken a penalty, or already missed one) are off by default. Check the list now and then: players who leave leave gaps.",
+        ),
+        (
+            "Guarda-Redes sobe para as Bolas Paradas: nos testes FM27 não compensou a perder depois dos 70 minutos e custou 3 pontos por época com 10 jogadores.",
+            "GK To Go Up For Set Pieces: in FM27 tests it gained nothing when losing after the 70th minute and cost 3 points a season with 10 men.",
+        ),
+    ]
+    .into_iter()
+    .map(move |(pt, en)| lang.pick(pt, en))
+}
+
 /// Complete set-piece & captaincy plan for the active XI.
 pub fn set_piece_plan<'a>(
     t: &Tactic,
     players: &'a [Player],
     opp_list: &[Player],
+    mode: FitMode,
     lang: Lang,
 ) -> Option<SetPiecePlan> {
     let xi = if players.len() >= 11 {
-        my_xi_refs(t, players)
+        my_xi_refs(t, players, mode)
     } else {
         Vec::new()
     };
@@ -1189,7 +1212,7 @@ pub fn set_piece_plan<'a>(
     let opp_xi = if opp_list.is_empty() {
         Vec::new()
     } else {
-        opponent_xi_refs(opp_list)
+        opponent_xi_refs(opp_list, mode)
     };
     let opp_fast = if opp_xi.is_empty() {
         None

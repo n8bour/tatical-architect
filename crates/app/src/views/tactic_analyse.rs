@@ -33,8 +33,8 @@ use ta_core::data::{
     TEMPLATES,
 };
 use ta_core::engine::{
-    audit_tactic, auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
-    role_score, slot_score, synergy_part_name, synergy_phase_name, synergy_report,
+    auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
+    role_score, slot_score, synergy_part_name, synergy_phase_name,
     tactic_from_template,
 };
 use ta_core::engine::coverage::{compute_zone_coverage, CoveragePhase, ZoneCoverageReport};
@@ -225,7 +225,7 @@ fn sev_icon(sev: Severity) -> impl IntoElement {
         .bg(rgb(col))
         .text_xs()
         .font_bold()
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(pal::WHITE))
         .child(sym)
 }
 
@@ -381,11 +381,12 @@ pub fn render_tactic_analyse(
     let theme = cx.theme().clone();
     let entity = cx.entity();
     let lang = app.state.lang;
+    let fit_mode = app.state.fit_mode;
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let pmap: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let audit = audit_tactic(t, squad, lang);
-    let syn = synergy_report(t, squad, lang);
+    let audit = app.cache.audit(t, squad, fit_mode, lang);
+    let syn = app.cache.synergy(t, squad, lang);
 
     // ------------------------------------------------------------------ header
     let running = app.analyse_ui.bridge_running;
@@ -520,6 +521,7 @@ pub fn render_tactic_analyse(
                         Ok(msg) => {
                             this.state.apply_theme(Some(window), cx);
                             this.settings_inputs.sync_from_state(this, window, cx);
+                            this.training_ui.live_te = None;
                             this.selected_slot = None;
                             sync_animated_pitch(this, cx);
                             this.state.set_toast(msg, ToastKind::Success);
@@ -687,7 +689,7 @@ pub fn render_tactic_analyse(
                             let mut nt = tactic_from_template(tp);
                             nt.name = tr(lang, tp.name_pt);
                             if this.state.squad.len() >= 11 {
-                                auto_pick_xi(&mut nt, &this.state.squad);
+                                auto_pick_xi(&mut nt, &this.state.squad, this.state.fit_mode);
                             }
                             apply_tactic_to_app(this, nt, false, cx);
                             this.selected_slot = None;
@@ -706,7 +708,7 @@ pub fn render_tactic_analyse(
             s.pid
                 .as_deref()
                 .and_then(|pid| pmap.get(pid).copied())
-                .map_or(0, |p| slot_score(p, t, s))
+                .map_or(0, |p| slot_score(p, t, s, fit_mode))
         })
         .collect();
     let pitch = interactive_pitch(
@@ -759,7 +761,7 @@ pub fn render_tactic_analyse(
                             return;
                         }
                         let squad = std::mem::take(&mut this.state.squad);
-                        auto_pick_xi(&mut this.state.tactic, &squad);
+                        auto_pick_xi(&mut this.state.tactic, &squad, this.state.fit_mode);
                         this.state.squad = squad;
                         this.state.set_toast(
                             l(lang, "XI escolhido pela melhor adequação", "XI picked by best fit"),
@@ -944,6 +946,7 @@ fn render_slot_editor(
     cx: &mut Context<ArchitectApp>,
 ) -> Div {
     let lang = app.state.lang;
+    let fit_mode = app.state.fit_mode;
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let s = &t.slots[i];
@@ -965,8 +968,8 @@ fn render_slot_editor(
         .and_then(|pid| squad.iter().find(|p| p.id == pid));
     let ip_roles = roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb);
     let oop_roles = roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb);
-    let role_label = |r: &Role| -> String {
-        match player.and_then(|p| role_score(p, r)) {
+    let role_label = |r: &Role, group: ta_core::types::PosGroup| -> String {
+        match player.and_then(|p| role_score(p, r, group, fit_mode)) {
             Some(f) => format!("{} — {}", role_name(r, lang), f.score),
             None => role_name(r, lang),
         }
@@ -1010,8 +1013,8 @@ fn render_slot_editor(
 
     // Player picker (sorted by fit for this slot; picking an assigned player swaps them).
     if !squad.is_empty() {
-        let mut plist: Vec<(&Player, u8)> = squad.iter().map(|q| (q, slot_score(q, t, s))).collect();
-        plist.sort_by(|x, y| y.1.cmp(&x.1));
+        let mut plist: Vec<(&Player, u8)> = squad.iter().map(|q| (q, slot_score(q, t, s, fit_mode))).collect();
+        plist.sort_by_key(|x| std::cmp::Reverse(x.1));
         let mut items: Vec<(SharedString, bool)> = vec![(
             SharedString::from(l(lang, "— vazio —", "— empty —")),
             s.pid.is_none(),
@@ -1040,11 +1043,11 @@ fn render_slot_editor(
 
     let ip_items: Vec<(SharedString, bool)> = ip_roles
         .iter()
-        .map(|r| (SharedString::from(role_label(r)), r.id == s.ip))
+        .map(|r| (SharedString::from(role_label(r, a.group)), r.id == s.ip))
         .collect();
     let oop_items: Vec<(SharedString, bool)> = oop_roles
         .iter()
-        .map(|r| (SharedString::from(role_label(r)), r.id == s.oop))
+        .map(|r| (SharedString::from(role_label(r, b.group)), r.id == s.oop))
         .collect();
     let ip_ids: Vec<&'static str> = ip_roles.iter().map(|r| r.id).collect();
     let oop_ids: Vec<&'static str> = oop_roles.iter().map(|r| r.id).collect();
@@ -1056,7 +1059,8 @@ fn render_slot_editor(
                 format!("{} ({})", l(lang, "Papel com bola", "In-possession role"), group_name(a.group, lang)),
                 select_menu(
                     ("an-role-ip", i),
-                    ri.map(&role_label).unwrap_or_else(|| s.ip.clone()),
+                    ri.map(|r| role_label(r, a.group))
+                        .unwrap_or_else(|| s.ip.clone()),
                     ip_items,
                     entity,
                     move |ix, this, cx| {
@@ -1072,7 +1076,8 @@ fn render_slot_editor(
                 format!("{} ({})", l(lang, "Papel sem bola", "Out-of-possession role"), group_name(b.group, lang)),
                 select_menu(
                     ("an-role-oop", i),
-                    ro.map(&role_label).unwrap_or_else(|| s.oop.clone()),
+                    ro.map(|r| role_label(r, b.group))
+                        .unwrap_or_else(|| s.oop.clone()),
                     oop_items,
                     entity,
                     move |ix, this, cx| {
@@ -1133,8 +1138,8 @@ fn render_slot_editor(
 
     // Suitability and best IP roles for this player here.
     if let Some(p) = player {
-        let sc = slot_score(p, t, s);
-        let best = best_roles_for_player(p, a.group, Phase::Ip, Some(&a.code), a.wide_cb, 3);
+        let sc = slot_score(p, t, s, fit_mode);
+        let best = best_roles_for_player(p, a.group, Phase::Ip, Some(&a.code), a.wide_cb, 3, fit_mode);
         let best_txt: Vec<String> = best
             .iter()
             .filter_map(|c| role_by_id(c.role_id).map(|r| format!("{} {}", role_name(r, lang), c.score)))

@@ -8,23 +8,66 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Fixed colors of the browser build's "Dark Paper" skin (`src/styles.css`) that the theme
-/// has no slot for. Theme-dependent colors come from `cx.theme()` (`fm27.json`): `primary`
-/// (accent red), `secondary` (panel), `muted` (panel2), `border` (line), `success` / `warning` /
-/// `danger` / `info` (good / warn / crit / info).
+/// Fixed palette colors that the theme (`assets/themes/fm27.json`) has no slot for.
+/// Theme-dependent colors come from `cx.theme()`: `primary` (accent red), `secondary` (panel),
+/// `muted` (panel2), `border` (line), `success` / `warning` / `danger` / `info`.
 pub mod pal {
     /// Club-colored top bar (`--bar`).
     pub const BAR: u32 = 0xb3131d;
     pub const BAR_INK: u32 = 0xffffff;
+    pub const WHITE: u32 = 0xffffff;
+    pub const BLACK: u32 = 0x000000;
     pub const GOOD: u32 = 0x52b25a;
     pub const WARN: u32 = 0xe3a83f;
     pub const CRIT: u32 = 0xe5553f;
     pub const INFO: u32 = 0xb8ab92;
-    /// FM attribute tiers (`--att-hi` / `--att-mid`).
+    /// FM attribute tiers (`--att-hi` / `--att-mid` / average / low).
     pub const ATT_HI: u32 = 0x2f9e4f;
     pub const ATT_MID: u32 = 0xc9a227;
+    pub const ATT_AVG: u32 = 0xa69e90;
+    pub const ATT_LOW: u32 = 0x6c6558;
+    /// Fallback color for unparseable CSS color hints.
+    pub const CSS_FALLBACK: u32 = 0x94a3b8;
+    /// Toast accent colors.
+    pub const TOAST_OK: u32 = 0x16a34a;
+    pub const TOAST_WARN: u32 = 0xd97706;
+    pub const TOAST_ERR: u32 = 0xdc2626;
     /// Connected-status dot in the top bar.
     pub const DOT_OK: u32 = 0x8ef0a4;
+
+    /// Pitch grass, kit tokens, ball, and highlight colors for canvas diagrams.
+    pub mod pitch {
+        pub const GRASS: u32 = 0x2c5a36;
+        pub const GRASS_STRIPE: u32 = 0x275131;
+        pub const IP_TOKEN: u32 = 0x0b5d3a;
+        pub const IP_ANIM: u32 = 0x135737;
+        pub const IP_ANIM_FOCUS: u32 = 0x0f8a52;
+        pub const OOP_TOKEN: u32 = 0x1e3a5f;
+        pub const OOP_SHIFT: u32 = 0x3d4a5a;
+        pub const OOP_ANIM: u32 = 0x1d416b;
+        pub const OOP_ANIM_FOCUS: u32 = 0x2563eb;
+        pub const GK_TOKEN: u32 = 0x3c3f46;
+        pub const GK_ANIM: u32 = 0x464a52;
+        pub const GK_RIM: u32 = 0xfacc15;
+        pub const SP_BLUE: u32 = 0x2d5f8f;
+        pub const SP_GOLD: u32 = 0xb7791f;
+        pub const SELECT_RING: u32 = 0xffe680;
+        pub const FOCUS_GOLD: u32 = 0xffe27a;
+        pub const SHOT_ORANGE: u32 = 0xff9b42;
+        pub const BALL_OUTLINE: u32 = 0x111111;
+        pub const BALL_PATCH: u32 = 0x1f2937;
+    }
+
+    /// Role-synergy link colors on the synergy pitch map.
+    pub mod synergy {
+        pub const BUILD: u32 = 0x14b8a6;
+        pub const CHAIN: u32 = 0x22c55e;
+        pub const CROSS: u32 = 0x3b82f6;
+        pub const FRONT: u32 = 0xd97706;
+        pub const FLANK: u32 = 0xa855f7;
+        pub const PRESS: u32 = 0xef4444;
+        pub const COUNTER: u32 = 0xf59e0b;
+    }
 }
 
 /// Condensed heading face of the browser build (`--font-head`): Bahnschrift on Windows,
@@ -223,9 +266,9 @@ pub fn attr_color(val: f32) -> Hsla {
     } else if val >= 13.0 {
         rgb(pal::ATT_MID).into()
     } else if val >= 10.0 {
-        rgb(0xa69e90).into()
+        rgb(pal::ATT_AVG).into()
     } else {
-        rgb(0x6c6558).into()
+        rgb(pal::ATT_LOW).into()
     }
 }
 
@@ -258,7 +301,7 @@ pub fn parse_css_color(s: &str) -> Hsla {
             return rgba_f32(r, g, b, a);
         }
     }
-    rgb(0x94a3b8).into()
+    rgb(pal::CSS_FALLBACK).into()
 }
 
 /// Converts normalized `r, g, b, a` (`0.0..=1.0`) into `Hsla`.
@@ -351,32 +394,34 @@ pub fn paint_ellipse_fill(
     }
 }
 
+/// Geometry and stroke options for [`paint_arc_stroke`].
+pub struct ArcStroke<'a> {
+    pub center: Point<Pixels>,
+    pub radius: f32,
+    pub start_rad: f32,
+    pub end_rad: f32,
+    pub width: f32,
+    pub color: Hsla,
+    pub dash: Option<&'a [Pixels]>,
+    pub segments: usize,
+}
+
 /// Paints a stroked circular arc (`start_rad..=end_rad`, clockwise in screen coords).
-pub fn paint_arc_stroke(
-    window: &mut Window,
-    center: Point<Pixels>,
-    radius: f32,
-    start_rad: f32,
-    end_rad: f32,
-    width: f32,
-    color: Hsla,
-    dash: Option<&[Pixels]>,
-    segments: usize,
-) {
-    if radius <= 0.1 || width <= 0.05 {
+pub fn paint_arc_stroke(window: &mut Window, arc: ArcStroke<'_>) {
+    if arc.radius <= 0.1 || arc.width <= 0.05 {
         return;
     }
-    let steps = segments.max(8);
-    let mut pb = PathBuilder::stroke(px(width));
-    if let Some(d) = dash {
+    let steps = arc.segments.max(8);
+    let mut pb = PathBuilder::stroke(px(arc.width));
+    if let Some(d) = arc.dash {
         pb = pb.dash_array(d);
     }
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let a = start_rad + (end_rad - start_rad) * t;
+        let a = arc.start_rad + (arc.end_rad - arc.start_rad) * t;
         let p = point(
-            center.x + px(a.cos() * radius),
-            center.y + px(a.sin() * radius),
+            arc.center.x + px(a.cos() * arc.radius),
+            arc.center.y + px(a.sin() * arc.radius),
         );
         if i == 0 {
             pb.move_to(p);
@@ -385,7 +430,7 @@ pub fn paint_arc_stroke(
         }
     }
     if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
+        window.paint_path(path, arc.color);
     }
 }
 
@@ -514,17 +559,26 @@ pub fn paint_centered_text(
     let _ = line.paint(origin, fs * 1.25, TextAlign::Left, None, window, cx);
 }
 
+/// Options for [`paint_canvas_pill`].
+pub struct CanvasPill<'a> {
+    pub bounds: Bounds<Pixels>,
+    pub text: &'a str,
+    pub center: Point<Pixels>,
+    pub fg: Hsla,
+    pub bg: Hsla,
+    pub font_size: f32,
+}
+
 /// Paints a rounded dark pill badge with centered text inside a canvas (clamped to `bounds`).
-pub fn paint_canvas_pill(
-    window: &mut Window,
-    cx: &mut App,
-    bounds: Bounds<Pixels>,
-    text: &str,
-    center: Point<Pixels>,
-    fg: Hsla,
-    bg: Hsla,
-    font_size: f32,
-) {
+pub fn paint_canvas_pill(window: &mut Window, cx: &mut App, pill: CanvasPill<'_>) {
+    let CanvasPill {
+        bounds,
+        text,
+        center,
+        fg,
+        bg,
+        font_size,
+    } = pill;
     if text.is_empty() {
         return;
     }
@@ -591,19 +645,33 @@ pub fn score_ring(score: u8, size_px: f32, cx: &App) -> impl IntoElement {
                     let stroke = (size_px * 0.11).max(4.0);
                     let r = (size_px * 0.5 - stroke * 0.7).max(6.0);
 
-                    paint_arc_stroke(window, center, r, 0.0, TAU, stroke, track, None, 40);
+                    paint_arc_stroke(
+                        window,
+                        ArcStroke {
+                            center,
+                            radius: r,
+                            start_rad: 0.0,
+                            end_rad: TAU,
+                            width: stroke,
+                            color: track,
+                            dash: None,
+                            segments: 40,
+                        },
+                    );
                     if clamped > 0 {
                         let sweep = TAU * (clamped as f32 / 100.0);
                         paint_arc_stroke(
                             window,
-                            center,
-                            r,
-                            -FRAC_PI_2,
-                            -FRAC_PI_2 + sweep,
-                            stroke,
-                            fg,
-                            None,
-                            40,
+                            ArcStroke {
+                                center,
+                                radius: r,
+                                start_rad: -FRAC_PI_2,
+                                end_rad: -FRAC_PI_2 + sweep,
+                                width: stroke,
+                                color: fg,
+                                dash: None,
+                                segments: 40,
+                            },
                         );
                     }
                     paint_centered_text(
@@ -910,9 +978,9 @@ where
 {
     let theme = cx.theme();
     let accent: Hsla = match toast.kind {
-        ToastKind::Success => rgb(0x16a34a).into(),
-        ToastKind::Warn => rgb(0xd97706).into(),
-        ToastKind::Error => rgb(0xdc2626).into(),
+        ToastKind::Success => rgb(pal::TOAST_OK).into(),
+        ToastKind::Warn => rgb(pal::TOAST_WARN).into(),
+        ToastKind::Error => rgb(pal::TOAST_ERR).into(),
         ToastKind::Info => theme.primary,
     };
 

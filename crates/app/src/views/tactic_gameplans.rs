@@ -73,6 +73,19 @@ fn format_plan_clipboard(plan: &GamePlan, lang: Lang) -> String {
             out.push(format!("  {} ({}): {}", o.player, o.code, o.ois.join(", ")));
         }
     }
+    if !plan.tweaks.is_empty() {
+        out.push(String::new());
+        out.push(
+            lang.pick("Ajustes Táticos:", "Tactical Tweaks:")
+                .to_string(),
+        );
+        for tw in &plan.tweaks {
+            out.push(format!("  {} ({})", tw.name, tw.why));
+            for line in &tw.effect {
+                out.push(format!("    {line}"));
+            }
+        }
+    }
     out.join("\n")
 }
 
@@ -86,6 +99,7 @@ pub fn render_gameplans(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         &app.state.squad,
         kind,
         &app.state.opponent,
+        app.state.fit_mode,
         lang,
     );
 
@@ -462,15 +476,19 @@ pub fn render_gameplans(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                     .text_xs()
                     .font_semibold()
                     .text_color(theme.foreground)
-                    .child("Tactical Tweaks"),
+                    .child(lang.pick("Ajustes Táticos", "Tactical Tweaks")),
             );
-        for (name, why) in &plan.tweaks {
-            tw = tw.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("• {} — {}", name, why)),
-            );
+        for tweak in &plan.tweaks {
+            let mut item = div()
+                .v_flex()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("• {} — {}", tweak.name, tweak.why));
+            for line in &tweak.effect {
+                item = item.child(div().pl_3().child(format!("✓ {line}")));
+            }
+            item = item.child(div().pl_3().italic().child(tweak.when.clone()));
+            tw = tw.child(item);
         }
         left = left.child(tw);
     }

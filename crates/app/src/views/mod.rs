@@ -1,5 +1,6 @@
 //! Application views wired to `AppState`, `ta-core`, and `ta-backend`.
 
+pub mod bridge_runner;
 pub mod fm_bridge_ui;
 pub mod generator;
 pub mod home;

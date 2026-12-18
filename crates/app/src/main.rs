@@ -8,9 +8,12 @@
 //! - Screens in `views/`: Home, My Team (Squad, Best XI, Generator, Opponent), Scouting,
 //!   Tactic (Analyse, Animated Pitch, Game States, Set Pieces, FM27 Sheet, Import), Training, Settings
 
+mod render_cache;
 mod state;
 mod views;
 mod widgets;
+
+use crate::render_cache::RenderCache;
 
 use crate::state::{
     bind_global_keys, non_empty, AppState, BackendBridgeTransport, NavSection, ReadSaveNow,
@@ -52,7 +55,6 @@ use ta_backend::{
     plugin_status, scout_db_cache_key, SaveDb, SaveExport,
 };
 use ta_core::live::sim_model::sim_model;
-use ta_core::live::FmbClient;
 use ta_core::engine::parsers::majority_club;
 use ta_core::planning::parse_scout_db;
 use ta_core::types::{Lang, Player};
@@ -77,6 +79,7 @@ pub struct ArchitectApp {
     pub sheet_ui: SheetViewState,
     pub setpiece_ui: SetPiecesViewState,
     pub training_ui: TrainingViewState,
+    pub cache: RenderCache,
     focus_handle: FocusHandle,
 }
 
@@ -123,6 +126,7 @@ impl ArchitectApp {
             sheet_ui: SheetViewState::default(),
             setpiece_ui: SetPiecesViewState::default(),
             training_ui: TrainingViewState::default(),
+            cache: RenderCache::default(),
             focus_handle,
         }
     }
@@ -361,7 +365,23 @@ impl ArchitectApp {
                         );
                     }
                     Err(err) => {
-                        this.state.set_toast(err, ToastKind::Error);
+                        let lang = this.state.lang;
+                        let msg = match err {
+                            ta_backend::PluginError::FmDirNotFound => lang
+                                .pick("Não encontrei a pasta do FM27", "FM27 installation folder not found")
+                                .to_string(),
+                            ta_backend::PluginError::BepInExMissing => lang
+                                .pick("O BepInEx não está instalado no FM27", "BepInEx is not installed in FM27")
+                                .to_string(),
+                            ta_backend::PluginError::PluginInUse => lang
+                                .pick(
+                                    "Feche o FM27 e tente outra vez (o plugin está em uso)",
+                                    "Close FM27 and try again (the plugin DLL is in use)",
+                                )
+                                .to_string(),
+                            ta_backend::PluginError::Io(e) => e.to_string(),
+                        };
+                        this.state.set_toast(msg, ToastKind::Error);
                     }
                 }
                 cx.notify();
@@ -382,7 +402,7 @@ impl ArchitectApp {
         cx.spawn(async move |this, cx| {
             let status = cx
                 .background_executor()
-                .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).status(true) })
+                .spawn(async move { BackendBridgeTransport::client(lang).status(true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.state.clear_busy();
@@ -414,7 +434,7 @@ impl ArchitectApp {
     /// so the "… in FM" buttons reflect whether FM and the plugin are up.
     pub fn start_bridge_status_poll(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
-            if this.update(cx, |this, cx| spawn_refresh_bridge_status(this, cx)).is_err() {
+            if this.update(cx, spawn_refresh_bridge_status).is_err() {
                 break;
             }
             cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
@@ -439,6 +459,7 @@ impl ArchitectApp {
                     Ok(msg) => {
                         self.state.apply_theme(Some(window), cx);
                         self.settings_inputs.sync_from_state(self, window, cx);
+                        self.training_ui.live_te = None;
                         self.state.set_toast(msg, ToastKind::Success);
                     }
                     Err(err) => self.state.set_toast(err, ToastKind::Error),
@@ -482,7 +503,7 @@ impl ArchitectApp {
         let lang = self.state.lang;
         let ink: Hsla = rgb(pal::BAR_INK).into();
         let ink_soft = with_alpha(ink, 0.86);
-        let shade = |a: f32| -> Hsla { with_alpha(rgb(0x000000).into(), a) };
+        let shade = |a: f32| -> Hsla { with_alpha(rgb(pal::BLACK).into(), a) };
         let compact = self.state.nav_compact || width < 760.0;
         let show_status_labels = width >= 1560.0;
         let show_brand_label = width >= 1366.0;
@@ -1012,7 +1033,7 @@ mod tests {
             assert_eq!(screens.len(), 14);
             for squad in [false, true] {
                 for &(section, team_tab, tactic_tab) in &screens {
-                    cx.update_window(handle.into(), |_, window, cx| {
+                    cx.update_window(handle, |_, window, cx| {
                         app.update(cx, |app, cx| {
                             if squad && app.state.squad.is_empty() {
                                 load_sample_squad(app, cx);
@@ -1035,7 +1056,7 @@ mod tests {
             }
             // Apply-in-FM popup phases (state set directly: no bridge connection is opened).
             for phase in 0..3 {
-                cx.update_window(handle.into(), |_, window, cx| {
+                cx.update_window(handle, |_, window, cx| {
                     app.update(cx, |app, cx| {
                         app.section = NavSection::Tactic;
                         app.tactic_tab = TacticTab::SetPieces;
@@ -1043,6 +1064,7 @@ mod tests {
                             &app.state.tactic,
                             &app.state.squad,
                             &app.state.opponent,
+                            app.state.fit_mode,
                             lang,
                         )
                         .expect("set-piece plan with the sample squad");
@@ -1064,7 +1086,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{lang:?} apply popup phase {phase}: {e}"));
             }
             // Scouting with a loaded DB: the Scout in FM modal in every preset and state.
-            cx.update_window(handle.into(), |_, window, cx| {
+            cx.update_window(handle, |_, window, cx| {
                 app.update(cx, |app, cx| {
                     if app.state.squad.is_empty() {
                         load_sample_squad(app, cx);
@@ -1211,6 +1233,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(target_os = "macos")]
     fn screen_list() -> Vec<(String, NavSection, Option<TeamTab>, Option<TacticTab>)> {
         let mut v = vec![("home".to_string(), NavSection::Home, None, None)];
         v.extend(TeamTab::ALL.iter().map(|t| (format!("team-{t:?}"), NavSection::Team, Some(*t), None)));

@@ -6,12 +6,26 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+/// Typed errors returned by [`plugin_install`].
+#[derive(Debug, Error)]
+pub enum PluginError {
+    #[error("FM27 installation folder not found")]
+    FmDirNotFound,
+    #[error("BepInEx is not installed in FM27")]
+    BepInExMissing,
+    #[error("Close FM27 and try again (the plugin DLL is in use)")]
+    PluginInUse,
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
 
 /// Embedded pre-compiled C# BepInEx plugin DLL (built on Windows + FM27 interop).
 pub const PLUGIN_DLL: &[u8] = include_bytes!("../../../bridge/dist/TacticalBibleBridge.dll");
 
 /// Must stay in sync with `Plugin.Version` in `bridge/TacticalBibleBridge/Plugin.cs`.
-pub const PLUGIN_VERSION: &str = "0.4.3";
+pub const PLUGIN_VERSION: &str = "0.4.5";
 
 /// Installation status of the BepInEx bridge plugin inside FM27.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,20 +124,20 @@ pub fn plugin_status(custom_dir: Option<&str>) -> PluginStatus {
 
 /// Installs or updates the embedded `TacticalBibleBridge.dll` into `BepInEx/plugins/TacticalBibleBridge/`.
 /// FM27 must be closed on Windows (otherwise the OS locks the DLL).
-pub fn plugin_install(custom_dir: Option<&str>) -> Result<PluginStatus, String> {
-    let fm = fm_dir(custom_dir).ok_or_else(|| "Não encontrei a pasta do FM27".to_string())?;
+pub fn plugin_install(custom_dir: Option<&str>) -> Result<PluginStatus, PluginError> {
+    let fm = fm_dir(custom_dir).ok_or(PluginError::FmDirNotFound)?;
     if !fm.join("BepInEx").join("core").is_dir() {
-        return Err("O BepInEx não está instalado no FM27".into());
+        return Err(PluginError::BepInExMissing);
     }
     let dest = plugin_path(&fm);
     if let Some(dir) = dest.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir)?;
     }
     fs::write(&dest, PLUGIN_DLL).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) {
-            "Feche o FM27 e tente outra vez (o plugin está em uso)".to_string()
+            PluginError::PluginInUse
         } else {
-            e.to_string()
+            PluginError::Io(e)
         }
     })?;
     Ok(plugin_status_of(Some(fm)))

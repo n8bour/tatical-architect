@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn unmet_thresholds_are_reported() {
-        let weak = vec![
+        let weak = [
             player(1, "DC", &[(Attr::Jum, 10.0), (Attr::Hea, 14.0)]),
             player(2, "MC", &[(Attr::Cor, 9.0)]),
             player(3, "MC", &[(Attr::Pac, 9.0)]),

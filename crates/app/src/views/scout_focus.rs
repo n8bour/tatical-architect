@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ta_core::engine::slot_score;
-use ta_core::live::fmbridge::{FmbClient, FmbIds};
+use ta_core::live::fmbridge::FmbIds;
 use ta_core::planning::{scout_presets, weak_spots};
 use ta_core::types::{
     BridgeFocusArea, BridgeFocusItem, BridgeFocusRequest, Lang, Player, PosGroup, ScoutDb,
@@ -86,8 +86,8 @@ pub fn stars_for_ca(ca: u16) -> f32 {
 
 /// Starter slots with the weakest cover: the tactic's urgent weak spots, else the two lowest
 /// scored XI slots. Slot codes are the tactic's IP codes, weakest first.
-pub fn weakest_slot_codes(t: &Tactic, squad: &[Player]) -> Vec<String> {
-    let weak = weak_spots(t, squad);
+pub fn weakest_slot_codes(t: &Tactic, squad: &[Player], fit_mode: ta_core::types::FitMode) -> Vec<String> {
+    let weak = weak_spots(t, squad, fit_mode);
     if !weak.is_empty() {
         return weak.into_iter().map(|w| w.code).collect();
     }
@@ -97,7 +97,7 @@ pub fn weakest_slot_codes(t: &Tactic, squad: &[Player]) -> Vec<String> {
         .iter()
         .filter_map(|s| {
             let p = pm.get(s.pid.as_deref()?)?;
-            Some((slot_score(*p, t, s), s.ip_code.as_str()))
+            Some((slot_score(*p, t, s, fit_mode), s.ip_code.as_str()))
         })
         .collect();
     scored.sort();
@@ -629,7 +629,7 @@ pub fn apply_preset(
         (ctx.xi_ca, search_name)
     };
     let weak: Vec<&'static str> = if has_xi(app) {
-        let codes = weakest_slot_codes(&app.state.tactic, &app.state.squad);
+        let codes = weakest_slot_codes(&app.state.tactic, &app.state.squad, app.state.fit_mode);
         pitch_codes(&app.state.tactic, Some(&codes), false)
     } else {
         Vec::new()
@@ -693,7 +693,7 @@ fn set_name_input(app: &ArchitectApp, name: &str, window: &mut Window, cx: &mut 
 // ============================================================================
 
 fn fetch_focus_list(lang: Lang) -> Result<Vec<BridgeFocusItem>, String> {
-    let mut client = FmbClient::new(BackendBridgeTransport, lang);
+    let mut client = BackendBridgeTransport::client(lang);
     let ctx = client.context().map_err(|e| e.to_string())?;
     client.focus_list(ctx).map_err(|e| e.to_string())
 }
@@ -705,7 +705,7 @@ fn spawn_open_fetch(app: &mut ArchitectApp, gen: u64, missing: Vec<i32>, cx: &mu
     cx.spawn(async move |this, cx| {
         let catalog = cx
             .background_executor()
-            .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).area_catalog() })
+            .spawn(async move { BackendBridgeTransport::client(lang).area_catalog() })
             .await
             .map_err(|e| e.to_string());
         let failed = catalog.as_ref().err().cloned();
@@ -731,7 +731,7 @@ fn spawn_open_fetch(app: &mut ArchitectApp, gen: u64, missing: Vec<i32>, cx: &mu
         if !missing.is_empty() {
             let names = cx
                 .background_executor()
-                .spawn(async move { FmbClient::new(BackendBridgeTransport, lang).nation_names(&missing) })
+                .spawn(async move { BackendBridgeTransport::client(lang).nation_names(&missing) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let (Ok(names), Some(db)) = (names, &mut this.state.scout_db) {
@@ -805,7 +805,7 @@ fn spawn_delete_focus(app: &mut ArchitectApp, id: i64, cx: &mut Context<Architec
         let res = cx
             .background_executor()
             .spawn(async move {
-                FmbClient::new(BackendBridgeTransport, lang)
+                BackendBridgeTransport::client(lang)
                     .delete_focus(id)
                     .map_err(|e| e.to_string())?;
                 fetch_focus_list(lang)
@@ -849,7 +849,7 @@ fn spawn_create(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                     }
                 }
                 let _done = DoneGuard(done);
-                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let mut client = BackendBridgeTransport::client(lang);
                 let res = client.create_focus(&req, |s| {
                     if let Ok(mut v) = steps.lock() {
                         v.push(s.to_string());
@@ -1205,7 +1205,7 @@ pub fn render_focus_modal(
                         .label(lang.pick("Posições mais fracas", "Weakest slots"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let oop = this.scout_ui.focus_modal.as_ref().is_some_and(|m| m.oop);
-                            let weak = weakest_slot_codes(&this.state.tactic, &this.state.squad);
+                            let weak = weakest_slot_codes(&this.state.tactic, &this.state.squad, this.state.fit_mode);
                             let codes = pitch_codes(&this.state.tactic, Some(&weak), oop);
                             edit(this, cx, |m| m.set_positions(&codes));
                         })),

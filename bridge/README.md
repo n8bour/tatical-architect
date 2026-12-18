@@ -70,6 +70,8 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
 | `fmb fixture` | which `TeamReference` property holds the next fixture |
 | `fmb training coaches` / `rest` / `mentoring` / `calendar` | inspect live coaching staff, rest/condition rules, active mentoring group IDs, or weekly calendar (`READAT auto` with overview fallback) |
+| `fmb training friendlies [--count N] [--gap D]` | suggest N friendly days (1–8, at least D days apart, 2–10) to book by hand, from the scanned fixtures (read-only). Booking itself isn't automated: FM's Arrange Friendly dialog keeps the date in its own picker, and writing `ArrangeFriendlyReference|1131498817` (WRITE, WRITEUI or as an event) doesn't move it (tested on FM27 27.2.1 on a throwaway save) |
+| `fmb training effectiveness` | print FM27's Tactical Effectiveness report for the active tactic: overall, the four areas, Tactical Complexity, the eight Tactical Understanding areas and staff feedback (read-only) |
 | `fmb training schedules` / `season-scan` | list FM27 built-in & custom training schedules, or scan season months, fixtures, and week modes |
 | `fmb training rest-set T0 T1 T2 T3 T4` **writes** | set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) |
 | `fmb training coach-assign INTERNAL_ID CAT_ID` / `coach-unassign …` **writes** | assign or unassign one coach (by internal ID) on coaching category `0..=8` |
@@ -77,8 +79,9 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb training focus` / `oop` / `intensity PERSON_ID ID LABEL` **writes** | set a player's Additional Focus, OOP role training, or training intensity (`-1` Auto, `0` Half, `1` Normal, `2` Double, `9` No pitch/gym) |
 | `fmb training mentoring-create NAME PERSON_IDS…` / `mentoring-delete ID` **writes** | create a mentoring group (3+ FM `person_id`s) or delete an existing group by ID |
 | `fmb training calendar-set DATE SLOT CUR_ID NEW_ID` **writes** | replace one calendar slot session for `YYYY-MM-DD` (begin → select/confirm → commit + read-back retry) |
-| `fmb training week-schedule MONDAY UID` **writes** | apply a built-in or custom FM27 schedule (by UID) to the week starting `YYYY-MM-DD` |
-| `fmb training season-apply [--preseason UID] [--no-match UID] [--one-match UID] [--two-matches UID]` **writes** | plan and apply FM27 weekly schedules across all scanned season weeks by fixture density |
+| `fmb training weeks DATE [--count N] [--youth]` | read N training weeks from the week of `DATE` through the bindings tree (editable/locked, schedule id and name, manager/staff control; plugin `0.4.4+`); `--youth` reads the club's youth team |
+| `fmb training week-schedule MONDAY UID [--youth]` **writes** | apply a built-in or custom FM27 schedule (by UID) to the week starting `YYYY-MM-DD`, skipping it if locked or already set, and read it back; `--youth` targets the youth team, including weeks delegated to youth staff (FM applies the schedule and keeps the staff in charge). If a custom and a built-in schedule share the UID, the first one listed wins |
+| `fmb training season-apply [--preseason UID] [--no-match UID] [--one-match UID] [--two-matches UID] [--youth]` **writes** | plan and apply FM27 weekly schedules across all scanned season weeks by fixture density (Freedom78 schedules win when loaded), with the same skip and read-back rules; `--youth` targets the youth team, including weeks delegated to youth staff |
 | `fmb training import-fmf [--dir DIR] [NAME …]` **writes** | batch-import `.fmf` custom training schedules from FM27's open *Training › Schedules › Custom › Load* popup or automatically via disk scan of FM27's `schedules/` folder (`--dir` overrides; skips directories and already-loaded custom schedules; optional case-insensitive substring filters; requires plugin `0.4.3+`) |
 
 **`enumerate` prerequisites.** These commands read FM's own screen text from the plugin's channel log, `%APPDATA%\FM27TacticalBible\bridge_seq.txt`
@@ -117,14 +120,19 @@ Environment: `FMB_PORT`, `FMB_SEQ_LOG`, and `FMB_NO_SETTLE=1` (skips the pauses 
 Diagnostics (0.3+): `READAT <parentHex|auto> …` (read under FM's own screen node) · `TAP [filter]` · `TAPON <types>` ·
 `UIKEYS [filter]` · `WRITEUI type|-|prop <json>` · `SEQ 0|1` (full channel log to `bridge_seq.txt`) · experimental (0.4.1):
 `DATAHOOK 1`, `DATA [filter]`, `SETDATA <index:version> <json>` · (0.4.3+): `ECHO`, plus `SI.Core.DateTime` and
-`SI.Core.SmallMessage` (`"b64:"`) serialization for `.fmf` file entries. Full list at the top of `Plugin.cs`.
+`SI.Core.SmallMessage` (`"b64:"`) serialization for `.fmf` file entries · (0.4.4+): `TREE <json>` (reads the bindings tree
+through own context nodes, no FM screen needed) · (0.4.5+): split into `Plugin.cs`, `Protocol.cs`, `Server.cs`,
+`TreeReader.cs`, `Patches.cs`; fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race and replaced per-write
+`Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()` (verified live on FM27 `27.2.1.2536568`:
+read-only `status`/`training effectiveness`/`schedules`/`weeks`, plus `training week-schedule` write and restore on a test save).
+Full list at the top of `Plugin.cs`.
 
 ## After an FM27 patch
 1. Launch FM; check `BepInEx\LogOutput.log` and `bridge.log` — the plugin must load.
 2. Settings › Integrations › *Check connection* → "connected", FM version shown.
 3. On a **test save**: *Place my XI in FM* and compare with the game's tactic screen.
 4. If it fails: send `EVENTS`, do the action by hand in FM, compare the ids FM sent with `FmbIds` in
-   `crates/core/src/live/fmbridge.rs` (every event/property/key id lives there) and update them.
+   `crates/core/src/live/fmbridge/ids.rs` (every event/property/key id lives there) and update them.
 
 ## Capturing a new action
 Settings › Integrations › Tactical Bible Bridge › **Record an action in FM** → change *one* option by hand in FM →
@@ -233,7 +241,7 @@ visible attributes in 5 lists: physical `1095920457`, technical `1198541656`, se
 goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-independent attribute id `1095398731.1768169504`, 0–46).
 30 players (330 properties) read in ~450 ms; preserves `fmsave`-only extras (CA/PA, personality, hidden attributes, contract) by `unique_id`.
 
-### Live targeted scouting refresh (`crates/core/src/live/fmbridge.rs`)
+### Live targeted scouting refresh (`crates/core/src/live/fmbridge/scouting.rs`)
 - **`FmbClient::read_persons(person_ids, default_club)`:** deduplicates non-zero FM `person_id`s in order, batch-reads the 11 core `PersonReference` properties above in one `READ` call, skips incomplete entries (empty name or fewer than 3 attributes), seeds the session `person_ids` cache (`unique_id -> person_id`), and returns `Vec<BridgeLivePerson>`.
 - **`FmbClient::refresh_players_by_uniq(targets, allow_search_lookup, say)`:** resolves each target's `unique_id` through the session `person_ids` cache first (seeded by `read_squad`, `next_opponent`, `find_person`, `read_persons`, and `seed_person_ids`) so warm refreshes issue zero `WRITE` commands. When `allow_search_lookup` is `true`, uncached targets fall back to `find_person` (`WRITE SearchReference` + `unique_id` confirmation); when `false`, uncached targets are returned in `missing` with `search_lookups = 0` and no writes. All resolved `person_id`s are then batch-fetched in one `read_persons` call and can be merged into `ScoutDb` via `merge_live_players_into_scout_db` (updating visible attributes, positions, age, height, foot, name, and club while keeping `fmsave`-only fields intact).
 
@@ -284,8 +292,29 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
   (app has no such instruction), Marking Target options.
 
+### Youth team schedules (verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026, on a throwaway save)
+Binding `team` to `@game.GameCurrentManagerClubTeam.Club.YouthTeam` (`FmbIds::TREE_YOUTH_TEAM`) in the week `TREE` makes
+`~Human.TrainingCalendar` resolve the youth team's calendar: the returned `CalendarReference` carries that team
+(`1415930221`) and the week shows the youth team's own schedule. Its control record names the youth coach
+(`1986096245 = False`, staff person in `1313885274`). Sending `CAL_EV_CONFIRM_SCHEDULE` with the manager-control record to
+that calendar set the U19s' week (read back with `fmb training weeks --youth`) and left the first team's weeks unchanged.
+The read-back still shows the youth staff in control. `Club.ReserveTeam` and similar names resolve to null; a B team is
+only reachable through `Club.Teams` (not used).
+
+### Tactical Effectiveness (read-only, verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026)
+`READ FM.UI.TeamTacticReference|<tactic_pairs>|1311855725` returns the report behind Tactics › Tactical Effectiveness
+(`FmbClient::read_tactical_effectiveness`, `fmb training effectiveness`). Every value sits at `<node>/1769485108/1298233430`
+(0–100): the root is the overall value; areas `1365450872` Next Match Info, `1865496643` Player Ability, `1949593395`
+Player Buy-In, `1467490370` Tactical Understanding. Inside Tactical Understanding: Tactical Complexity `829771887` and the
+eight areas Passing Style `1682337336`, Build Up `1346983500`, Chance Creation `1851221328`, In Possession Shape
+`1766019907`, Line of Engagement `1465214799`, Pressing Intensity `893544560`, Pressing Trap `1482045284`, Out Of
+Possession Shape `1127771733` (each carries code 13–20 in FM's session order under `944066665/825241632`). Feedback text
+is at `<area>/540165714/1952807028` and, for Tactical Understanding, `1835545161` / `1953919297`. The mapping was checked
+against the screen: each area's feedback text and factor count, the eight TU colours, and "dedicate more time to Build
+Up" pointing at the lowest area (39). Per-player values sit in list `926359584` (not read yet).
+
 ### Training (verified on FM27 27.2.1, plugin 0.4.2)
-All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
+All IDs live in `FmbIds` (`crates/core/src/live/fmbridge/ids.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
 
 - **Safety rule (`PlayerTrainingReference`):** **never send `PlayerTrainingReference` with `person_id <= 0` — it crashes FM27.** `FmbClient::validate_player_training_ctx` enforces `person_id > 0`, `team > 0`, and `manager > 0` before every read or `SENDJ`.
 - **Individual Training (`FM.UI.PlayerTrainingReference`, pair type `77`):**
@@ -303,8 +332,8 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised 
   Write assign event `1131895105` / unassign event `1817538425` (clear all `1885876307`) with `{1768842360: internal_id, 1667331175: cat_id}`.
 - **Mentoring Groups (`TeamTrainingReference` + `FM.UI.MentoringGroupReference`, pair type `65`):**
   Group pairs `825307168=65;<session>;1769566810=<team>;1835493732=<group_id>`.
-  Read active IDs via `TeamTrainingReference|2035896393` (list `1178874724`); name `1851878757` (plain JSON string), members `1919492167`, count `1668771444`.
-  Events: `TeamTrainingReference` delete `62` (`DynamicNumber` group ID, deleted in descending order), add `63` (`NullReference`); `MentoringGroupReference` edit members `64` (array of `PersonReference` refs, 3+ valid `person_id > 0`), rename `74` (`System.String`).
+  Read active IDs via `TeamTrainingReference|2035896393` (list `1178874724`), falling back to `UIKEYS MentoringGroupReference` filtered by team `1769566810` when `2035896393` returns `[]` (FM27 `27.2.1`); name `1851878757` (plain JSON string), members `1919492167`, count `1668771444`.
+  Events: `TeamTrainingReference` delete `62` (`DynamicNumber` group ID, deleted in descending order), add `63` (`NullReference`); `MentoringGroupReference` edit members requires `WRITE` to `1919492167` (`MG_PROP_MEMBERS`) **before** `SENDJ 64` (array of `PersonReference` refs, 3+ valid `person_id > 0`; verified live on FM27 `27.2.1.2536568`), rename `74` (`System.String`). `apply_mentoring_groups_with_map` updates existing slots in place (skipping matching slots), deletes extra existing groups in descending order, and creates any additional targets; `delete_all_mentoring_groups` deletes all active groups in descending order.
 - **Weekly Calendar (`FM.UI.CalendarReference`, pair type `9`, mode `825241632=1`):**
   Pairs `825241632=1;825307168=9;<session>;1214805357=<manager>;1415930221=<team>`.
   Read via `READAT auto FM.UI.CalendarReference|<pairs>|1129607749` (when Training › Calendar is open; day date `1131498817`, day name `2019977333`, slots `1764833643`, match flag `1232295529`; per slot: editable `1299866233`, slot idx `1382758229`, session id `1330735726`, session name `1781943364`, category `1111705668`, match team `1415930221`, slot kind `1332900694` `1001` = match, opponent `1668566864`), falling back to plain `READ` on the always-available 2-week overview `1769563753` (start date `1415080048`, 7 day keys `CAL_WEEK_DAY_KEYS`) when Training › Calendar is closed. Match-day detection avoids matching `"Match"` inside session names (such as *Match Prep* / *Match Review*) and instead uses `1232295529`, `slot_kind == 1001`, non-null opponent `1668566864`, match team `1415930221`, or uneditable non-session slots.
@@ -312,20 +341,23 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised 
 - **Schedule Library & Whole-Week Apply (`FM.UI.CustomTrainingScheduleReference`, pair type `26`, + `CalendarReference` mode `1`):**
   Pairs `825307168=26;<session>;1214805357=<manager>;1415930221=<team>`. Read prop `2004448103` (`SCHED_PROP_ALL_LIST`) for all built-in and custom schedules (category header `1383036740`, children `876950356`, custom flag `1886745411`, built-in category `1953723504`, match variant `1953713495`, sub-variant `1953715785`, uid `1970170212`, description `1953719397`, name `1851878757`; skips action rows `"Delete Schedule"` / `"New Schedule"`).
   Apply a whole native FM schedule to any Monday `YYYY-MM-DD` with a single event `1632595570` (`CAL_EV_CONFIRM_SCHEDULE`) on `CalendarReference` mode `1` (`calendar_week_schedule_record`, using `CAL_KEY_DATE` `1131498817`, control `1832409396` → `1986096245` / `1313885274` / `-8388609`, null slot `1698255955`, descriptor `1702257780`).
+- **Training weeks for any date (`TREE`, plugin `0.4.4+`; paths from FM27AutoTraining by kase93, MIT; verified live on FM27 27.2.1 on 18 Dec 2026: `fmb training weeks` read Jul 2026–Mar 2027 including a locked week, and a season apply read back on the planned schedules):**
+  `FmbClient::read_training_weeks` builds one context node per Monday: `Human` = `@game.GameCurrentManager`, `team` = `@game.GameCurrentManagerClubTeam.Club.MainTeam`, `Date` = the Monday, `calendar` = `~Human.TrainingCalendar`, plus the `FmbIds::TREE_WEEK_BINDS` context FM needs before it exposes the control record. It reads `calendar.TrainingScheduleWeek` (null past the plannable horizon) and its `WeekStartDate`, `CanEditTrainingSchedule`, `TrainingScheduleID`, `TrainingScheduleName`, plus `Human.TrainingCalendar.GeneralTrainingHumanControlled` and the `calendar` reference (8 weeks per call, 4 s materialisation wait).
+  `apply_native_weeks` (season apply, single-week apply, `fmb training week-schedule`) uses it: weeks past the horizon are skipped, locked weeks (`CanEditTrainingSchedule = false`) and weeks already on the schedule (same UID or name) are left alone, weeks with training delegated to staff (`1986096245 = false`) are reported. The rest get `CAL_EV_CONFIRM_SCHEDULE` sent to the calendar reference the tree returned, with FM's own control record (the recorded default if the plugin cannot rebuild it). Every week is then read back; unconfirmed weeks are resent once and reported as `expected "X", found "Y"`.
 - **Batch `.fmf` Custom Schedule Import (`FM.UI.ApplicationReference`, pair type `5`, plugin `0.4.3+`):**
   With *Training › Schedules › Custom › Load* open in FM27, `READAT auto FM.UI.ApplicationReference|825307168=5|1383756653` (`APP_PROP_FILE_LIST`) returns the visible `SI.Bindable.DynamicReference` file entries (`542196834` `System.Boolean` directory flag — directories skipped, `1131498817` `SI.Core.DateTime`, `840966176` `SI.Core.SmallMessage` `"b64:"`, `1851878758` stem name with `1684370275` / `1818715758` fallbacks, `1718052462` folder path). When the Load popup isn't open, `FmbClient::batch_import_fmf_schedules_with_fallback` automatically falls back to scanning FM27's `schedules/` folder on disk (`ta_backend::os::fm_schedules_dir` + `list_fmf_schedule_files`), synthesizing `SI.Bindable.DynamicReference` entries via `synthesize_fmf_file_entry`, priming the custom schedule loader (`SCHED_EV_BEGIN_CUSTOM` `1132029239` + `CAL_EV_CONFIRM_SCHEDULE` `1632595570` on `CustomTrainingScheduleReference`), and verifying via `read_fm_schedules` after the first import that the custom schedule count increased (aborting cleanly with an actionable prompt if FM27's loader isn't active yet). Each non-existing custom schedule is imported consecutively (`150 ms` spacing) via `SENDJ 1330932841 FM.UI.ApplicationReference 825307168=5 <json>` (`EventLoadAddOn` / `APP_EV_LOAD_ADDON`, payload `load_addon_schedule_record` with addon type `0`, `TeamReference`, and selected entry `1936487524`) without closing the Load popup (`FmbClient::batch_import_fmf_schedules` / `batch_import_fmf_schedules_with_fallback`, CLI `fmb training import-fmf [--dir DIR] [NAME …]`, and the UI's 1-click **Import All .fmf to FM** button in Training › Season Schedule Planner).
 - **Season Scan & Full-Season Fixtures (`CalendarReference` mode `0` + `TeamReference|1413904460`):**
   Season months list via `CalendarReference|825241632=0;825307168=9;<session>;1214805357=<manager>;1415930221=<team>` prop `1769027937` (`CAL_PROP_MONTHS`) alongside the 2-week overview `1769563753` for `current_date`.
   Fixtures via `READAT auto TeamReference|…=<my team>|1413904460` (`TEAM_FIXTURE_LIST` / `TFxL`, which yields all season matches when Schedule/Fixtures is open in FM27 and the next 10 otherwise), falling back to `CalendarReference` mode `0` prop `1129607749` (`CAL_GENERAL_KIND_FIRST_TEAM_MATCH = 0`). Each `FixtureReference` yields date `1717859429` (`FIXTURE_PROP_DATE`) and competition `1668246896` (`FIXTURE_PROP_COMP`, resolved via `CompReference|1851878757`).
 
-- **Client timing (`fmbridge.rs`, `bridge.rs`):** the TCP socket sets `TCP_NODELAY`. Fixed sleeps that waited for FM to apply an event are replaced by `FmbClient::poll_until` read-backs where the client already reads the result (move and role confirm, `apply_xi`, `create_tactic`, `find_person`, `create_focus`, calendar commit). Individual Training reads its three props in one batched `READ` and writes only the props that differ; rest intensity skips rules already live; mentoring skips the delete and recreate when the live groups already match by name and members.
+- **Client timing (`live/fmbridge/`, `bridge.rs`):** the TCP socket sets `TCP_NODELAY`. Fixed sleeps that waited for FM to apply an event are replaced by `FmbClient::poll_until` read-backs where the client already reads the result (move and role confirm, `apply_xi`, `create_tactic`, `find_person`, `create_focus`, calendar commit). Individual Training reads its three props in one batched `READ` and writes only the props that differ; rest intensity skips rules already live; mentoring skips the delete and recreate when the live groups already match by name and members.
 
 ## Rules (read before touching the bridge)
 - **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `createTactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.
 - Never patch SetData/AddData/SetTarget at plugin load (crashed FM before the main menu); `DATAHOOK 1` mid-game is fine.
 - `SEQ 1` logs to `bridge_seq.txt` at ~100 MB/min: turn it off (`SEQ 0`) when done; FM can stall past ~0.5–1.5 GB.
 - Don't touch the user's saves; ask before changing a real game; keep port 27029 and the Harmony ids unique.
-- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions are verified with the `fmb` tool (`cargo run -p ta-bridge`, see above); the native client is `crates/core/src/live/fmbridge.rs` (`FmbIds`).
+- BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions are verified with the `fmb` tool (`cargo run -p ta-bridge`, see above); the native client is `crates/core/src/live/fmbridge/` (`FmbIds` in `ids.rs`).
 
 ## Open gaps
 1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`fmb enumerate ti` / `fmb enumerate pi` show the technique).
