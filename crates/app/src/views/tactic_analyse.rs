@@ -520,6 +520,7 @@ pub fn render_tactic_analyse(
                         Ok(msg) => {
                             this.state.apply_theme(Some(window), cx);
                             this.settings_inputs.sync_from_state(this, window, cx);
+                            this.training_ui.live_te = None;
                             this.selected_slot = None;
                             sync_animated_pitch(this, cx);
                             this.state.set_toast(msg, ToastKind::Success);

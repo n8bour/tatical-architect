@@ -2757,6 +2757,24 @@ pub struct BridgeCoachEntry {
     pub categories: Vec<BridgeCoachCategory>,
 }
 
+/// FM27 Tactical Effectiveness for the active tactic (0–100 per value; `None` = not in the report), read live from the
+/// Tactical Effectiveness report (`FmbClient::read_tactical_effectiveness`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct LiveTacticalEffectiveness {
+    pub overall: u8,
+    pub tactical_understanding: u8,
+    pub player_ability: Option<u8>,
+    pub player_buy_in: Option<u8>,
+    pub next_match_info: Option<u8>,
+    /// Tactical Complexity (lower = simpler to learn).
+    pub complexity: Option<u8>,
+    /// Tactical Understanding areas by training-area key (`TRAINING_AREAS`); areas missing from
+    /// the report are omitted.
+    pub tu_areas: Vec<(&'static str, u8)>,
+    /// Staff feedback lines shown on the report.
+    pub feedback: Vec<String>,
+}
+
 /// Live FM27 coach assignments snapshot across coaching categories.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BridgeCoachAssignments {

@@ -70,6 +70,7 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb recruit [--name N] [--unique-id U] [--keep]` **writes** | find a person, shortlist, create a focus, read it back, delete it (`--keep` leaves it) |
 | `fmb fixture` | which `TeamReference` property holds the next fixture |
 | `fmb training coaches` / `rest` / `mentoring` / `calendar` | inspect live coaching staff, rest/condition rules, active mentoring group IDs, or weekly calendar (`READAT auto` with overview fallback) |
+| `fmb training effectiveness` | print FM27's Tactical Effectiveness report for the active tactic: overall, the four areas, Tactical Complexity, the eight Tactical Understanding areas and staff feedback (read-only) |
 | `fmb training schedules` / `season-scan` | list FM27 built-in & custom training schedules, or scan season months, fixtures, and week modes |
 | `fmb training rest-set T0 T1 T2 T3 T4` **writes** | set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) |
 | `fmb training coach-assign INTERNAL_ID CAT_ID` / `coach-unassign …` **writes** | assign or unassign one coach (by internal ID) on coaching category `0..=8` |
@@ -286,7 +287,19 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
   (app has no such instruction), Marking Target options.
 
-### Training (verified on FM27 27.2.1, plugin 0.4.2; week reads and whole-week apply re-verified with plugin 0.4.4)
+### Tactical Effectiveness (read-only, verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026)
+`READ FM.UI.TeamTacticReference|<tactic_pairs>|1311855725` returns the report behind Tactics › Tactical Effectiveness
+(`FmbClient::read_tactical_effectiveness`, `fmb training effectiveness`). Every value sits at `<node>/1769485108/1298233430`
+(0–100): the root is the overall value; areas `1365450872` Next Match Info, `1865496643` Player Ability, `1949593395`
+Player Buy-In, `1467490370` Tactical Understanding. Inside Tactical Understanding: Tactical Complexity `829771887` and the
+eight areas Passing Style `1682337336`, Build Up `1346983500`, Chance Creation `1851221328`, In Possession Shape
+`1766019907`, Line of Engagement `1465214799`, Pressing Intensity `893544560`, Pressing Trap `1482045284`, Out Of
+Possession Shape `1127771733` (each carries code 13–20 in FM's session order under `944066665/825241632`). Feedback text
+is at `<area>/540165714/1952807028` and, for Tactical Understanding, `1835545161` / `1953919297`. The mapping was checked
+against the screen: each area's feedback text and factor count, the eight TU colours, and "dedicate more time to Build
+Up" pointing at the lowest area (39). Per-player values sit in list `926359584` (not read yet).
+
+### Training (verified on FM27 27.2.1, plugin 0.4.2)
 All IDs live in `FmbIds` (`crates/core/src/live/fmbridge.rs`) and are exercised by `ta-core` (`optimize_training`, `build_calendar_week_edits`, `optimize_coach_assignments`) and `fmb training …`:
 
 - **Safety rule (`PlayerTrainingReference`):** **never send `PlayerTrainingReference` with `person_id <= 0` — it crashes FM27.** `FmbClient::validate_player_training_ctx` enforces `person_id > 0`, `team > 0`, and `manager > 0` before every read or `SENDJ`.
