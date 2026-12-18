@@ -2150,6 +2150,31 @@ mod tests {
     }
 
     #[test]
+    fn rest_rules_cap_good_condition_at_normal_for_pressing_with_injury_prone_squad() {
+        let (mut tactic, mut squad) = test_squad_and_tactic();
+        let inj = ScoutHid::KEYS[ScoutHid::Inj as usize];
+        for p in &mut squad {
+            p.hid.insert(inj.into(), 16.0);
+        }
+        let tiers = |t: &Tactic, s: &[Player]| -> Vec<i32> {
+            build_rest_rules(t, s, Lang::En)
+                .iter()
+                .map(|r| r.intensity_id)
+                .collect()
+        };
+
+        tactic.ti.insert("trigger".into(), 4);
+        tactic.ti.insert("tempo".into(), 4);
+        assert_eq!(tiers(&tactic, &squad), [0, 0, 0, 2, 2]);
+
+        // Same squad, no pressing demand: back to the ZaZ rule.
+        tactic.ti.insert("trigger".into(), 2);
+        tactic.ti.insert("tempo".into(), 2);
+        tactic.ti.insert("def_trans".into(), 1);
+        assert_eq!(tiers(&tactic, &squad), [0, 0, 0, 3, 3]);
+    }
+
+    #[test]
     fn additional_focuses_25_and_calendar_sessions_valid() {
         assert_eq!(ADDITIONAL_FOCUSES.len(), 25);
         let focus_ids: HashSet<i32> = ADDITIONAL_FOCUSES.iter().map(|f| f.id).collect();
@@ -2222,8 +2247,8 @@ mod tests {
             assert_eq!(plan.rest_rules.len(), 5);
             for (idx, rr) in plan.rest_rules.iter().enumerate() {
                 assert_eq!(rr.tier, idx as i32);
-                let expected = if idx < 3 { 0..=0 } else { 2..=3 };
-                assert!(expected.contains(&rr.intensity_id), "tier {idx}");
+                let expected = if idx < 3 { 0 } else { 3 };
+                assert_eq!(rr.intensity_id, expected, "tier {idx}");
             }
         }
 
