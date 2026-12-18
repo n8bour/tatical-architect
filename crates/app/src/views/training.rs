@@ -3313,8 +3313,8 @@ fn render_mentoring_card(
                     .text_color(muted_fg)
                     .child(l(
                         lang,
-                        "Grupos de 3–5 jogadores por setor baseados em Profissionalismo e Determinação.",
-                        "Unit-based 3–5 player groups scored by Professionalism and Determination.",
+                        "Grupos de 3 por setor (1 mentor + 2 jovens, como o FM27 exige), por Profissionalismo e Determinação; Controvérsia alta fica de fora.",
+                        "Unit-based groups of 3 (1 mentor + 2 mentees, as FM27 requires), scored by Professionalism and Determination; high Controversy is kept out.",
                     )),
             )
             .child(apply_mentoring_btn),
