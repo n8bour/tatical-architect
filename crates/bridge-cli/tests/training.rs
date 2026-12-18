@@ -747,6 +747,13 @@ fn write_commands_with_yes_send_expected_protocol_lines() {
         );
         // Existing groups were [1, 2], so new group is 3.
         let mg3 = FmbIds::mentoring_group_pairs(CTX, 3);
+        let writes = p.received_verb("WRITE");
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert!(writes[0].starts_with(&format!(
+            "WRITE FM.UI.MentoringGroupReference|{mg3}|{} ",
+            FmbIds::MG_PROP_MEMBERS
+        )));
+        assert!(writes[0].contains("501") && writes[0].contains("502") && writes[0].contains("503"));
         assert!(sends[1].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference {mg3} ", FmbIds::MG_EV_EDIT)));
         assert!(sends[1].contains("501") && sends[1].contains("502") && sends[1].contains("503"));
         assert_eq!(

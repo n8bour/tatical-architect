@@ -2361,6 +2361,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "OK", // delete 3
             "OK", // delete 1
             "OK", // add
+            "OK", // write members
             "OK", // edit
             "OK", // rename
         ]);
@@ -2434,12 +2435,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             )
         );
         assert!(sent[6].starts_with(&format!("SENDJ {} FM.UI.TeamTrainingReference ", FmbIds::TR_EV_MENTORING_ADD)));
+        let mg1 = FmbIds::mentoring_group_pairs(BridgeContext { manager: 10, team: 20 }, 1);
         assert!(sent[7].starts_with(&format!(
-            "SENDJ {} FM.UI.MentoringGroupReference {}",
-            FmbIds::MG_EV_EDIT,
-            FmbIds::mentoring_group_pairs(BridgeContext { manager: 10, team: 20 }, 1)
+            "WRITE FM.UI.MentoringGroupReference|{mg1}|{} ",
+            FmbIds::MG_PROP_MEMBERS
         )));
-        assert!(sent[8].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference ", FmbIds::MG_EV_RENAME)));
+        assert!(sent[8].starts_with(&format!(
+            "SENDJ {} FM.UI.MentoringGroupReference {mg1} ",
+            FmbIds::MG_EV_EDIT
+        )));
+        assert!(sent[9].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference ", FmbIds::MG_EV_RENAME)));
     }
 
     #[test]
@@ -2468,6 +2473,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 &live_reply,
                 "OK", // delete 1
                 "OK", // add
+                "OK", // write members
                 "OK", // edit
                 "OK", // rename
             ]);

@@ -1106,6 +1106,14 @@ impl<T: BridgeTransport> FmbClient<T> {
                 .map(|&pid| json!([FmbIds::REF_PERSON, person_ref(pid)]))
                 .collect(),
         );
+        // FM27 27.2.1 ignores MG_EV_EDIT (64) unless MG_PROP_MEMBERS (1919492167) is written first.
+        self.write(
+            "MentoringGroupReference",
+            &mg_pairs,
+            FmbIds::MG_PROP_MEMBERS,
+            &members_payload,
+        )?;
+        self.transport.sleep_ms(100);
         self.send(
             FmbIds::MG_EV_EDIT,
             "MentoringGroupReference",
