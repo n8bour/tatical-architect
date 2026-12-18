@@ -4,9 +4,10 @@
 
 use crate::types::{
     Attr, FmSection, Formation, FormationSlot, Lang, Mentality, Phase, PlayerInstructionDef,
-    PosGroup, Side, SlotMeta, StyleProfile, Tactic, TacticalTweakDef, TeamInstructionDef,
-    Template, TiNeed, TrainingAreaDef,
+    PosGroup, Side, SlotMeta, StyleProfile, Tactic, TacticalTweakDef, TeamInstructionDef, Template,
+    TiNeed, TrainingAreaDef, TweakMove,
 };
+use TweakMove::{Down, Set, Up};
 
 /// All 17 formations with normalized coordinates: x 0(left)..100(right), y 0(own goal)..100(opp goal).
 pub const FORMATIONS: [Formation; 17] = [
@@ -606,17 +607,179 @@ pub fn has_player_instruction(name: &str) -> bool {
     PLAYER_INSTRUCTIONS.iter().any(|p| p.name == name)
 }
 
-/// 5 FM27 Tactical Tweaks.
-pub const TACTICAL_TWEAKS: [TacticalTweakDef; 5] = [
-    TacticalTweakDef { name: "More Urgency", desc_pt: "Aumenta a urgência: tipicamente sobe ritmo e verticalidade.", when_pt: "A perder ou empatado contra bloco baixo nos últimos 20–30 min." },
-    TacticalTweakDef { name: "Play Longer", desc_pt: "Joga mais directo.", when_pt: "Quando a construção curta está a ser pressionada e perde bolas atrás, ou para explorar uma referência." },
-    TacticalTweakDef { name: "Exploit Width", desc_pt: "Estica o jogo pelos corredores.", when_pt: "Adversário estreito (ex. 4-4-2 losango, 3-5-2 sem alas que recuem)." },
-    TacticalTweakDef { name: "Press Less", desc_pt: "Baixa a intensidade da pressão.", when_pt: "Jogadores cansados, a ganhar, ou pressão a ser batida sistematicamente." },
-    TacticalTweakDef { name: "Wingers Swap Sides", desc_pt: "Troca os extremos de flanco.", when_pt: "Para atacar o lateral mais fraco, ou para meter o extremo no pé forte/fraco conforme o objectivo." },
+const fn note(en: &'static str, pt: &'static str) -> TweakMove {
+    TweakMove::Note { en, pt }
+}
+
+const fn tweak(
+    name: &'static str,
+    name_pt: &'static str,
+    individual: bool,
+    moves: &'static [TweakMove],
+    desc_pt: &'static str,
+    when_pt: &'static str,
+) -> TacticalTweakDef {
+    TacticalTweakDef {
+        name,
+        name_pt,
+        individual,
+        moves,
+        desc_pt,
+        when_pt,
+    }
+}
+
+/// The 21 FM27 Tactical Tweaks (15 team, 6 individual), as the in-game cards list them in
+/// FM27 27.2.1 (FMPortugal guide, 18 Dec 2026). `when_pt` holds the card's risks and the
+/// engine-test results (Fm-Match-Lab study 8, FMDelicious In-Match Playbook).
+pub const TACTICAL_TWEAKS: [TacticalTweakDef; 21] = [
+    tweak("Go Long", "Fazer passes longos", false, &[Set("goal_kicks", 2), Set("buildup", 2)],
+        "Salta a pressão com jogo direto: perde menos bolas no próprio meio-campo.",
+        "A posse sofre e os avançados têm de ganhar duelos. Numa tática de pressão e ritmo altos custou golos esperados nos testes."),
+    tweak("Play Out From the Back", "Sair a jogar de trás", false, &[Set("buildup", 0), Set("goal_kicks", 0)],
+        "Atrai a pressão para abrir espaços.",
+        "Pede defesas calmos com bola."),
+    tweak("Play With More Urgency", "Jogar com mais urgência", false, &[Set("patience", 0), Set("long_shots", 2), Up("tempo")],
+        "Mais risco para criar oportunidades.",
+        "Pressão sustentada mais difícil e mais remates de baixa qualidade. Numa tática de pressão e ritmo altos custou golos esperados nos testes."),
+    tweak("Play With More Patience", "Jogar com mais paciência", false, &[Set("patience", 2), Set("long_shots", 0), Down("tempo")],
+        "Espera pela oportunidade certa: remates melhores.",
+        "Cria menos e o adversário tem tempo para se arrumar."),
+    tweak("Swap Wings", "Trocar extremos", false, &[],
+        "Os jogadores das alas trocam de lado; não muda instruções.",
+        "Só resulta com jogadores que rendam nos dois flancos."),
+    tweak("Exploit the Width", "Explorar a largura", false,
+        &[Set("width", 3), Set("support_runs", 2), note("Progress Through: Both Flanks", "Avançar por: Ambos os flancos")],
+        "Estica a defesa adversária e sobrecarrega as alas.",
+        "Perde força se os laterais adversários forem bons."),
+    tweak("Go Narrower", "Fechar mais", false,
+        &[Set("width", 1), Set("support_runs", 0), note("Progress Through: Middle", "Avançar por: Meio")],
+        "Joga pelo meio, com mais linhas de passe curto e melhor contra-pressão.",
+        "O meio fica congestionado e é preciso técnica para criar."),
+    tweak("Press Aggressively", "Pressionar agressivamente", false,
+        &[Set("loe", 2), Set("def_trans", 2), Set("short_gk", 1), Up("trigger")],
+        "Recupera a bola o mais alto possível.",
+        "A defesa fica exposta se a pressão for batida."),
+    tweak("Press Less Aggressively", "Pressionar com menos agressividade", false,
+        &[Set("loe", 0), Set("def_trans", 0), Set("short_gk", 0), Down("trigger")],
+        "A equipa recua, mantém a forma e cansa menos.",
+        "O adversário tem mais tempo e espaço. Serve para uma equipa cansada que pressiona muito."),
+    tweak("Get Physical", "Aumentar a agressividade", false, &[Set("set_pieces", 2), Set("tackling", 2), Up("trigger")],
+        "Transforma o jogo num duelo físico e tira tempo ao adversário.",
+        "Mais paragens e os defesas saem mais da posição."),
+    tweak("Take a Breather", "Recuperar o fôlego", false, &[Set("loe", 0), Down("trigger"), Down("tempo")],
+        "Abranda o jogo para poupar energia, mesmo que a tática pressione alto.",
+        "Ataca mais devagar e o adversário tem mais bola. Serve para uma equipa cansada que pressiona muito."),
+    tweak("Disrupt", "Perturbar", false, &[Set("creative", 1), Set("set_pieces", 2), Up("timewaste"), Down("tempo")],
+        "Parte o ritmo do jogo e quebra o embalo do adversário.",
+        "Arrisca cartões e cria menos."),
+    tweak("GK To Go Up For Set Pieces", "Guarda-Redes sobe para as Bolas Paradas", false, &[],
+        "O guarda-redes vai à área nas bolas paradas a favor.",
+        "Nos testes sofreu mais golos em todos os casos, mas também marcou mais: saldo equilibrado."),
+    tweak("Throw the Kitchen Sink", "Colocar a carne toda no assador", false,
+        &[TweakMove::Mentality(Mentality::VeryAttacking), Set("tempo", 4), Set("trigger", 4), Set("passing", 4),
+          Set("timewaste", 0), Set("long_shots", 2), Set("patience", 0), Set("loe", 2), Set("def_trans", 2),
+          Set("gk_speed", 2), Set("short_gk", 1)],
+        "Ataque total para chegar ao golo; muda 11 instruções.",
+        "Só a perder, a partir dos 70 minutos e fora de casa (+1,9 pontos em 38 jogos). Mais cedo custou 2,1 pontos e, com uma tática já muito atacante, 4,6."),
+    tweak("Shut Up Shop", "Fechar a loja", false,
+        &[TweakMove::Mentality(Mentality::VeryDefensive), Set("tempo", 0), Set("trigger", 0), Set("passing", 0),
+          Set("timewaste", 2), Set("long_shots", 0), Set("patience", 2), Set("loe", 0), Set("def_trans", 0),
+          Set("gk_speed", 0), Set("short_gk", 0)],
+        "Defesa total para segurar o resultado; muda 11 instruções.",
+        "Nos testes defende pouco mais e marca muito menos. Com 10 jogadores foi a pior mudança (−13,8 pontos em 38 jogos)."),
+    tweak("Make Something Happen", "Tira um coelho da cartola", true,
+        &[note("Passing: More Direct", "Passes: Mais directos"), note("Take More Risks", "Correr Mais Riscos"), note("Shoot More Often", "Rematar Mais")],
+        "Tenta o passe decisivo.",
+        "Perde mais bolas."),
+    tweak("Keep It Simple", "Joga simples", true,
+        &[note("Passing: Shorter", "Passes: Mais curtos"), note("Take Fewer Risks", "Correr Menos Riscos"), note("Shoot Less Often", "Rematar Menos")],
+        "Segura melhor a bola.",
+        "Pode abrandar a equipa."),
+    tweak("Express Yourself", "Joga com nota artística", true,
+        &[note("Roam From Position", "Deambular da posição"), note("Take More Risks", "Correr Mais Riscos")],
+        "Dá liberdade criativa.",
+        "O jogador foge mais vezes da estrutura."),
+    tweak("Stick to the Plan", "Cumpre o plano traçado", true,
+        &[note("Follow Tactical Position", "Respeitar o posicionamento táctico")],
+        "Dá estabilidade.",
+        "Torna o jogador mais previsível; não serve para todas as funções."),
+    tweak("Engage Your Opponent", "Enfrenta opositores", true,
+        &[note("Trigger Press: More Often", "Iniciar Pressão: Com mais frequência"), note("Mark Tighter", "Marcar Mais Em Cima"), note("Tackle Harder", "Desarme Mais Duro")],
+        "Pressiona mais o adversário direto.",
+        "Arrisca livres."),
+    tweak("Ease Off", "Alivia o esférico", true,
+        &[note("Trigger Press: Less Often", "Iniciar Pressão: Com menor frequência"), note("Ease Off Tackles", "Evitar Grandes Desarmes")],
+        "Segura a posição e faz menos faltas.",
+        "Força menos erros."),
 ];
 
-pub fn has_tactical_tweak(name: &str) -> bool {
-    TACTICAL_TWEAKS.iter().any(|t| t.name == name)
+/// Tweaks FM27 switches off when the other is turned on (FMPortugal guide). Kitchen Sink and
+/// Shut Up Shop also clash with every team tweak except Swap Wings and GK To Go Up.
+const TWEAK_CLASHES: &[(&str, &str)] = &[
+    ("Go Long", "Play Out From the Back"),
+    ("Exploit the Width", "Go Narrower"),
+    ("Play With More Urgency", "Play With More Patience"),
+    ("Play With More Urgency", "Take a Breather"),
+    ("Play With More Urgency", "Disrupt"),
+    ("Play With More Urgency", "Press Less Aggressively"),
+    ("Play With More Patience", "Press Aggressively"),
+    ("Get Physical", "Take a Breather"),
+    ("Get Physical", "Press Less Aggressively"),
+    ("Take a Breather", "Press Aggressively"),
+    ("Press Aggressively", "Press Less Aggressively"),
+    ("Make Something Happen", "Keep It Simple"),
+    ("Make Something Happen", "Stick to the Plan"),
+    ("Express Yourself", "Keep It Simple"),
+    ("Express Yourself", "Stick to the Plan"),
+    ("Engage Your Opponent", "Ease Off"),
+];
+
+pub fn tactical_tweak(name: &str) -> Option<&'static TacticalTweakDef> {
+    TACTICAL_TWEAKS.iter().find(|t| t.name == name)
+}
+
+/// Whether FM27 turns one tweak off when the other is turned on.
+pub fn tweaks_clash(a: &TacticalTweakDef, b: &TacticalTweakDef) -> bool {
+    const ALL_OUT: [&str; 2] = ["Throw the Kitchen Sink", "Shut Up Shop"];
+    const SURVIVE_ALL_OUT: [&str; 2] = ["Swap Wings", "GK To Go Up For Set Pieces"];
+    let all_out = |x: &TacticalTweakDef, y: &TacticalTweakDef| {
+        ALL_OUT.contains(&x.name) && !y.individual && !SURVIVE_ALL_OUT.contains(&y.name)
+    };
+    a.name != b.name && (pair_clashes(a.name, b.name) || all_out(a, b) || all_out(b, a))
+}
+
+fn pair_clashes(a: &str, b: &str) -> bool {
+    TWEAK_CLASHES
+        .iter()
+        .any(|&(x, y)| (x == a && y == b) || (x == b && y == a))
+}
+
+/// `(from, to)` option indices for a team-instruction move on `t`, or `None` when the move is
+/// not a modelled team instruction or would leave it unchanged (FM's greyed "—" line).
+pub fn tweak_ti_step(mv: &TweakMove, t: &Tactic) -> Option<(&'static str, usize, usize)> {
+    let (key, to) = match *mv {
+        Set(key, v) => (key, v),
+        Up(key) => {
+            let max = ti_by_key(key)?.opts.len() - 1;
+            (key, (ti_val(t, key) + 1).min(max))
+        }
+        Down(key) => (key, ti_val(t, key).saturating_sub(1)),
+        TweakMove::Mentality(_) | TweakMove::Note { .. } => return None,
+    };
+    let from = ti_val(t, key);
+    (from != to).then_some((key, from, to))
+}
+
+/// Whether turning `tw` on would change anything on `t`. FM greys a tweak out when the tactic
+/// already has every value it sets; moves the app does not model count as a change.
+pub fn tweak_changes_tactic(tw: &TacticalTweakDef, t: &Tactic) -> bool {
+    tw.moves.is_empty()
+        || tw.moves.iter().any(|mv| match mv {
+            TweakMove::Mentality(m) => t.ment != *m,
+            TweakMove::Note { .. } => true,
+            _ => tweak_ti_step(mv, t).is_some(),
+        })
 }
 
 /// 8 FM27 Tactical Understanding training areas.

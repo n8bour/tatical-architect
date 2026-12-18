@@ -27,11 +27,11 @@ pub use role_pairs::{pair_synergy, PairSynergy};
 pub use role_profiles::{role_profile, RoleProfile};
 pub use sources::{source_by_id, Source, ROLE_ATTR_SOURCES, SOURCES};
 pub use tactics_data::{
-    formation_by_name, formation_slots, group_of, has_player_instruction, has_tactical_tweak,
-    is_wide_cb, mentality_info, mentality_info_pt, side_of, slot_info,
-    style_profile, template_by_id, ti_by_key, ti_label, ti_val, training_area,
-    FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS, STYLE_PROFILES, TACTICAL_TWEAKS,
-    TEAM_INSTRUCTIONS, TEMPLATES, TRAINING_AREAS,
+    formation_by_name, formation_slots, group_of, has_player_instruction, is_wide_cb,
+    mentality_info, mentality_info_pt, side_of, slot_info, style_profile, tactical_tweak,
+    template_by_id, ti_by_key, ti_label, ti_val, training_area, tweak_changes_tactic,
+    tweak_ti_step, tweaks_clash, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS, STYLE_PROFILES,
+    TACTICAL_TWEAKS, TEAM_INSTRUCTIONS, TEMPLATES, TRAINING_AREAS,
 };
 
 #[cfg(test)]
@@ -132,7 +132,7 @@ mod tests {
     fn i18n_en_dict_and_pt_terms_coverage() {
         assert_eq!(TEAM_INSTRUCTIONS.len(), 27);
         assert_eq!(PLAYER_INSTRUCTIONS.len(), 24);
-        assert_eq!(TACTICAL_TWEAKS.len(), 5);
+        assert_eq!(TACTICAL_TWEAKS.len(), 21);
         assert_eq!(TRAINING_AREAS.len(), 8);
         assert_eq!(STYLE_PROFILES.len(), 7);
 
@@ -185,5 +185,60 @@ mod tests {
         assert_eq!(attr_name(Attr::Otb, Lang::Pt), "Sem Bola");
         assert!(!mentality_info(Mentality::Positive, Lang::En).is_empty());
         assert_eq!(group_name(PosGroup::Gk, Lang::Pt), "Guarda-redes");
+    }
+
+    #[test]
+    fn tweak_moves_point_at_real_team_instruction_options() {
+        use crate::types::TweakMove;
+        for tw in &TACTICAL_TWEAKS {
+            for mv in tw.moves {
+                let (TweakMove::Set(key, _) | TweakMove::Up(key) | TweakMove::Down(key)) = *mv
+                else {
+                    continue;
+                };
+                let def = ti_by_key(key).unwrap_or_else(|| panic!("{}: unknown TI {key}", tw.name));
+                if let TweakMove::Set(_, v) = *mv {
+                    assert!(
+                        v < def.opts.len(),
+                        "{}: {key} option {v} out of range",
+                        tw.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tweak_clashes_follow_fm27_rules() {
+        let tw = |n| tactical_tweak(n).unwrap();
+        assert!(tweaks_clash(tw("Go Long"), tw("Play Out From the Back")));
+        assert!(tweaks_clash(
+            tw("Throw the Kitchen Sink"),
+            tw("Go Narrower")
+        ));
+        assert!(!tweaks_clash(tw("Shut Up Shop"), tw("Swap Wings")));
+        assert!(!tweaks_clash(tw("Shut Up Shop"), tw("Ease Off")));
+        assert!(!tweaks_clash(
+            tw("Take a Breather"),
+            tw("Press Less Aggressively")
+        ));
+    }
+
+    #[test]
+    fn tweak_is_greyed_out_when_tactic_already_has_every_value() {
+        let press = tactical_tweak("Press Aggressively").unwrap();
+        let mut t = Tactic::default();
+        assert!(tweak_changes_tactic(press, &t));
+        for (k, v) in [
+            ("loe", 2),
+            ("def_trans", 2),
+            ("short_gk", 1),
+            ("trigger", 4),
+        ] {
+            t.ti.insert(k.into(), v);
+        }
+        assert!(!tweak_changes_tactic(press, &t), "trigger already at max");
+        t.ti.insert("trigger".into(), 3);
+        assert!(tweak_changes_tactic(press, &t));
     }
 }
