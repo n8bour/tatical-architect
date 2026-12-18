@@ -1027,28 +1027,25 @@ fn why_attrs(p: &Player, keys: &[Attr], lang: Lang) -> String {
         .join(", ")
 }
 
-/// FM27 set-piece findings from the FMPortugal set-piece guide (Dec 2026).
-fn fm27_set_piece_tips(lang: Lang) -> impl Iterator<Item = SetPieceTip> {
+/// Fixed FM27 set-piece notes from the FMPortugal set-piece guide (Dec 2026); they do not depend on
+/// the squad, so they are shown apart from [`SetPiecePlan::tips`].
+pub fn fm27_set_piece_notes(lang: Lang) -> impl Iterator<Item = &'static str> {
     [
         (
-            "Cantos: numa época testada (FM Rensie), o segundo poste deu 11 golos e 38% de acerto contra 3 golos e 8% no primeiro. Na frequência das rotinas, ponha o segundo poste em «Mais vezes» e o primeiro em «Menos vezes», e confirme no Data Hub (Primeiros Contactos em Bolas Paradas).",
-            "Corners: in one tested season (FM Rensie), the far post gave 11 goals and a 38% success rate against 3 goals and 8% at the near post. In the routine frequency, set the far post to More Often and the near post to Less Often, then check your Data Hub (Set Piece First Contacts).",
+            "Cantos: numa época testada (FM Rensie), o segundo poste deu 11 golos e 38% de acerto contra 3 golos e 8% no primeiro. É um resultado de testes, não uma regra: confirme no seu Data Hub (Primeiros Contactos em Bolas Paradas).",
+            "Corners: in one tested season (FM Rensie), the far post gave 11 goals and a 38% success rate against 3 goals and 8% at the near post. That is a test result, not a rule: check your own Data Hub (Set Piece First Contacts).",
         ),
         (
             "Penáltis: as três opções por baixo da lista (deixar marcar quem já bisou, trocar se o jogador já marcou um penálti, trocar se já falhou um) vêm desligadas. Reveja a lista de vez em quando: quem sai deixa buracos.",
             "Penalties: the three options below the list (let a player on two goals take it, change taker if he has already taken a penalty, or already missed one) are off by default. Check the list now and then: players who leave leave gaps.",
         ),
         (
-            "Guarda-redes nas bolas paradas: nos testes FM27 não compensou a perder depois dos 70 minutos e custou 3 pontos por época com 10 jogadores.",
-            "Goalkeeper up for set pieces: in FM27 tests it gained nothing when losing after the 70th minute and cost 3 points a season with 10 men.",
+            "Guarda-Redes sobe para as Bolas Paradas: nos testes FM27 não compensou a perder depois dos 70 minutos e custou 3 pontos por época com 10 jogadores.",
+            "GK To Go Up For Set Pieces: in FM27 tests it gained nothing when losing after the 70th minute and cost 3 points a season with 10 men.",
         ),
     ]
     .into_iter()
-    .map(move |(pt, en)| SetPieceTip {
-        ti: None,
-        value: None,
-        text: lang.pick(pt, en).to_string(),
-    })
+    .map(move |(pt, en)| lang.pick(pt, en))
 }
 
 /// Complete set-piece & captaincy plan for the active XI.
@@ -1594,7 +1591,6 @@ pub fn set_piece_plan<'a>(
                 .to_string(),
         });
     }
-    tips.extend(fm27_set_piece_tips(lang));
 
     let their_air: Vec<(String, f32)> = their_air_refs
         .into_iter()

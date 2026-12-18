@@ -1501,7 +1501,7 @@ pub fn scout_filter(
 }
 
 // ============================================================================
-// 11 Predefined Scouting Presets
+// 12 Predefined Scouting Presets
 // ============================================================================
 
 pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
@@ -1718,8 +1718,8 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             name: l(lang, "Físico do motor FM27", "FM27 engine physicals").to_string(),
             desc: l(
                 lang,
-                "Velocidade, Aceleração e Resistência ≥ 13: o nível da Liga Portugal pelas medianas de squirrel_plays; são os atributos que mais pesam no motor FM27.",
-                "Pace, Acceleration and Stamina ≥ 13: Liga Portugal level by squirrel_plays' league medians; the attributes the FM27 match engine rewards most.",
+                "Velocidade, Aceleração e Resistência ≥ 13, até 30 anos: o nível da Liga Portugal pelas medianas de squirrel_plays; são os atributos que mais pesam no motor FM27.",
+                "Pace, Acceleration and Stamina ≥ 13, up to 30 years old: Liga Portugal level by squirrel_plays' league medians; the attributes the FM27 match engine rewards most.",
             )
             .to_string(),
             filter: ScoutFilter {

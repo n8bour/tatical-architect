@@ -742,8 +742,7 @@ impl FmbIds {
     pub const CAL_SCHED_NO_STAFF_ID: i64 = -8_388_609;
 
     // ---- Training: bindings tree (`TREE`, plugin >= 0.4.4) ----
-    // Paths from FM27AutoTraining's source (kase93, MIT), whose docs report them validated in a save;
-    // not yet verified live with this plugin.
+    // Paths from FM27AutoTraining's source (kase93, MIT); verified live on FM27 27.2.1 with plugin 0.4.4.
     pub const TREE_MANAGER: &'static str = "@game.GameCurrentManager";
     pub const TREE_MAIN_TEAM: &'static str = "@game.GameCurrentManagerClubTeam.Club.MainTeam";
     pub const TREE_CALENDAR: &'static str = "~Human.TrainingCalendar";

@@ -24,7 +24,7 @@ pub use routines::{
     UnmetThreshold,
 };
 pub use insights::{
-    bench_and_successors, opponent_report, recommend_pis, set_piece_plan, sp_aerial, sp_captain,
+    bench_and_successors, fm27_set_piece_notes, opponent_report, recommend_pis, set_piece_plan, sp_aerial, sp_captain,
     sp_corner, sp_cover, sp_edge, sp_fk_cross, sp_fk_direct, sp_marker, sp_outlet, sp_penalty,
     sp_zone,
 };
