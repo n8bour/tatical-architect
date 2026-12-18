@@ -38,8 +38,9 @@ use ta_core::planning::{
 use ta_core::types::{
     BridgeCalendarDay, BridgeCoachAssignments, BridgeError, BridgeSeasonScan,
     BridgeTrainingApplySummary, CoachAssignmentPlan, IndividualTrainingRec, Lang,
-    OptimizedTrainingPlan, Player, RestConditionRule, ScheduleMode, ScheduleTemplateSource,
-    SeasonScheduleRules, SeasonWeekPlan, TrainingIntensity, TrainingScheduleTemplate,
+    LiveTacticalEffectiveness, OptimizedTrainingPlan, Player, RestConditionRule, ScheduleMode,
+    ScheduleTemplateSource, SeasonScheduleRules, SeasonWeekPlan, TrainingIntensity,
+    TrainingScheduleTemplate,
 };
 
 /// Persistent UI state for the Training screen.
@@ -53,6 +54,8 @@ pub struct TrainingViewState {
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
+    /// FM's Tactical Effectiveness report, read on demand.
+    pub live_te: Option<LiveTacticalEffectiveness>,
 }
 
 fn area_display(key: &str, lang: Lang) -> String {
@@ -1917,6 +1920,7 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
+    let live_te = app.training_ui.live_te.clone();
     let lang = app.state.lang;
     app.training_ui.bridge_running = true;
     app.state.set_busy(
@@ -1942,7 +1946,7 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                     }
                 };
                 let audit = audit_tactic(&tactic, &squad, lang);
-                let plan = optimize_training(&tactic, &squad, &audit, mode, lang);
+                let plan = optimize_training(&tactic, &squad, &audit, mode, live_te.as_ref(), lang);
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
                 let c = client.context()?;
 
@@ -2135,13 +2139,14 @@ fn spawn_apply_week(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
+    let live_te = app.training_ui.live_te.clone();
     spawn_training_job(
         app,
         "A aplicar semana de treino no FM…",
         "Applying weekly schedule in FM…",
         move |lang| {
             let audit = audit_tactic(&tactic, &squad, lang);
-            let plan = optimize_training(&tactic, &squad, &audit, mode, lang);
+            let plan = optimize_training(&tactic, &squad, &audit, mode, live_te.as_ref(), lang);
             let mut client = FmbClient::new(BackendBridgeTransport, lang);
             let c = client.context()?;
             let days = client.read_training_calendar(c)?;
@@ -2187,6 +2192,30 @@ fn spawn_apply_rest(app: &mut ArchitectApp, rules: Vec<RestConditionRule>, cx: &
         |this, summary, _| {
             let lang = this.state.lang;
             finish_apply_summary(this, summary, lang);
+        },
+        cx,
+    );
+}
+
+fn spawn_read_effectiveness(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    spawn_training_job(
+        app,
+        "A ler a Eficácia Tática do FM27…",
+        "Reading FM27's Tactical Effectiveness…",
+        move |lang| {
+            let mut client = FmbClient::new(BackendBridgeTransport, lang);
+            let c = client.context()?;
+            client.read_tactical_effectiveness(c)
+        },
+        |this, te, _| {
+            let lang = this.state.lang;
+            let msg = format!(
+                "{}: {}%",
+                l(lang, "Eficácia Tática", "Tactical Effectiveness"),
+                te.overall
+            );
+            this.training_ui.live_te = Some(te);
+            this.state.set_toast(msg, ToastKind::Success);
         },
         cx,
     );
@@ -2311,7 +2340,7 @@ fn spawn_apply_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>)
     let mode = app.training_ui.mode;
     let lang = app.state.lang;
     let audit = audit_tactic(&tactic, &squad, lang);
-    let plan = optimize_training(&tactic, &squad, &audit, mode, lang);
+    let plan = optimize_training(&tactic, &squad, &audit, mode, None, lang);
     if plan.mentoring_groups.is_empty() {
         app.state.set_toast(
             l(
@@ -2447,7 +2476,11 @@ fn render_prio_card(
     let muted_fg = cx.theme().muted_foreground;
     let border = cx.theme().border;
     let warning = cx.theme().warning;
-    let mut prio_body = div().v_flex().gap_2().min_w_0();
+    let mut prio_body = div()
+        .v_flex()
+        .gap_2()
+        .min_w_0()
+        .child(render_live_te(app, lang, cx));
 
     for (idx, area) in plan.areas.iter().enumerate() {
         let mut seen = HashSet::new();
@@ -2531,6 +2564,55 @@ fn render_prio_card(
         cx,
     )
     .into_any_element()
+}
+
+/// FM's Tactical Effectiveness summary plus the button that reads it.
+fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>) -> AnyElement {
+    let muted_fg = cx.theme().muted_foreground;
+    let busy = app.training_ui.bridge_running || app.state.training_season_busy;
+    let btn = fm_button(
+        app,
+        "training-read-te",
+        l(
+            lang,
+            "Ler Eficácia Tática do FM",
+            "Read Tactical Effectiveness from FM",
+        ),
+        l(
+            lang,
+            "Só leitura. As áreas abaixo de 60% sobem nas prioridades.",
+            "Read-only. Areas below 60% move up the priorities.",
+        ),
+        busy,
+        |this, cx| spawn_read_effectiveness(this, cx),
+        cx,
+    );
+    let mut col = div().v_flex().gap_1().child(btn);
+    if let Some(te) = &app.training_ui.live_te {
+        let summary = format!(
+            "{} {}% · {} {}% · {} {}% · {} {}% · {} {}%",
+            l(lang, "Global", "Overall"),
+            te.overall,
+            l(lang, "Compreensão Tática", "Tactical Understanding"),
+            te.tactical_understanding,
+            l(lang, "Capacidade", "Player Ability"),
+            te.player_ability,
+            l(lang, "Adesão", "Player Buy-In"),
+            te.player_buy_in,
+            l(lang, "Próximo Jogo", "Next Match Info"),
+            te.next_match_info,
+        );
+        col = col.child(div().text_xs().text_color(muted_fg).child(summary));
+        for line in &te.feedback {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(format!("· {line}")),
+            );
+        }
+    }
+    col.into_any_element()
 }
 
 fn render_week_card(
@@ -3495,7 +3577,14 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
     let squad = &app.state.squad;
 
     let audit = audit_tactic(tactic, squad, lang);
-    let plan = optimize_training(tactic, squad, &audit, app.training_ui.mode, lang);
+    let plan = optimize_training(
+        tactic,
+        squad,
+        &audit,
+        app.training_ui.mode,
+        app.training_ui.live_te.as_ref(),
+        lang,
+    );
 
     let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
     let apply_all_btn = fm_button(
@@ -3634,7 +3723,7 @@ mod tests {
         let mut tactic = tactic_from_template(&TEMPLATES[0]);
         auto_pick_xi(&mut tactic, &squad);
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, Lang::En);
+        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, None, Lang::En);
 
         let xi = visible_individual_recs(&plan, false);
         let all = visible_individual_recs(&plan, true);

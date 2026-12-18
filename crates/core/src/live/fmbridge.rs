@@ -9,7 +9,7 @@ use crate::types::{
     Attr, AttrLookup, BridgeCalendarDay, BridgeCalendarSlot, BridgeCoachAssignments,
     BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFmSchedule,
     BridgeFocusArea, BridgeFocusItem, BridgeFocusPosition, BridgeFocusRequest,
-    BridgeFmfImportSummary, BridgeLivePerson,
+    BridgeFmfImportSummary, BridgeLivePerson, LiveTacticalEffectiveness,
     BridgeNextOpponent, BridgeRecording, BridgeRoutine, BridgeRoutineOption, BridgeRoutineSlot,
     BridgeScoutRefreshResult, BridgeSearchProbe, BridgeSearchScreenResult, BridgeSeasonApplySummary,
     BridgeSeasonFixture, BridgeSeasonScan, BridgeShortlistResult, BridgeSlot, BridgeSquadResult,
@@ -643,6 +643,34 @@ impl FmbIds {
     pub const TR_KEY_REST_REC: i64 = 1_247_966_831;
 
     pub const TR_EV_SET_REST_INTENSITY: i64 = 1_681_470_056;
+
+    // ---- Tactical Effectiveness report (`TeamTacticReference`, read-only) ----
+    // Verified live on FM27 27.2.1 (plugin 0.4.4, 18 Dec 2026) against the Tactical Effectiveness
+    // screen: area names from each area's feedback text and factor count, TU areas from their
+    // 13..=20 codes in FM's session order and the screen's colours.
+    pub const TE_PROP_REPORT: i64 = 1_311_855_725;
+    pub const TE_KEY_VALUE: i64 = 1_769_485_108;
+    pub const TE_KEY_PCT: i64 = 1_298_233_430;
+    pub const TE_KEY_NEXT_MATCH: i64 = 1_365_450_872;
+    pub const TE_KEY_ABILITY: i64 = 1_865_496_643;
+    pub const TE_KEY_BUY_IN: i64 = 1_949_593_395;
+    pub const TE_KEY_TU: i64 = 1_467_490_370;
+    pub const TE_KEY_COMPLEXITY: i64 = 829_771_887;
+    pub const TE_KEY_FEEDBACK: i64 = 540_165_714;
+    pub const TE_KEY_TEXT: i64 = 1_952_807_028;
+    /// Tactical Understanding feedback lines (weakest area, complexity).
+    pub const TE_TU_FEEDBACK: [i64; 2] = [1_835_545_161, 1_953_919_297];
+    /// Tactical Understanding areas → `TRAINING_AREAS` keys.
+    pub const TE_TU_AREAS: [(i64, &'static str); 8] = [
+        (1_682_337_336, "passing"),
+        (1_346_983_500, "buildup"),
+        (1_851_221_328, "chance"),
+        (1_766_019_907, "ip_shape"),
+        (1_465_214_799, "loe"),
+        (893_544_560, "trigger"),
+        (1_482_045_284, "trap"),
+        (1_127_771_733, "oop_shape"),
+    ];
 
     // ---- Training: Coach Assignments (`FM.UI.TeamTrainingReference`) ----
     pub const TR_PROP_COACH_ASSIGNMENTS: i64 = 1_700_935_276;
@@ -3740,6 +3768,79 @@ impl<T: BridgeTransport> FmbClient<T> {
             ));
         }
         Ok(())
+    }
+
+    /// Read FM27's Tactical Effectiveness report for the active tactic (read-only).
+    pub fn read_tactical_effectiveness(
+        &mut self,
+        c: BridgeContext,
+    ) -> Result<LiveTacticalEffectiveness, BridgeError> {
+        let pairs = FmbIds::tactic_pairs(c);
+        let res = self.read(&[("TeamTacticReference", &pairs, FmbIds::TE_PROP_REPORT)])?;
+        res.first()
+            .and_then(|v| v.as_ref())
+            .filter(|v| !v.is_null())
+            .map(Self::parse_tactical_effectiveness)
+            .ok_or_else(|| {
+                BridgeError::State(
+                    self.l(
+                        "O FM não devolveu a Eficácia Tática: abra uma vez o ecrã Táticas.",
+                        "FM returned no Tactical Effectiveness: open the Tactics screen once.",
+                    )
+                    .to_string(),
+                )
+            })
+    }
+
+    fn parse_tactical_effectiveness(root: &Value) -> LiveTacticalEffectiveness {
+        let tu = Self::field(Some(root), FmbIds::TE_KEY_TU);
+        let area = |k| Self::field(Some(root), k);
+        let feedback = [
+            FmbIds::TE_KEY_NEXT_MATCH,
+            FmbIds::TE_KEY_ABILITY,
+            FmbIds::TE_KEY_BUY_IN,
+            FmbIds::TE_KEY_TU,
+        ]
+        .iter()
+        .map(|&k| Self::field(area(k), FmbIds::TE_KEY_FEEDBACK))
+        .chain(FmbIds::TE_TU_FEEDBACK.iter().map(|&k| Self::field(tu, k)))
+        .filter_map(Self::te_text)
+        .collect();
+        LiveTacticalEffectiveness {
+            overall: Self::te_pct(Some(root)),
+            tactical_understanding: Self::te_pct(tu),
+            player_ability: Self::te_pct(area(FmbIds::TE_KEY_ABILITY)),
+            player_buy_in: Self::te_pct(area(FmbIds::TE_KEY_BUY_IN)),
+            next_match_info: Self::te_pct(area(FmbIds::TE_KEY_NEXT_MATCH)),
+            complexity: Self::te_pct(Self::field(tu, FmbIds::TE_KEY_COMPLEXITY)),
+            tu_areas: FmbIds::TE_TU_AREAS
+                .iter()
+                .map(|&(id, key)| (key, Self::te_pct(Self::field(tu, id))))
+                .collect(),
+            feedback,
+        }
+    }
+
+    /// Percentage (0–100) stored under a report node's value record.
+    fn te_pct(node: Option<&Value>) -> u8 {
+        let value = Self::field(node, FmbIds::TE_KEY_VALUE);
+        Self::num_i64(Self::field(value, FmbIds::TE_KEY_PCT)).map_or(0, |p| p.clamp(0, 100) as u8)
+    }
+
+    /// Staff text without FM's link markup: `\u{1}payload\u{2}Name\u{1}` becomes `Name`.
+    fn te_text(rec: Option<&Value>) -> Option<String> {
+        let raw = Self::field(rec, FmbIds::TE_KEY_TEXT)?.as_str()?;
+        let (mut out, mut in_payload, mut in_name) = (String::new(), false, false);
+        for ch in raw.chars() {
+            match ch {
+                '\u{1}' if in_name => in_name = false,
+                '\u{1}' => in_payload = true,
+                '\u{2}' => (in_payload, in_name) = (false, true),
+                _ if !in_payload => out.push(ch),
+                _ => {}
+            }
+        }
+        Some(out)
     }
 
     /// Read FM27's live Coaching Assignments screen (`TeamTrainingReference|1700935276`),
@@ -10171,5 +10272,42 @@ mod tests {
                 .count();
             assert_eq!(addon_sends, 1);
         }
+    }
+
+    #[test]
+    fn tactical_effectiveness_report_parses_areas_and_strips_links() {
+        let pct = |p: i64| json!([FmbIds::TE_KEY_VALUE, "R", {"entries": [[FmbIds::TE_KEY_PCT, "N", p.to_string()]]}]);
+        let text = |s: &str| json!([FmbIds::TE_KEY_FEEDBACK, "R", {"entries": [[FmbIds::TE_KEY_TEXT, "S", s]]}]);
+        let node = |k: i64, entries: Vec<Value>| json!([k, "R", {"entries": entries}]);
+        let mut tu = vec![pct(54), node(FmbIds::TE_KEY_COMPLEXITY, vec![pct(24)])];
+        tu.extend(
+            FmbIds::TE_TU_AREAS
+                .iter()
+                .map(|&(id, key)| node(id, vec![pct(if key == "buildup" { 39 } else { 60 })])),
+        );
+        let root = json!({"entries": [
+            pct(53),
+            node(FmbIds::TE_KEY_NEXT_MATCH, vec![pct(65), text("We know \u{1}AwAA\u{2}St. Gallen\u{1}'s players.")]),
+            node(FmbIds::TE_KEY_ABILITY, vec![pct(55)]),
+            node(FmbIds::TE_KEY_BUY_IN, vec![pct(45)]),
+            node(FmbIds::TE_KEY_TU, tu),
+        ]});
+
+        let te = FmbClient::<MockTransport>::parse_tactical_effectiveness(&root);
+        assert_eq!(
+            (
+                te.overall,
+                te.tactical_understanding,
+                te.player_ability,
+                te.player_buy_in
+            ),
+            (53, 54, 55, 45)
+        );
+        assert_eq!((te.next_match_info, te.complexity), (65, 24));
+        assert!(te.tu_areas.contains(&("buildup", 39)));
+        assert_eq!(
+            te.feedback,
+            vec!["We know St. Gallen's players.".to_string()]
+        );
     }
 }
