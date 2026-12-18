@@ -14,11 +14,12 @@ use ta_core::engine::audit::audit_tactic;
 use ta_core::planning::training::{
     export_schedule_templates_json, parse_schedule_templates_json,
 };
+use ta_core::live::fmbridge::{player_person_id, FmbClient};
 use ta_core::planning::{
-    build_calendar_week_edits, optimize_coach_assignments, optimize_training,
+    build_calendar_week_edits, build_mentoring, optimize_coach_assignments, optimize_training,
 };
 use ta_core::types::{
-    BridgeError,
+    BridgeContext, BridgeError,
     BridgeTrainingApplySummary, IndividualTrainingRec, Lang, OptimizedTrainingPlan, Player, RestConditionRule, SeasonWeekPlan, TrainingScheduleTemplate,
 };
 
@@ -69,12 +70,12 @@ pub(super) fn finish_apply_summary(
 ) {
     let kind = if summary.failed > 0 && summary.applied == 0 {
         ToastKind::Error
-    } else if summary.failed > 0 {
+    } else if summary.failed > 0 || (summary.applied == 0 && summary.skipped > 0) {
         ToastKind::Warn
     } else {
         ToastKind::Success
     };
-    let msg = format!(
+    let mut msg = format!(
         "{}: {} {}, {} {}, {} {}",
         summary.section,
         summary.applied,
@@ -84,6 +85,11 @@ pub(super) fn finish_apply_summary(
         summary.failed,
         l(lang, "falhadas", "failed"),
     );
+    if summary.applied == 0 && summary.skipped > 0 {
+        if let Some(note) = summary.notes.first() {
+            msg.push_str(&format!(" — {note}"));
+        }
+    }
     app.training_ui.last_result = Some(summary);
     app.state.set_toast(msg, kind);
 }
@@ -804,21 +810,13 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                     "3/5 · Applying mentoring groups in FM…",
                     0.55,
                 );
-                if !plan.mentoring_groups.is_empty() {
-                    let men_res = client.apply_mentoring_groups(&plan.mentoring_groups, &squad);
-                    merge_summary(
-                        &mut total,
-                        l(lang, "Mentoria", "Mentoring"),
-                        men_res,
-                        lang,
-                    );
-                } else {
-                    total.notes.push(format!(
-                        "{}: {}",
-                        l(lang, "Mentoria", "Mentoring"),
-                        l(lang, "sem grupos elegíveis", "no eligible groups")
-                    ));
-                }
+                let men_res = apply_live_mentoring(&mut client, c, &plan, &squad, lang);
+                merge_summary(
+                    &mut total,
+                    l(lang, "Mentoria", "Mentoring"),
+                    men_res,
+                    lang,
+                );
 
                 set_step(
                     "4/5 · A otimizar treinadores no FM…",
@@ -1151,36 +1149,97 @@ pub(super) fn spawn_apply_individual(
     );
 }
 
+fn apply_live_mentoring<T: ta_core::types::BridgeTransport>(
+    client: &mut FmbClient<T>,
+    c: BridgeContext,
+    plan: &OptimizedTrainingPlan,
+    squad: &[Player],
+    lang: Lang,
+) -> Result<BridgeTrainingApplySummary, BridgeError> {
+    let eligible_map = client.mentoring_persons_of(c)?;
+    let eligible_squad: Vec<Player> = squad
+        .iter()
+        .filter(|p| player_person_id(p, &eligible_map).is_some())
+        .cloned()
+        .collect();
+    let (live_groups, _) = build_mentoring(&eligible_squad, &plan.individual, lang);
+    if live_groups.is_empty() {
+        let note = match lang {
+            Lang::Pt => format!(
+                "{}/{} jogadores elegíveis no FM27: nenhum setor tem 1 mentor + 2 jovens.",
+                eligible_squad.len(),
+                squad.len()
+            ),
+            Lang::En => format!(
+                "{}/{} players eligible in FM27: no unit has 1 mentor + 2 mentees.",
+                eligible_squad.len(),
+                squad.len()
+            ),
+        };
+        return Ok(BridgeTrainingApplySummary {
+            section: l(lang, "Grupos de Mentoria", "Mentoring Groups").to_string(),
+            applied: 0,
+            skipped: 1,
+            failed: 0,
+            notes: vec![note],
+        });
+    }
+    let mut summary =
+        client.apply_mentoring_groups_with_map(c, &live_groups, &eligible_squad, &eligible_map)?;
+    summary.section = l(lang, "Grupos de Mentoria", "Mentoring Groups").to_string();
+    if eligible_squad.len() < squad.len() {
+        summary.notes.push(match lang {
+            Lang::Pt => format!(
+                "Planeado com {}/{} jogadores elegíveis no FM27.",
+                eligible_squad.len(),
+                squad.len()
+            ),
+            Lang::En => format!(
+                "Built from {}/{} players eligible in FM27.",
+                eligible_squad.len(),
+                squad.len()
+            ),
+        });
+    }
+    Ok(summary)
+}
+
+pub(super) fn spawn_delete_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    spawn_training_job(
+        app,
+        "A apagar grupos de mentoria no FM…",
+        "Deleting mentoring groups in FM…",
+        move |lang| {
+            let mut client = BackendBridgeTransport::client(lang);
+            let c = client.context()?;
+            let mut summary = client.delete_all_mentoring_groups(c)?;
+            summary.section = l(lang, "Grupos de Mentoria", "Mentoring Groups").to_string();
+            Ok(summary)
+        },
+        |this, summary, _| {
+            let lang = this.state.lang;
+            finish_apply_summary(this, summary, lang);
+        },
+        cx,
+    );
+}
+
 pub(super) fn spawn_apply_mentoring(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
     let fit_mode = app.state.fit_mode;
-    let lang = app.state.lang;
-    let audit = audit_tactic(&tactic, &squad, fit_mode, lang);
-    let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, None, lang);
-    if plan.mentoring_groups.is_empty() {
-        app.state.set_toast(
-            l(
-                lang,
-                "Sem grupos de mentoria recomendados para este plantel.",
-                "No mentoring groups recommended for this squad.",
-            ),
-            ToastKind::Warn,
-        );
-        cx.notify();
-        return;
-    }
-    let groups = plan.mentoring_groups;
+    let live_te = app.training_ui.live_te_for(&tactic).cloned();
     spawn_training_job(
         app,
         "A aplicar grupos de mentoria no FM…",
         "Applying mentoring groups in FM…",
         move |lang| {
+            let audit = audit_tactic(&tactic, &squad, fit_mode, lang);
+            let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, live_te.as_ref(), lang);
             let mut client = BackendBridgeTransport::client(lang);
-            let mut summary = client.apply_mentoring_groups(&groups, &squad)?;
-            summary.section = l(lang, "Grupos de Mentoria", "Mentoring Groups").to_string();
-            Ok(summary)
+            let c = client.context()?;
+            apply_live_mentoring(&mut client, c, &plan, &squad, lang)
         },
         |this, summary, _| {
             let lang = this.state.lang;

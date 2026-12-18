@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::{NavSection, TeamTab, ToastKind};
-use crate::views::fm_bridge_ui::fm_button;
+use crate::views::fm_bridge_ui::{bridge_off_reason, bridge_ready, fm_button};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
     attr_chip, badge_pill, collapsible_card, with_alpha,
@@ -1021,13 +1021,38 @@ pub(super) fn render_mentoring_card(
         l(lang, "Aplicar Mentoria no FM", "Apply Mentoring in FM"),
         l(
             lang,
-            "Substitui os grupos de mentoria ativos no FM27 pelos grupos recomendados.",
-            "Replaces active mentoring groups in FM27 with the recommended groups.",
+            "Cria ou atualiza os grupos de mentoria ativos no FM27 (e apaga os extras).",
+            "Creates or updates active mentoring groups in FM27 (and deletes extras).",
         ),
         any_busy,
         spawn_apply_mentoring,
         cx,
     );
+    let ready = bridge_ready(&app.state.bridge_status);
+    let delete_tip = if ready {
+        l(
+            lang,
+            "Apaga os grupos de mentoria ativos no FM27 (abra Treino › Mentoria uma vez se o FM27 ocultar a lista).",
+            "Deletes active mentoring groups in FM27 (open Training › Mentoring once if FM27 hides the list).",
+        )
+        .to_string()
+    } else {
+        bridge_off_reason(&app.state.bridge_status, lang).to_string()
+    };
+    let delete_mentoring_btn = Button::new("training-delete-mentoring")
+        .small()
+        .outline()
+        .label(l(lang, "Apagar no FM", "Delete in FM"))
+        .loading(any_busy)
+        .tooltip(delete_tip)
+        .on_click(cx.listener(|this, _, _, cx| {
+            if bridge_ready(&this.state.bridge_status) {
+                spawn_delete_mentoring(this, cx);
+            } else {
+                this.section = NavSection::Settings;
+                cx.notify();
+            }
+        }));
 
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
@@ -1054,7 +1079,15 @@ pub(super) fn render_mentoring_card(
                         "Unit-based groups of 3 (FM27 requires exactly 3; the app uses 1 mentor + 2 mentees), scored by Professionalism and Determination; high Controversy is kept out.",
                     )),
             )
-            .child(apply_mentoring_btn),
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(delete_mentoring_btn)
+                    .child(apply_mentoring_btn),
+            ),
     );
 
     if plan.mentoring_groups.is_empty() {
