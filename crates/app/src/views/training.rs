@@ -17,7 +17,7 @@ use gpui_kit::component::Disableable;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -38,9 +38,9 @@ use ta_core::planning::{
 use ta_core::types::{
     BridgeCalendarDay, BridgeCoachAssignments, BridgeError, BridgeSeasonScan,
     BridgeTrainingApplySummary, CoachAssignmentPlan, IndividualTrainingRec, Lang,
-    LiveTacticalEffectiveness, OptimizedTrainingPlan, Player, RestConditionRule, ScheduleMode,
-    ScheduleTemplateSource, SeasonScheduleRules, SeasonWeekPlan, TrainingIntensity,
-    TrainingScheduleTemplate,
+    LiveTacticalEffectiveness, Mentality, OptimizedTrainingPlan, Player, RestConditionRule,
+    ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules, SeasonWeekPlan, Tactic,
+    TrainingIntensity, TrainingScheduleTemplate,
 };
 
 /// Persistent UI state for the Training screen.
@@ -54,8 +54,38 @@ pub struct TrainingViewState {
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
-    /// FM's Tactical Effectiveness report, read on demand.
-    pub live_te: Option<LiveTacticalEffectiveness>,
+    /// FM's Tactical Effectiveness report, read on demand, with the tactic it was read for.
+    pub live_te: Option<(TacticKey, LiveTacticalEffectiveness)>,
+}
+
+/// What FM's Tactical Effectiveness depends on in the app's tactic: formations and instructions.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TacticKey {
+    ip_form: String,
+    oop_form: String,
+    ment: Mentality,
+    ti: BTreeMap<String, usize>,
+}
+
+impl TacticKey {
+    fn of(tactic: &Tactic) -> Self {
+        Self {
+            ip_form: tactic.ip_form.clone(),
+            oop_form: tactic.oop_form.clone(),
+            ment: tactic.ment,
+            ti: tactic.ti.clone(),
+        }
+    }
+}
+
+impl TrainingViewState {
+    /// The live report, only while the tactic it was read for is still the active one.
+    pub fn live_te_for(&self, tactic: &Tactic) -> Option<&LiveTacticalEffectiveness> {
+        self.live_te
+            .as_ref()
+            .filter(|(key, _)| *key == TacticKey::of(tactic))
+            .map(|(_, te)| te)
+    }
 }
 
 fn area_display(key: &str, lang: Lang) -> String {
@@ -1920,7 +1950,7 @@ fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
-    let live_te = app.training_ui.live_te.clone();
+    let live_te = app.training_ui.live_te_for(&tactic).cloned();
     let lang = app.state.lang;
     app.training_ui.bridge_running = true;
     app.state.set_busy(
@@ -2139,7 +2169,7 @@ fn spawn_apply_week(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
-    let live_te = app.training_ui.live_te.clone();
+    let live_te = app.training_ui.live_te_for(&tactic).cloned();
     spawn_training_job(
         app,
         "A aplicar semana de treino no FM…",
@@ -2198,6 +2228,12 @@ fn spawn_apply_rest(app: &mut ArchitectApp, rules: Vec<RestConditionRule>, cx: &
 }
 
 fn spawn_read_effectiveness(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
+        return;
+    }
+    // A failed read must not leave the previous report driving the plan.
+    app.training_ui.live_te = None;
+    let key = TacticKey::of(&app.state.tactic);
     spawn_training_job(
         app,
         "A ler a Eficácia Tática do FM27…",
@@ -2214,7 +2250,7 @@ fn spawn_read_effectiveness(app: &mut ArchitectApp, cx: &mut Context<ArchitectAp
                 l(lang, "Eficácia Tática", "Tactical Effectiveness"),
                 te.overall
             );
-            this.training_ui.live_te = Some(te);
+            this.training_ui.live_te = Some((key, te));
             this.state.set_toast(msg, ToastKind::Success);
         },
         cx,
@@ -2566,6 +2602,11 @@ fn render_prio_card(
     .into_any_element()
 }
 
+/// A report percentage, or an en dash when FM left it out.
+fn pct_or_dash(pct: Option<u8>) -> String {
+    pct.map_or_else(|| "–".into(), |p| format!("{p}%"))
+}
+
 /// FM's Tactical Effectiveness summary plus the button that reads it.
 fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>) -> AnyElement {
     let muted_fg = cx.theme().muted_foreground;
@@ -2588,21 +2629,21 @@ fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>
         cx,
     );
     let mut col = div().v_flex().w_full().min_w_0().gap_1().child(btn);
-    if let Some(te) = &app.training_ui.live_te {
+    if let Some(te) = app.training_ui.live_te_for(&app.state.tactic) {
         let summary = format!(
-            "{} {}% · {} {}% · {} {}% · {} {}% · {} {}% · {} {}%",
+            "{} {}% · {} {}% · {} {} · {} {} · {} {} · {} {}",
             l(lang, "Global", "Overall"),
             te.overall,
             l(lang, "Compreensão Tática", "Tactical Understanding"),
             te.tactical_understanding,
             l(lang, "Capacidade", "Player Ability"),
-            te.player_ability,
+            pct_or_dash(te.player_ability),
             l(lang, "Adesão", "Player Buy-In"),
-            te.player_buy_in,
+            pct_or_dash(te.player_buy_in),
             l(lang, "Próximo Jogo", "Next Match Info"),
-            te.next_match_info,
+            pct_or_dash(te.next_match_info),
             l(lang, "Complexidade", "Complexity"),
-            te.complexity,
+            pct_or_dash(te.complexity),
         );
         col = col.child(div().text_xs().text_color(muted_fg).child(summary));
         for line in &te.feedback {
@@ -3584,7 +3625,7 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
         squad,
         &audit,
         app.training_ui.mode,
-        app.training_ui.live_te.as_ref(),
+        app.training_ui.live_te_for(tactic),
         lang,
     );
 
@@ -3675,7 +3716,7 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
 mod tests {
     use super::{
         derive_season_end_date, next_editable_week, parse_season_month_end_ymd,
-        step_template_for_mode, visible_individual_recs,
+        step_template_for_mode, visible_individual_recs, TacticKey, TrainingViewState,
     };
     use crate::state::{AppState, NavSection};
     use crate::ArchitectApp;
@@ -3716,6 +3757,18 @@ mod tests {
         assert_eq!(slice[0].date, "2027-01-03");
         assert_eq!(slice[6].date, "2027-01-09");
         assert!(next_editable_week(&[]).is_empty());
+    }
+
+    #[test]
+    fn live_te_only_drives_the_tactic_it_was_read_for() {
+        let mut tactic = ta_core::types::Tactic::default();
+        let ui = TrainingViewState {
+            live_te: Some((TacticKey::of(&tactic), Default::default())),
+            ..Default::default()
+        };
+        assert!(ui.live_te_for(&tactic).is_some());
+        tactic.ti.insert("tempo".into(), 3);
+        assert!(ui.live_te_for(&tactic).is_none());
     }
 
     #[test]

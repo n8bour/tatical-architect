@@ -3780,7 +3780,7 @@ impl<T: BridgeTransport> FmbClient<T> {
         res.first()
             .and_then(|v| v.as_ref())
             .filter(|v| !v.is_null())
-            .map(Self::parse_tactical_effectiveness)
+            .and_then(Self::parse_tactical_effectiveness)
             .ok_or_else(|| {
                 BridgeError::State(
                     self.l(
@@ -3792,8 +3792,13 @@ impl<T: BridgeTransport> FmbClient<T> {
             })
     }
 
-    fn parse_tactical_effectiveness(root: &Value) -> LiveTacticalEffectiveness {
-        let tu = Self::field(Some(root), FmbIds::TE_KEY_TU);
+    /// `None` when the overall value or the Tactical Understanding node is missing, so an unreadable
+    /// report is never presented as 0%.
+    fn parse_tactical_effectiveness(root: &Value) -> Option<LiveTacticalEffectiveness> {
+        let tu = Self::field(Some(root), FmbIds::TE_KEY_TU)?;
+        let (overall, tactical_understanding) =
+            (Self::te_pct(Some(root))?, Self::te_pct(Some(tu))?);
+        let tu = Some(tu);
         let area = |k| Self::field(Some(root), k);
         let feedback = [
             FmbIds::TE_KEY_NEXT_MATCH,
@@ -3806,25 +3811,25 @@ impl<T: BridgeTransport> FmbClient<T> {
         .chain(FmbIds::TE_TU_FEEDBACK.iter().map(|&k| Self::field(tu, k)))
         .filter_map(Self::te_text)
         .collect();
-        LiveTacticalEffectiveness {
-            overall: Self::te_pct(Some(root)),
-            tactical_understanding: Self::te_pct(tu),
+        Some(LiveTacticalEffectiveness {
+            overall,
+            tactical_understanding,
             player_ability: Self::te_pct(area(FmbIds::TE_KEY_ABILITY)),
             player_buy_in: Self::te_pct(area(FmbIds::TE_KEY_BUY_IN)),
             next_match_info: Self::te_pct(area(FmbIds::TE_KEY_NEXT_MATCH)),
             complexity: Self::te_pct(Self::field(tu, FmbIds::TE_KEY_COMPLEXITY)),
             tu_areas: FmbIds::TE_TU_AREAS
                 .iter()
-                .map(|&(id, key)| (key, Self::te_pct(Self::field(tu, id))))
+                .filter_map(|&(id, key)| Some((key, Self::te_pct(Self::field(tu, id))?)))
                 .collect(),
             feedback,
-        }
+        })
     }
 
-    /// Percentage (0–100) stored under a report node's value record.
-    fn te_pct(node: Option<&Value>) -> u8 {
+    /// Percentage (0–100) stored under a report node's value record; `None` when absent.
+    fn te_pct(node: Option<&Value>) -> Option<u8> {
         let value = Self::field(node, FmbIds::TE_KEY_VALUE);
-        Self::num_i64(Self::field(value, FmbIds::TE_KEY_PCT)).map_or(0, |p| p.clamp(0, 100) as u8)
+        Self::num_i64(Self::field(value, FmbIds::TE_KEY_PCT)).map(|p| p.clamp(0, 100) as u8)
     }
 
     /// Staff text without FM's link markup: `\u{1}payload\u{2}Name\u{1}` becomes `Name`.
@@ -3840,7 +3845,8 @@ impl<T: BridgeTransport> FmbClient<T> {
                 _ => {}
             }
         }
-        (!out.is_empty()).then_some(out)
+        let out = out.trim();
+        (!out.is_empty()).then(|| out.to_string())
     }
 
     /// Read FM27's live Coaching Assignments screen (`TeamTrainingReference|1700935276`),
@@ -10293,7 +10299,7 @@ mod tests {
             node(FmbIds::TE_KEY_TU, tu),
         ]});
 
-        let te = FmbClient::<MockTransport>::parse_tactical_effectiveness(&root);
+        let te = FmbClient::<MockTransport>::parse_tactical_effectiveness(&root).unwrap();
         assert_eq!(
             (
                 te.overall,
@@ -10301,13 +10307,39 @@ mod tests {
                 te.player_ability,
                 te.player_buy_in
             ),
-            (53, 54, 55, 45)
+            (53, 54, Some(55), Some(45))
         );
-        assert_eq!((te.next_match_info, te.complexity), (65, 24));
+        assert_eq!(
+            (te.next_match_info, te.complexity),
+            (Some(65), Some(24))
+        );
         assert!(te.tu_areas.contains(&("buildup", 39)));
         assert_eq!(
             te.feedback,
             vec!["We know St. Gallen's players.".to_string()]
         );
+    }
+
+    #[test]
+    fn tactical_effectiveness_skips_missing_areas_and_requires_tu() {
+        let pct = |p: i64| json!([FmbIds::TE_KEY_VALUE, "R", {"entries": [[FmbIds::TE_KEY_PCT, "N", p.to_string()]]}]);
+        let node = |k: i64, entries: Vec<Value>| json!([k, "R", {"entries": entries}]);
+        let parse = |entries: Vec<Value>| {
+            FmbClient::<MockTransport>::parse_tactical_effectiveness(&json!({ "entries": entries }))
+        };
+        let (id, key) = FmbIds::TE_TU_AREAS[0];
+        let (other_id, _) = FmbIds::TE_TU_AREAS[1];
+
+        let te = parse(vec![
+            pct(53),
+            node(FmbIds::TE_KEY_TU, vec![pct(54), node(id, vec![pct(39)]), node(other_id, vec![])]),
+        ])
+        .unwrap();
+        assert_eq!(te.tu_areas, vec![(key, 39)]);
+        assert_eq!((te.player_ability, te.complexity), (None, None));
+
+        assert!(parse(vec![pct(53)]).is_none());
+        assert!(parse(vec![node(FmbIds::TE_KEY_TU, vec![pct(54)])]).is_none());
+        assert!(parse(vec![pct(53), node(FmbIds::TE_KEY_TU, vec![])]).is_none());
     }
 }

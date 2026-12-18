@@ -239,10 +239,10 @@ fn effectiveness(ctx: &mut Ctx) -> Result<()> {
         "overall={} tactical_understanding={} player_ability={} player_buy_in={} next_match_info={} complexity={}",
         te.overall,
         te.tactical_understanding,
-        te.player_ability,
-        te.player_buy_in,
-        te.next_match_info,
-        te.complexity
+        pct_or_dash(te.player_ability),
+        pct_or_dash(te.player_buy_in),
+        pct_or_dash(te.next_match_info),
+        pct_or_dash(te.complexity)
     );
     for (key, pct) in &te.tu_areas {
         println!("  {key:<10} {pct}");
@@ -251,6 +251,10 @@ fn effectiveness(ctx: &mut Ctx) -> Result<()> {
         println!("  · {line}");
     }
     Ok(())
+}
+
+fn pct_or_dash(pct: Option<u8>) -> String {
+    pct.map_or_else(|| "-".into(), |p| p.to_string())
 }
 
 fn coaches(ctx: &mut Ctx) -> Result<()> {

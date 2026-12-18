@@ -154,7 +154,6 @@ pub(crate) fn apply_tactic_to_app(
 ) {
     app.state.tactic = tactic;
     app.selected_slot = Some(0);
-    app.training_ui.live_te = None;
     if open_analyser {
         app.section = NavSection::Tactic;
         app.tactic_tab = TacticTab::Analyse;
@@ -175,6 +174,7 @@ pub(crate) fn replace_squad(
 ) {
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
     app.state.squad = players;
+    app.training_ui.live_te = None;
     app.state.squad_source = source;
     if let Some(club) = club.filter(|c| !c.is_empty()) {
         app.state.my_club = club;
@@ -678,6 +678,7 @@ pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<Archite
     let lang = app.state.lang;
     let ps = make_sample_squad();
     app.state.squad = ps;
+    app.training_ui.live_te = None;
     app.state.squad_source = l(lang, "exemplo (fictício)", "sample (fictional)").to_string();
     app.state.my_club.clear();
     auto_pick_xi(&mut app.state.tactic, &app.state.squad);
@@ -910,6 +911,7 @@ pub fn render_team_squad(
                             .label(l(lang, "Limpar", "Clear"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.squad.clear();
+                                this.training_ui.live_te = None;
                                 this.state.squad_source.clear();
                                 this.state.my_club.clear();
                                 for s in &mut this.state.tactic.slots {
