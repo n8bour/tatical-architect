@@ -2,7 +2,7 @@
 //! for Tactic › Analyse (IP / OOP / BOTH toggle, role code, player surname, score badge).
 
 use crate::widgets::common::{
-    paint_arc_stroke, paint_arrow, paint_circle_fill, paint_rect_stroke, rgba_f32, score_color,
+    pal, paint_arc_stroke, paint_arrow, paint_circle_fill, paint_rect_stroke, rgba_f32, score_color,
     ArcStroke,
     short_surname, RADIUS,
 };
@@ -107,8 +107,8 @@ pub fn interactive_pitch(
                 let bw: f32 = bounds.size.width.into();
                 let bh: f32 = bounds.size.height.into();
 
-                let grass1: Hsla = rgb(0x2c5a36).into();
-                let grass2: Hsla = rgb(0x275131).into();
+                let grass1: Hsla = rgb(pal::pitch::GRASS).into();
+                let grass2: Hsla = rgb(pal::pitch::GRASS_STRIPE).into();
                 let line_col = rgba_f32(1.0, 1.0, 1.0, 0.6);
 
                 // Base grass + horizontal stripes
@@ -305,11 +305,11 @@ pub fn interactive_pitch(
         // Disc like the browser build: fit colour when a player is assigned, dark otherwise.
         let token_bg: Hsla = match score {
             Some(sc) if !surname.is_empty() => score_color(sc),
-            _ if mode == PitchPhaseMode::Oop => rgb(0x3d4a5a).into(),
+            _ if mode == PitchPhaseMode::Oop => rgb(pal::pitch::OOP_SHIFT).into(),
             _ => rgba_f32(0.0, 0.0, 0.0, 0.42),
         };
         let border_col: Hsla = if is_selected {
-            rgb(0xffe680).into()
+            rgb(pal::pitch::SELECT_RING).into()
         } else {
             rgba_f32(1.0, 1.0, 1.0, 0.85)
         };
@@ -348,7 +348,7 @@ pub fn interactive_pitch(
                             div()
                                 .text_size(px(if role_badge.len() > 4 { 9.0 } else { 11.0 }))
                                 .font_bold()
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(pal::WHITE))
                                 .child(role_badge),
                         )
                         .when_some(score.filter(|_| !surname.is_empty()), |el, sc| {
@@ -359,7 +359,7 @@ pub fn interactive_pitch(
                                     .left(px(disc - 2.0))
                                     .text_size(px(10.0))
                                     .font_semibold()
-                                    .text_color(rgb(0xffffff))
+                                    .text_color(rgb(pal::WHITE))
                                     .child(sc.to_string()),
                             )
                         }),
@@ -372,7 +372,7 @@ pub fn interactive_pitch(
                         .bg(rgba_f32(0.0, 0.0, 0.0, 0.35))
                         .text_size(px(11.0))
                         .font_semibold()
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(pal::WHITE))
                         .truncate()
                         .child(if surname.is_empty() {
                             pos_code.to_string()

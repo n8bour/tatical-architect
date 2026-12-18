@@ -7,7 +7,7 @@
 //! opponent & trails toggles).
 
 use crate::widgets::common::{
-    paint_arc_stroke, paint_arrow, paint_canvas_pill, paint_centered_text, paint_circle_fill,
+    pal, paint_arc_stroke, paint_arrow, paint_canvas_pill, paint_centered_text, paint_circle_fill,
     ArcStroke, CanvasPill,
     paint_ellipse_fill, paint_rect_stroke, parse_css_color, rgba_f32, short_surname, with_alpha,
 };
@@ -402,12 +402,12 @@ fn paint_animated_frame(
     let pt = |x110: f32, y72: f32| point(px(ox + x110 * sx), px(oy + y72 * sy));
 
     // Grass + vertical stripes
-    window.paint_quad(fill(bounds, rgb(0x2c5a36)));
+    window.paint_quad(fill(bounds, rgb(pal::pitch::GRASS)));
     for k in (1..10).step_by(2) {
         let x0 = 3.0 + (k as f32) * 10.4;
         window.paint_quad(fill(
             Bounds::new(pt(x0, 2.0), size(px(10.4 * sx), px(68.0 * sy))),
-            rgb(0x275131),
+            rgb(pal::pitch::GRASS_STRIPE),
         ));
     }
 
@@ -509,7 +509,7 @@ fn paint_animated_frame(
                     "11v11 canvas renderer ready — awaiting ta-core::live::sim_model",
                 ),
                 center: pt(55.0, 36.0),
-                fg: rgb(0xffffff).into(),
+                fg: rgb(pal::WHITE).into(),
                 bg: rgba_f32(0.08, 0.08, 0.1, 0.8),
                 font_size: 12.0,
             },
@@ -559,7 +559,7 @@ fn paint_animated_frame(
                     bounds,
                     text: &o.label,
                     center: pt((x1 + x2) * 0.5, 5.4),
-                    fg: rgb(0xffffff).into(),
+                    fg: rgb(pal::WHITE).into(),
                     bg: rgba_f32(0.08, 0.07, 0.06, 0.74),
                     font_size: 10.0,
                 },
@@ -598,7 +598,7 @@ fn paint_animated_frame(
                             bounds,
                             text: &z.label,
                             center: point(c.x, c.y - px(r + 10.0)),
-                            fg: rgb(0xffffff).into(),
+                            fg: rgb(pal::WHITE).into(),
                             bg: rgba_f32(0.08, 0.07, 0.06, 0.75),
                             font_size: 10.0,
                         },
@@ -626,7 +626,7 @@ fn paint_animated_frame(
                             bounds,
                             text: &z.label,
                             center: pt((x1 + x2) * 0.5, y1.min(y2) + 2.8),
-                            fg: rgb(0xffffff).into(),
+                            fg: rgb(pal::WHITE).into(),
                             bg: rgba_f32(0.08, 0.07, 0.06, 0.75),
                             font_size: 10.0,
                         },
@@ -721,8 +721,8 @@ fn paint_animated_frame(
         let b = seg[1];
         let kind = b.kind;
         let col = match kind {
-            BallKind::Shot => rgb(0xff9b42).into(),
-            BallKind::Dribble => rgb(0xffe27a).into(),
+            BallKind::Shot => rgb(pal::pitch::SHOT_ORANGE).into(),
+            BallKind::Dribble => rgb(pal::pitch::FOCUS_GOLD).into(),
             BallKind::Opp => rgba_f32(0.92, 0.92, 0.92, 0.7),
             _ => rgba_f32(1.0, 1.0, 1.0, 0.9),
         };
@@ -858,7 +858,7 @@ fn paint_animated_frame(
         facing.add_polygon(&[tip, fl, fr], true);
         if let Ok(path) = facing.build() {
             let fc: Hsla = if is_f {
-                rgb(0xffe27a).into()
+                rgb(pal::pitch::FOCUS_GOLD).into()
             } else {
                 rgba_f32(1.0, 1.0, 1.0, 0.85)
             };
@@ -875,7 +875,7 @@ fn paint_animated_frame(
                     start_rad: 0.0,
                     end_rad: TAU,
                     width: 2.2,
-                    color: rgb(0xffe27a).into(),
+                    color: rgb(pal::pitch::FOCUS_GOLD).into(),
                     dash: None,
                     segments: 24,
                 },
@@ -884,24 +884,24 @@ fn paint_animated_frame(
 
         // Token body & border
         let body_col: Hsla = if is_gk {
-            rgb(0x464a52).into()
+            rgb(pal::pitch::GK_ANIM).into()
         } else if oopish {
             if is_f {
-                rgb(0x2563eb).into()
+                rgb(pal::pitch::OOP_ANIM_FOCUS).into()
             } else {
-                rgb(0x1d416b).into()
+                rgb(pal::pitch::OOP_ANIM).into()
             }
         } else if is_f {
-            rgb(0x0f8a52).into()
+            rgb(pal::pitch::IP_ANIM_FOCUS).into()
         } else {
-            rgb(0x135737).into()
+            rgb(pal::pitch::IP_ANIM).into()
         };
         let rim_col: Hsla = if is_gk {
-            rgb(0xfacc15).into()
+            rgb(pal::pitch::GK_RIM).into()
         } else if is_f {
-            rgb(0xffe27a).into()
+            rgb(pal::pitch::FOCUS_GOLD).into()
         } else {
-            rgb(0xffffff).into()
+            rgb(pal::WHITE).into()
         };
         paint_circle_fill(window, c, r, body_col, 24);
         paint_arc_stroke(
@@ -920,7 +920,7 @@ fn paint_animated_frame(
 
         let role_id = if oopish { p.oop_role } else { p.ip_role };
         let ab = role_by_id(role_id).map(|rr| rr.ab).unwrap_or("?");
-        paint_centered_text(window, cx, ab, c, (r * 0.72).max(8.5), rgb(0xffffff).into(), true);
+        paint_centered_text(window, cx, ab, c, (r * 0.72).max(8.5), rgb(pal::WHITE).into(), true);
 
         if let Some(pid) = p.slot.pid.as_deref() {
             if let Some(nm) = names.get(pid) {
@@ -934,7 +934,7 @@ fn paint_animated_frame(
                     rgba_f32(0.0, 0.0, 0.0, 0.82),
                     false,
                 );
-                paint_centered_text(window, cx, nm, lbl, 9.5, rgb(0xffffff).into(), false);
+                paint_centered_text(window, cx, nm, lbl, 9.5, rgb(pal::WHITE).into(), false);
             }
         }
     }
@@ -968,7 +968,7 @@ fn paint_animated_frame(
         14,
     );
     let ball_air = pt(bx_v, by_v - ball_now.z * 3.1);
-    paint_circle_fill(window, ball_air, br, rgb(0xffffff).into(), 16);
+    paint_circle_fill(window, ball_air, br, rgb(pal::WHITE).into(), 16);
     paint_arc_stroke(
         window,
         ArcStroke {
@@ -977,7 +977,7 @@ fn paint_animated_frame(
             start_rad: 0.0,
             end_rad: TAU,
             width: 1.1,
-            color: rgb(0x111111).into(),
+            color: rgb(pal::pitch::BALL_OUTLINE).into(),
             dash: None,
             segments: 16,
         },
@@ -986,7 +986,7 @@ fn paint_animated_frame(
         window,
         point(ball_air.x + px(br * 0.22), ball_air.y - px(br * 0.18)),
         br * 0.32,
-        rgb(0x1f2937).into(),
+        rgb(pal::pitch::BALL_PATCH).into(),
         10,
     );
 
@@ -998,7 +998,7 @@ fn paint_animated_frame(
             bounds,
             text: phase_label,
             center: pt(18.0, 67.2),
-            fg: rgb(0xffffff).into(),
+            fg: rgb(pal::WHITE).into(),
             bg: rgba_f32(0.08, 0.07, 0.06, 0.78),
             font_size: 11.0,
         },

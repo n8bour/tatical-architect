@@ -503,7 +503,7 @@ impl ArchitectApp {
         let lang = self.state.lang;
         let ink: Hsla = rgb(pal::BAR_INK).into();
         let ink_soft = with_alpha(ink, 0.86);
-        let shade = |a: f32| -> Hsla { with_alpha(rgb(0x000000).into(), a) };
+        let shade = |a: f32| -> Hsla { with_alpha(rgb(pal::BLACK).into(), a) };
         let compact = self.state.nav_compact || width < 760.0;
         let show_status_labels = width >= 1560.0;
         let show_brand_label = width >= 1366.0;

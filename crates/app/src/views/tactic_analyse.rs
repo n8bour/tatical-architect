@@ -225,7 +225,7 @@ fn sev_icon(sev: Severity) -> impl IntoElement {
         .bg(rgb(col))
         .text_xs()
         .font_bold()
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(pal::WHITE))
         .child(sym)
 }
 

@@ -2,7 +2,7 @@
 //! `ta_core::types::SynergyLink`s with color-coded lines, arrowheads, and role nodes.
 
 use crate::widgets::common::{
-    paint_arc_stroke, paint_arrow, paint_centered_text, paint_circle_fill, paint_rect_stroke,
+    pal, paint_arc_stroke, paint_arrow, paint_centered_text, paint_circle_fill, paint_rect_stroke,
     ArcStroke,
     rgba_f32,
 };
@@ -16,14 +16,14 @@ use ta_core::types::{Lang, SynergyLink, SynergyLinkType, SynergyPhase, SynergyRe
 /// Returns the canonical visual color for each synergy link type.
 pub fn synergy_link_color(link_type: SynergyLinkType) -> Hsla {
     match link_type {
-        SynergyLinkType::Build => rgb(0x14b8a6).into(),
-        SynergyLinkType::Chain => rgb(0x22c55e).into(),
-        SynergyLinkType::Cross => rgb(0x3b82f6).into(),
-        SynergyLinkType::Front => rgb(0xd97706).into(),
-        SynergyLinkType::Flank => rgb(0xa855f7).into(),
-        SynergyLinkType::Press => rgb(0xef4444).into(),
-        SynergyLinkType::FlankDef => rgb(0xa855f7).into(),
-        SynergyLinkType::Counter => rgb(0xf59e0b).into(),
+        SynergyLinkType::Build => rgb(pal::synergy::BUILD).into(),
+        SynergyLinkType::Chain => rgb(pal::synergy::CHAIN).into(),
+        SynergyLinkType::Cross => rgb(pal::synergy::CROSS).into(),
+        SynergyLinkType::Front => rgb(pal::synergy::FRONT).into(),
+        SynergyLinkType::Flank => rgb(pal::synergy::FLANK).into(),
+        SynergyLinkType::Press => rgb(pal::synergy::PRESS).into(),
+        SynergyLinkType::FlankDef => rgb(pal::synergy::FLANK).into(),
+        SynergyLinkType::Counter => rgb(pal::synergy::COUNTER).into(),
     }
 }
 
@@ -100,7 +100,7 @@ pub fn synergy_map_canvas(
                     let pt = |vx: f32, vy: f32| point(px(ox + vx * sx), px(oy + vy * sy));
 
                     // Pitch surface
-                    window.paint_quad(fill(bounds, rgb(0x2c5a36)));
+                    window.paint_quad(fill(bounds, rgb(pal::pitch::GRASS)));
                     let line_col = rgba_f32(1.0, 1.0, 1.0, 0.6);
 
                     paint_rect_stroke(window, pt(2.0, 2.0), 96.0 * sx, 60.0 * sy, 1.1, line_col, None);
@@ -142,9 +142,9 @@ pub fn synergy_map_canvas(
 
                     // Role nodes
                     let node_fill: Hsla = if is_oop {
-                        rgb(0x1e3a5f).into()
+                        rgb(pal::pitch::OOP_TOKEN).into()
                     } else {
-                        rgb(0x0b5d3a).into()
+                        rgb(pal::pitch::IP_TOKEN).into()
                     };
                     let r = (3.2 * scale).clamp(8.5, 14.0);
                     for (x, y, ab) in &node_data {
@@ -163,7 +163,7 @@ pub fn synergy_map_canvas(
                                 segments: 20,
                             },
                         );
-                        paint_centered_text(window, cx, ab, c, (r * 0.78).max(8.0), rgb(0xffffff).into(), true);
+                        paint_centered_text(window, cx, ab, c, (r * 0.78).max(8.0), rgb(pal::WHITE).into(), true);
                     }
                 },
             )

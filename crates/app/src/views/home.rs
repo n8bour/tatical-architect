@@ -36,7 +36,7 @@ fn step_card(
         theme.muted
     };
     let badge_fg: Hsla = if done {
-        rgb(0xffffff).into()
+        rgb(pal::WHITE).into()
     } else {
         theme.muted_foreground
     };

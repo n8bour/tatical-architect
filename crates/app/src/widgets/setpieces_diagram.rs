@@ -4,7 +4,7 @@
 //! x in 0..68 pitch width, y = 0 at goal line).
 
 use crate::widgets::common::{
-    paint_arc_stroke, paint_centered_text, paint_circle_fill, paint_rect_stroke, rgba_f32,
+    pal, paint_arc_stroke, paint_centered_text, paint_circle_fill, paint_rect_stroke, rgba_f32,
     ArcStroke,
     short_surname,
 };
@@ -66,11 +66,11 @@ pub fn setpiece_half_pitch(
         .filter_map(|r| {
             let (x, y) = slot_coords(kind, &r.key)?;
             let col: Hsla = if r.key.starts_with("back") || r.key.starts_with('o') {
-                rgb(0x2d5f8f).into()
+                rgb(pal::pitch::SP_BLUE).into()
             } else if r.key == "taker" {
-                rgb(0xb7791f).into()
+                rgb(pal::pitch::SP_GOLD).into()
             } else {
-                rgb(0x0b5d3a).into()
+                rgb(pal::pitch::IP_TOKEN).into()
             };
             let code = r
                 .code
@@ -108,7 +108,7 @@ pub fn setpiece_half_pitch(
                                 point(px(ox + vx * sx), px(oy + (vy + 1.0) * sy))
                             };
 
-                            window.paint_quad(fill(bounds, rgb(0x2c5a36)));
+                            window.paint_quad(fill(bounds, rgb(pal::pitch::GRASS)));
                             let line_col = rgba_f32(1.0, 1.0, 1.0, 0.6);
 
                             // Goal line
@@ -180,7 +180,7 @@ pub fn setpiece_half_pitch(
                             if show_gk {
                                 let gk_c = pt(34.0, 1.6);
                                 let gk_r = (1.8 * scale).clamp(7.0, 11.0);
-                                paint_circle_fill(window, gk_c, gk_r, rgb(0x3c3f46).into(), 18);
+                                paint_circle_fill(window, gk_c, gk_r, rgb(pal::pitch::GK_TOKEN).into(), 18);
                                 paint_arc_stroke(
                                     window,
                                     ArcStroke {
@@ -189,7 +189,7 @@ pub fn setpiece_half_pitch(
                                         start_rad: 0.0,
                                         end_rad: TAU,
                                         width: 1.1,
-                                        color: rgb(0xffffff).into(),
+                                        color: rgb(pal::WHITE).into(),
                                         dash: None,
                                         segments: 18,
                                     },
@@ -200,7 +200,7 @@ pub fn setpiece_half_pitch(
                                     "GK",
                                     gk_c,
                                     (gk_r * 0.8).max(7.5),
-                                    rgb(0xffffff).into(),
+                                    rgb(pal::WHITE).into(),
                                     true,
                                 );
                             }
@@ -218,7 +218,7 @@ pub fn setpiece_half_pitch(
                                         start_rad: 0.0,
                                         end_rad: TAU,
                                         width: 1.2,
-                                        color: rgb(0xffffff).into(),
+                                        color: rgb(pal::WHITE).into(),
                                         dash: None,
                                         segments: 20,
                                     },
@@ -229,7 +229,7 @@ pub fn setpiece_half_pitch(
                                     code,
                                     c,
                                     (r * 0.72).max(7.5),
-                                    rgb(0xffffff).into(),
+                                    rgb(pal::WHITE).into(),
                                     true,
                                 );
                                 if !name.is_empty() {
@@ -250,7 +250,7 @@ pub fn setpiece_half_pitch(
                                         name,
                                         label_pt,
                                         9.5,
-                                        rgb(0xffffff).into(),
+                                        rgb(pal::WHITE).into(),
                                         false,
                                     );
                                 }
