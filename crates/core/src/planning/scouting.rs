@@ -6,8 +6,8 @@ use crate::data::{attr_from_norm_header, l, norm_header, role_by_id, roles_for, 
 use crate::engine::scoring::{pos_factor, role_score, slot_score};
 use crate::types::{
     Attr, AttrLookup, BestGain, Foot, JoinLikelihood, Lang, LoanFilter, Phase, Player, PosGroup,
-    PosLevel, Role, ScoutContext, ScoutDb, ScoutFilter, ScoutHid, ScoutMatch, ScoutPers,
-    ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
+    PosLevel, Role, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutHid, ScoutMatch,
+    ScoutPers, ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
     SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
 use rayon::prelude::*;
@@ -1706,6 +1706,32 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
                 value_max: Some(cheap),
                 club_rep_max: Some(4000),
                 sort: ScoutSort::Pa,
+                ..d()
+            },
+            need_squad: false,
+            need_my_club: false,
+            weak_spot: false,
+        },
+        ScoutPreset {
+            key: "engine_physical",
+            icon: "⚡",
+            name: l(lang, "Físico do motor FM27", "FM27 engine physicals").to_string(),
+            desc: l(
+                lang,
+                "Velocidade, Aceleração e Resistência ≥ 13: o nível da Liga Portugal nos testes FM27, os atributos que mais pesam no motor.",
+                "Pace, Acceleration and Stamina ≥ 13: Liga Portugal level in FM27 tests, the attributes the match engine rewards most.",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                age_max: Some(30),
+                attrs: [Attr::Pac, Attr::Acc, Attr::Sta]
+                    .into_iter()
+                    .map(|k| ScoutAttrFilter {
+                        k: Some(k),
+                        min: Some(13),
+                    })
+                    .collect(),
+                sort: ScoutSort::Ca,
                 ..d()
             },
             need_squad: false,

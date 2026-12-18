@@ -58,11 +58,11 @@ pub struct TacticPiSpec {
 
 /// Centralized FM27 bridge protocol IDs (`FMB_IDS`).
 ///
-/// Verified against FM27 27.1.0.2505117 with Tactical Bible Bridge 0.4.2.
+/// First verified against FM27 27.1.0.2505117 with Tactical Bible Bridge 0.4.2; the training
+/// week reads and whole-week apply were verified live on FM27 27.2.1 with plugin 0.4.4.
 pub struct FmbIds;
 
 impl FmbIds {
-    pub const BUILT_FOR: &'static str = "FM27 27.1 (verified with Tactical Bible Bridge 0.4)";
     pub const DEFAULT_HOST: &'static str = "127.0.0.1";
     pub const DEFAULT_PORT: u16 = 27029;
 
