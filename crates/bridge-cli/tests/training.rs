@@ -120,6 +120,19 @@ fn tree_weeks_reply(cmd: &str, applied: &Mutex<HashMap<String, i64>>) -> String 
     format!("OK {}", nodes.join("\u{1e}"))
 }
 
+fn te_report() -> Value {
+    let pct = |p: i64| json!([FmbIds::TE_KEY_VALUE, "R", {"entries": [[FmbIds::TE_KEY_PCT, "N", p.to_string()]]}]);
+    let node = |k: i64, entries: Vec<Value>| json!([k, "R", {"entries": entries}]);
+    let text = |s: &str| json!([FmbIds::TE_KEY_FEEDBACK, "R", {"entries": [[FmbIds::TE_KEY_TEXT, "S", s]]}]);
+    json!({"entries": [
+        pct(53),
+        node(FmbIds::TE_KEY_NEXT_MATCH, vec![pct(65), text("We know \u{1}AwAA\u{2}St. Gallen\u{1}'s players.")]),
+        node(FmbIds::TE_KEY_ABILITY, vec![pct(55), text("\u{1}AwAA\u{1}")]),
+        node(FmbIds::TE_KEY_BUY_IN, vec![pct(45)]),
+        node(FmbIds::TE_KEY_TU, vec![pct(54), node(FmbIds::TE_KEY_COMPLEXITY, vec![pct(24)])]),
+    ]})
+}
+
 fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
     let slot0_sid = Arc::new(AtomicI32::new(300));
     let applied_weeks: Arc<Mutex<HashMap<String, i64>>> = Arc::default();
@@ -175,7 +188,9 @@ fn training_fake() -> impl Fn(&str) -> String + Send + Sync + 'static {
         if cmd.starts_with("READ ") || cmd.starts_with("READAT ") {
             return read_reply(cmd, |req| {
                 let prop = prop_of(req);
-                if req.starts_with(FmbIds::REF_TEAM_TRAINING) {
+                if req.starts_with(FmbIds::REF_TACTIC) && prop == FmbIds::TE_PROP_REPORT {
+                    te_report().to_string()
+                } else if req.starts_with(FmbIds::REF_TEAM_TRAINING) {
                     match prop {
                         FmbIds::TR_PROP_COACH_ASSIGNMENTS => {
                             let mut c1_entries = vec![dyn_entry(
@@ -600,6 +615,20 @@ fn read_commands_work_without_yes_and_emit_no_writes() {
         "{}",
         r_weeks.stdout
     );
+
+    let r_te = p.fmb(&["training", "effectiveness"]);
+    assert!(r_te.ok, "{r_te:?}");
+    assert!(
+        r_te.stdout.contains("overall=53") && r_te.stdout.contains("complexity=24"),
+        "{}",
+        r_te.stdout
+    );
+    assert!(
+        r_te.stdout.contains("· We know St. Gallen's players."),
+        "{}",
+        r_te.stdout
+    );
+    assert_eq!(r_te.stdout.matches('·').count(), 1, "{}", r_te.stdout);
 
     assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
     assert!(p.received_verb("WRITE").is_empty(), "{:?}", p.received());

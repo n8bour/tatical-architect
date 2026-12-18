@@ -7,8 +7,8 @@ pub mod training;
 
 pub use gameplans::{game_intent, game_plan, scenario_meta};
 pub use generator::{
-    depth_chart, form_depth, formation_pairs, generate_tactic, generate_tis, pair_cost, weak_spots,
-    FormationPair, GeneratedTis,
+    changed_familiarity_areas, depth_chart, form_depth, formation_pairs, generate_tactic,
+    generate_tis, pair_cost, tactic_change_note, weak_spots, FormationPair, GeneratedTis,
 };
 pub use scouting::{
     best_gain, best_roles, enrich_from_scout, game_date_from_info, infer_game_date,

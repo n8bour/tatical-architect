@@ -19,6 +19,8 @@ use ta_core::types::{
 pub enum TrainingCmd {
     /// Print live coaches, internal IDs, assigned categories, and star ratings.
     Coaches,
+    /// Print FM27's Tactical Effectiveness report for the active tactic (read-only).
+    Effectiveness,
     /// Print current rest / condition intensity rules.
     Rest,
     /// Print active mentoring group IDs.
@@ -160,6 +162,7 @@ pub enum TrainingCmd {
 pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
     match cmd {
         TrainingCmd::Coaches => coaches(ctx),
+        TrainingCmd::Effectiveness => effectiveness(ctx),
         TrainingCmd::Rest => rest(ctx),
         TrainingCmd::Mentoring => mentoring(ctx),
         TrainingCmd::Calendar => calendar(ctx),
@@ -247,6 +250,31 @@ fn parse_intensity_id(intensity_id: i32) -> Result<TrainingIntensity> {
 // ---------------------------------------------------------------------------------------------
 // read-only commands
 // ---------------------------------------------------------------------------------------------
+
+fn effectiveness(ctx: &mut Ctx) -> Result<()> {
+    let c = ctx.context()?;
+    let te = ctx.fmb.read_tactical_effectiveness(c)?;
+    println!(
+        "overall={} tactical_understanding={} player_ability={} player_buy_in={} next_match_info={} complexity={}",
+        te.overall,
+        te.tactical_understanding,
+        pct_or_dash(te.player_ability),
+        pct_or_dash(te.player_buy_in),
+        pct_or_dash(te.next_match_info),
+        pct_or_dash(te.complexity)
+    );
+    for (key, pct) in &te.tu_areas {
+        println!("  {key:<10} {pct}");
+    }
+    for line in &te.feedback {
+        println!("  · {line}");
+    }
+    Ok(())
+}
+
+fn pct_or_dash(pct: Option<u8>) -> String {
+    pct.map_or_else(|| "-".into(), |p| p.to_string())
+}
 
 fn coaches(ctx: &mut Ctx) -> Result<()> {
     let c = ctx.context()?;

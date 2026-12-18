@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ta_core::data::{attr_name, l, pt_terms, t_name, ti_by_key, ti_name, ti_opt_name, ti_val};
 use ta_core::data::setpiece_routines::{SET_PIECES_OVERVIEW_EN, SET_PIECES_OVERVIEW_PT, SET_PIECE_CATEGORIES};
-use ta_core::engine::set_piece_plan;
+use ta_core::engine::{fm27_set_piece_notes, set_piece_plan};
 use ta_core::engine::{rank_routines_in, routine_pool, RoutineEval};
 use ta_core::live::fmbridge::FmbClient;
 use ta_core::types::{Attr, Lang, Player, SetPiecePlan, SetPieceRole, SetPieceTaker};
@@ -671,6 +671,12 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         );
     }
 
+    // Fixed FM27 notes (squad-independent), apart from the tips above so "Nothing to highlight" can show.
+    let notes = panel(l(lang, "Notas FM27", "FM27 notes"), cx).children(
+        fm27_set_piece_notes(lang)
+            .map(|n| div().py_1().text_xs().text_color(theme.foreground).child(n)),
+    );
+
     // Routines
     let attack = panel(l(lang, "Canto ofensivo", "Attacking corner"), cx)
         .child(setpiece_half_pitch(
@@ -706,7 +712,16 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         .v_flex()
         .gap_4()
         .child(header)
-        .child(div().h_flex().flex_wrap().items_start().gap_4().child(takers).child(tips))
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap_4()
+                .child(takers)
+                .child(tips)
+                .child(notes),
+        )
         .child(div().h_flex().flex_wrap().items_start().gap_4().child(attack).child(defend))
         .child(routines_panel(&routine_pool(&app.state.tactic, ps), lang, &theme, cx))
         .into_any_element()

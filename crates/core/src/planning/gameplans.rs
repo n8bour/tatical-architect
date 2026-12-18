@@ -428,7 +428,9 @@ pub fn game_plan(
             .and_then(|id| pm.get(id).copied());
         let fit_of = |rid: &str| -> f64 {
             match (p, role_by_id(rid)) {
-                (Some(pl), Some(r)) => role_score(pl, r).map(|rf| rf.score as f64).unwrap_or(0.0),
+                (Some(pl), Some(r)) => role_score(pl, r, si.group)
+                    .map(|rf| rf.score as f64)
+                    .unwrap_or(0.0),
                 _ => 50.0,
             }
         };
@@ -1129,7 +1131,8 @@ pub fn game_plan(
                 &mut subs,
                 &|p, si| {
                     let rs = role_by_id(&t.slots[si].ip)
-                        .and_then(|r| role_score(p, r))
+                        .zip(slot_info(&t.ip_form, &t.slots[si].ip_code))
+                        .and_then(|(r, m)| role_score(p, r, m.group))
                         .map(|rf| rf.score as f64)
                         .unwrap_or(0.0);
                     attack_q(p) + rs / 20.0
@@ -1633,7 +1636,8 @@ pub fn game_plan(
                 &mut subs,
                 &|p, si| {
                     let rs = role_by_id(&t.slots[si].oop)
-                        .and_then(|r| role_score(p, r))
+                        .zip(slot_info(&t.oop_form, &t.slots[si].oop_code))
+                        .and_then(|(r, m)| role_score(p, r, m.group))
                         .map(|rf| rf.score as f64)
                         .unwrap_or(0.0);
                     defend_q(p) + rs / 20.0
