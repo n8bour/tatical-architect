@@ -2535,6 +2535,49 @@ pub fn weak_spots(t: &Tactic, players: &[Player]) -> Vec<WeakSpot> {
     out
 }
 
+/// The eight familiarity areas a switch can reset: both shapes, then the team-instruction keys
+/// each Tactical Understanding area trains.
+const FAMILIARITY_AREAS: [&[&str]; 6] = [
+    &["loe", "dline"],
+    &["trigger"],
+    &["press_trap"],
+    &["passing", "tempo", "reception"],
+    &["buildup", "goal_kicks", "gk_target"],
+    &["patience", "crossing", "long_shots", "dribbling"],
+];
+
+/// Familiarity areas of `current` that switching to `new` would change (0..=8).
+pub fn changed_familiarity_areas(current: &Tactic, new: &Tactic) -> usize {
+    let shapes =
+        usize::from(current.ip_form != new.ip_form) + usize::from(current.oop_form != new.oop_form);
+    let tis = FAMILIARITY_AREAS
+        .iter()
+        .filter(|keys| keys.iter().any(|k| ti_val(current, k) != ti_val(new, k)))
+        .count();
+    shapes + tis
+}
+
+/// Cost of switching from `current` to `new`, from Right Mate's FM27 study (parts 4–6, FMPortugal):
+/// day one of a new tactic won ~10 fewer matches per 100; one match a week takes ~12 weeks to
+/// relearn. `None` when the new tactic keeps every familiarity area.
+pub fn tactic_change_note(current: &Tactic, new: &Tactic, lang: Lang) -> Option<String> {
+    let changed = changed_familiarity_areas(current, new);
+    if changed == 0 {
+        return None;
+    }
+    Some(if changed <= 2 {
+        match lang {
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa: perto da atual, o custo de mudar é pequeno."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic: close to it, so the switch costs little."),
+        }
+    } else {
+        match lang {
+            Lang::Pt => format!("Muda {changed} de 8 áreas de familiaridade face à tática ativa. Nos testes FM27, uma tática nova perde ~10 vitórias em 100 no primeiro dia e leva ~12 semanas a recuperar com um jogo por semana. Mude cedo (pré-época), faça dela a tática principal e treine-a."),
+            Lang::En => format!("Changes {changed} of 8 familiarity areas from your active tactic. In FM27 tests a brand-new tactic won ~10 fewer matches per 100 on day one and took ~12 weeks to relearn at one match a week. Switch early (pre-season), make it your main tactic and train it."),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2811,5 +2854,27 @@ mod tests {
                 mcs.iter().map(|r| r.id).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn tactic_change_note_scales_with_changed_familiarity_areas() {
+        let current = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        assert_eq!(tactic_change_note(&current, &current, Lang::En), None);
+
+        let flipped_trap = (ti_val(&current, "press_trap") + 1) % 2;
+        let warns = |new: &Tactic| {
+            tactic_change_note(&current, new, Lang::En)
+                .unwrap()
+                .contains("~10")
+        };
+
+        let mut close = current.clone();
+        close.ti.insert("press_trap".into(), flipped_trap);
+        assert_eq!(changed_familiarity_areas(&current, &close), 1);
+        assert!(!warns(&close));
+
+        let mut far = new_tactic("4-2-3-1 DM Wide", "4-4-2", Lang::En);
+        far.ti.insert("press_trap".into(), flipped_trap);
+        assert!(warns(&far));
     }
 }

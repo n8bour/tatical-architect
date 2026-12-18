@@ -20,7 +20,7 @@ use ta_core::data::{
     ti_opt_name, ti_val, training_area, FM_SECTIONS,
 };
 use ta_core::engine::{recommend_pis, set_piece_plan, slot_score, training_plan};
-use ta_core::planning::{depth_chart, generate_tactic, weak_spots};
+use ta_core::planning::{depth_chart, generate_tactic, tactic_change_note, weak_spots};
 use ta_core::types::{Expectation, GeneratorConfig, GeneratorResult, Lang, PlanStyle, Player, SynergyPhase};
 
 /// View-local UI state for the Tactic Generator.
@@ -574,6 +574,24 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                         })),
                 ),
         );
+
+    let change_note = app
+        .state
+        .tactic
+        .slots
+        .iter()
+        .any(|s| s.pid.is_some())
+        .then(|| tactic_change_note(&app.state.tactic, tac, lang))
+        .flatten();
+    let header = header.when_some(change_note, |h, note| {
+        h.child(
+            div()
+                .w_full()
+                .text_xs()
+                .text_color(theme.warning)
+                .child(note),
+        )
+    });
 
     // Section 1: Mentality
     let sec1 = panel(cx)
