@@ -1327,10 +1327,13 @@ pub fn suggest_friendly_days(
     let end = competitive
         .iter()
         .copied()
-        .filter(|&d| d > start)
+        .filter(|&d| d >= today)
         .min()
         .unwrap_or(today + WINDOW_DAYS)
         .min(today + WINDOW_DAYS);
+    if end <= start + 1 {
+        return (Vec::new(), count);
+    }
     let free = |d: i64, taken: &[i64]| {
         competitive.iter().all(|&c| (d - c).abs() > 1)
             && taken.iter().all(|&t| (d - t).abs() >= min_gap)
@@ -1341,7 +1344,7 @@ pub fn suggest_friendly_days(
         2 => 2,
         _ => 3,
     };
-    let span = (end - start).max(1);
+    let span = end - start;
     let mut chosen = Vec::new();
     for i in 0..count as i64 {
         let (lo, hi) = (
@@ -1355,6 +1358,16 @@ pub fn suggest_friendly_days(
             taken.push(d);
             chosen.push(d);
         }
+    }
+    while chosen.len() < count {
+        let Some(d) = (start..end)
+            .filter(|&d| free(d, &taken))
+            .min_by_key(|&d| (preference(d), d))
+        else {
+            break;
+        };
+        taken.push(d);
+        chosen.push(d);
     }
     chosen.sort_unstable();
     let missing = count - chosen.len();
@@ -2948,6 +2961,26 @@ mod tests {
             missing > 0,
             "eight friendlies 10 days apart cannot fit before the league"
         );
+
+        // An imminent competitive match (within LEAD_DAYS) means the season has started: do not
+        // skip past it and suggest friendlies between later fixtures.
+        let in_season = BridgeSeasonScan {
+            current_date: "2026-08-06".into(),
+            fixtures: vec![fixture("2026-08-08", false), fixture("2026-08-22", false)],
+            ..Default::default()
+        };
+        assert_eq!(suggest_friendly_days(&in_season, 3, 4), (Vec::new(), 3));
+
+        // Blocking the middle equal-width bucket with an existing friendly must still fit all
+        // requested friendlies when other days in the window remain free.
+        let blocked_middle = BridgeSeasonScan {
+            current_date: "2026-07-08".into(),
+            fixtures: vec![fixture("2026-07-21", true), fixture("2026-08-01", false)],
+            ..Default::default()
+        };
+        let (days, missing) = suggest_friendly_days(&blocked_middle, 3, 4);
+        assert_eq!(missing, 0, "expected 3 days to fit, got {days:?}");
+        assert_eq!(days.len(), 3);
     }
 
     #[test]

@@ -599,6 +599,19 @@ fn read_commands_work_without_yes_and_emit_no_writes() {
         r_weeks.stdout
     );
 
+    let r_friendlies = p.fmb(&["training", "friendlies", "--count", "2", "--gap", "4"]);
+    assert!(r_friendlies.ok, "{r_friendlies:?}");
+    assert!(
+        r_friendlies
+            .stdout
+            .lines()
+            .filter(|l| l.starts_with("2026-"))
+            .count()
+            == 2,
+        "{}",
+        r_friendlies.stdout
+    );
+
     assert!(p.received_verb("SENDJ").is_empty(), "{:?}", p.received());
     assert!(p.received_verb("WRITE").is_empty(), "{:?}", p.received());
 }
