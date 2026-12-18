@@ -10,7 +10,7 @@ pub mod setpiece_routines;
 pub mod sources;
 pub mod tactics_data;
 
-pub use me_weights::{me_weight, MeWeight, FM27_ME_WEIGHTS};
+pub use me_weights::{me_weights_for, Curve, MeWeight};
 pub use pi_rules::{
     pi_allowed, pi_block_reason, pi_conflict_in, pi_conflicts, pi_need, pi_violations, PiViolation,
     PiViolationKind,

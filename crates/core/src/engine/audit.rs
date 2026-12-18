@@ -1369,8 +1369,8 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], lang: Lang) -> AuditReport {
         for x in &slots {
             let Some(p) = x.p else { continue };
             let sc = slot_score(p, t, x.s);
-            let ri = x.ip.and_then(|r| role_score(p, r));
-            let ro = x.oop.and_then(|r| role_score(p, r));
+            let ri = x.ip.and_then(|r| role_score(p, r, x.a.group));
+            let ro = x.oop.and_then(|r| role_score(p, r, x.b.group));
             if sc < 50 {
                 let alt = best_roles_for_player(
                     p,
