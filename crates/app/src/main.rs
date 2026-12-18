@@ -33,7 +33,10 @@ use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewSt
 use crate::views::tactic_setpieces::render_setpieces;
 use crate::views::tactic_sheet::render_sheet;
 use crate::views::training::{render_training, TrainingViewState};
-use crate::views::scouting::{is_full_save_export, spawn_ingest_scout_path, spawn_load_scout_db, ScoutLoad};
+use crate::views::scouting::{
+    is_full_save_export, spawn_ingest_scout_path, spawn_load_scout_db,
+    spawn_parse_exported_scout_db, ScoutLoad,
+};
 use crate::widgets::common::{
     busy_floating_card, busy_top_bar, head_font, pal, toast_banner, with_alpha, RADIUS,
 };
@@ -45,7 +48,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
 use ta_backend::{
-    auto_update_fmsave_if_due, export_save, latest_save, plugin_install, plugin_status,
+    auto_update_fmsave_if_due, export_save, export_save_db, latest_save, plugin_install,
+    plugin_status, scout_db_cache_key, SaveDb, SaveExport,
 };
 use ta_core::live::sim_model::sim_model;
 use ta_core::live::FmbClient;
@@ -165,8 +169,9 @@ impl ArchitectApp {
         .detach();
     }
 
-    /// Runs `latest_save` + `export_save` (`fmsave`, managed club) on a background thread and
-    /// loads that squad (CA/PA, personality, hidden, contract, value) into `state.squad`.
+    /// Runs `latest_save` + single-pass `export_save_db` (`fmsave`: managed club + full scouting DB
+    /// in one `.fm` decompression, falling back to `export_save` if needed) on a background thread
+    /// and loads the managed squad into `state.squad`.
     pub fn spawn_read_save_now(&mut self, cx: &mut Context<Self>) {
         let lang = self.state.lang;
         let custom = non_empty(&self.state.custom_save_dir).map(str::to_string);
@@ -181,7 +186,21 @@ impl ArchitectApp {
                 .background_executor()
                 .spawn(async move {
                     let info = latest_save(custom.as_deref())?;
-                    let export = export_save(&info.path);
+                    let db_key = scout_db_cache_key(&info.path);
+                    let (export, preloaded_db): (Result<SaveExport, String>, Option<SaveDb>) =
+                        match export_save_db(&info.path) {
+                            Ok(raw) if !raw.squad.trim().is_empty() => {
+                                let exp = SaveExport {
+                                    save: raw.save.clone(),
+                                    modified: raw.modified,
+                                    content: raw.squad.clone(),
+                                    runner: raw.runner.clone(),
+                                };
+                                (Ok(exp), Some(raw))
+                            }
+                            Ok(raw) => (export_save(&info.path), Some(raw)),
+                            Err(_) => (export_save(&info.path), None),
+                        };
                     // The managed-club export has the full fmsave player columns.
                     let squad: Vec<Player> = export
                         .as_ref()
@@ -189,7 +208,7 @@ impl ArchitectApp {
                         .and_then(|e| parse_scout_db(&e.content, lang, |_, _| {}).ok())
                         .map(|db| db.players.iter().map(|p| p.to_player()).collect())
                         .unwrap_or_default();
-                    Some((info, export, squad))
+                    Some((info, db_key, export, squad, preloaded_db))
                 })
                 .await;
 
@@ -205,7 +224,7 @@ impl ArchitectApp {
                         this.state.last_save_err = Some(msg.to_string());
                         this.state.set_toast(msg, ToastKind::Warn);
                     }
-                    Some((info, Ok(exp), squad)) => {
+                    Some((info, db_key, Ok(exp), squad, preloaded_db)) => {
                         let lines = exp.content.lines().count().saturating_sub(1);
                         let summary = format!("{} ({} linhas via {})", exp.save, lines, exp.runner);
                         this.state.last_save_info = Some(info);
@@ -247,10 +266,14 @@ impl ArchitectApp {
                             }
                         }
                         this.state.persist();
-                        // Then every player in the save for Scouting (binary cache when unchanged).
-                        spawn_load_scout_db(this, ScoutLoad::Background, cx);
+                        // Parse the already-exported Scouting DB off-thread without re-running fmsave.
+                        if let Some(raw_db) = preloaded_db {
+                            spawn_parse_exported_scout_db(this, raw_db, db_key, cx);
+                        } else {
+                            spawn_load_scout_db(this, ScoutLoad::Background, cx);
+                        }
                     }
-                    Some((info, Err(err), _)) => {
+                    Some((info, _, Err(err), _, _)) => {
                         this.state.last_save_info = Some(info);
                         this.state.last_save_err = Some(err.clone());
                         this.state.persist();
@@ -264,9 +287,13 @@ impl ArchitectApp {
     }
 
     /// Non-blocking 24h background check to keep the cached `uvx` `fmsave` runner up to date.
+    /// Deferred 60s after launch so it never contends with `uv` cache locks during initial save reads.
     /// Offline-safe: silently does nothing when offline or already on the latest version.
     pub fn start_fmsave_update_check(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
             let upgraded = cx
                 .background_executor()
                 .spawn(async move { auto_update_fmsave_if_due() })

@@ -72,12 +72,18 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_folder()
 }
 
-/// Returns the first existing FM27 `schedules` directory (`.../Sports Interactive/Football Manager 27/schedules`).
-pub fn fm_schedules_dir() -> Option<PathBuf> {
-    crate::save::save_dirs(None)
+/// Returns the first existing FM27 `schedules` directory (`.../Sports Interactive/Football Manager 27/schedules`),
+/// checking `custom_save_dir` (and its parent) first when provided.
+pub fn fm_schedules_dir_with(custom_save_dir: Option<&str>) -> Option<PathBuf> {
+    crate::save::save_dirs(custom_save_dir)
         .into_iter()
         .filter_map(|games_dir| games_dir.parent().map(|fm| fm.join("schedules")))
         .find(|p| p.is_dir())
+}
+
+/// Returns the first existing FM27 `schedules` directory (`.../Sports Interactive/Football Manager 27/schedules`).
+pub fn fm_schedules_dir() -> Option<PathBuf> {
+    fm_schedules_dir_with(None)
 }
 
 /// Lists all `.fmf` schedule files in `dir` as `(stem_name, folder_with_slash, data1_ms)`,

@@ -4562,7 +4562,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             let staff = self.apply_player_props(&pairs[n], rec, row)?;
             self.set_player_intensity(c, person_id, rec.intensity, staff.unwrap_or(c.manager))?;
             summary.applied += 1;
-            self.transport.sleep_ms(120);
+            self.transport.sleep_ms(50);
         }
 
         Ok(summary)
@@ -4811,7 +4811,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             );
             return Err(e);
         }
-        self.transport.sleep_ms(100);
+        self.transport.sleep_ms(25);
 
         let confirm_rec = dyn_ref(vec![dyn_num(FmbIds::CAL_KEY_SESSION_ID, new_session_id)]);
         if let Err(e) = self.send(
@@ -4828,7 +4828,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             );
             return Err(e);
         }
-        self.transport.sleep_ms(100);
+        self.transport.sleep_ms(25);
         Ok(())
     }
 
@@ -4917,7 +4917,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                 &cal_pairs,
                 &begin_rec,
             )?;
-            self.transport.sleep_ms(150);
+            self.transport.sleep_ms(50);
 
             for edit in &batch {
                 done += 1;
@@ -4946,44 +4946,47 @@ impl<T: BridgeTransport> FmbClient<T> {
                 continue;
             };
 
-            let mut retried: Vec<&CalendarSlotEdit> = Vec::new();
+            let mut unconfirmed: Vec<(&CalendarSlotEdit, i32)> = Vec::new();
             for edit in &batch {
                 match Self::find_calendar_slot(&readback, &edit.date, edit.slot_idx) {
                     Some(slot) if slot.session_id != edit.new_session_id => {
-                        let observed = slot.session_id;
-                        let retry_begin =
-                            calendar_slot_record(&edit.date, edit.slot_idx, observed);
-                        self.send(
-                            FmbIds::CAL_EV_BEGIN_WEEK_EDIT,
-                            "CalendarReference",
-                            &cal_pairs,
-                            &retry_begin,
-                        )?;
-                        self.transport.sleep_ms(150);
-                        self.send_single_slot_edit(
-                            &cal_pairs,
-                            &null_ref,
-                            &edit.date,
-                            edit.slot_idx,
-                            observed,
-                            edit.new_session_id,
-                        )?;
-                        self.send(
-                            FmbIds::CAL_EV_COMMIT_WEEK,
-                            "CalendarReference",
-                            &cal_pairs,
-                            &null_ref,
-                        )?;
-                        self.transport.sleep_ms(200);
-                        retried.push(edit);
+                        unconfirmed.push((edit, slot.session_id));
                     }
                     _ => summary.applied += 1,
                 }
             }
 
-            if !retried.is_empty() {
+            if !unconfirmed.is_empty() {
+                let (first_retry, first_obs) = unconfirmed[0];
+                let retry_begin =
+                    calendar_slot_record(&first_retry.date, first_retry.slot_idx, first_obs);
+                self.send(
+                    FmbIds::CAL_EV_BEGIN_WEEK_EDIT,
+                    "CalendarReference",
+                    &cal_pairs,
+                    &retry_begin,
+                )?;
+                self.transport.sleep_ms(50);
+                for &(edit, observed) in &unconfirmed {
+                    self.send_single_slot_edit(
+                        &cal_pairs,
+                        &null_ref,
+                        &edit.date,
+                        edit.slot_idx,
+                        observed,
+                        edit.new_session_id,
+                    )?;
+                }
+                self.send(
+                    FmbIds::CAL_EV_COMMIT_WEEK,
+                    "CalendarReference",
+                    &cal_pairs,
+                    &null_ref,
+                )?;
+                self.transport.sleep_ms(120);
+
                 if let Ok(recheck) = self.read_training_calendar(c) {
-                    for edit in retried {
+                    for (edit, _) in unconfirmed {
                         match Self::find_calendar_slot(&recheck, &edit.date, edit.slot_idx) {
                             Some(slot) if slot.session_id != edit.new_session_id => {
                                 summary.failed += 1;
@@ -4996,7 +4999,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                         }
                     }
                 } else {
-                    summary.applied += retried.len();
+                    summary.applied += unconfirmed.len();
                 }
             }
         }
@@ -5388,7 +5391,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             &cal_pairs,
             &rec,
         )?;
-        self.transport.sleep_ms(120);
+        self.transport.sleep_ms(40);
         Ok(())
     }
 
@@ -5685,11 +5688,14 @@ impl<T: BridgeTransport> FmbClient<T> {
                             .count();
                         if after_first <= before_custom_count {
                             return Err(BridgeError::State(
-                                self.l(
-                                    "O carregador de ficheiros .fmf do FM27 ainda não está ativo a partir deste ecrã. Abra Treino › Horários › Personalizado › Carregar uma vez no FM27 e tente novamente.",
-                                    "FM27's add-on loader isn't active from the current screen yet. Open Training › Schedules › Custom › Load once in FM27 and retry.",
-                                )
-                                .to_string(),
+                                match self.lang {
+                                    Lang::Pt => format!(
+                                        "Encontrados {total} ficheiros .fmf em schedules/, mas o carregador do FM27 não está ativo. Abra Treino › Horários › Personalizado › Carregar no FM27, deixe a janela aberta e volte a clicar em Importar .fmf."
+                                    ),
+                                    Lang::En => format!(
+                                        "Found {total} .fmf file(s) in schedules/, but FM27's add-on loader isn't active yet. Open Training › Schedules › Custom › Load in FM27, leave the popup open, and click Import All .fmf again."
+                                    ),
+                                },
                             ));
                         }
                         disk_verified = true;

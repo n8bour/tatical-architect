@@ -288,12 +288,6 @@ pub const TRAINING_SESSIONS: &[TrainingSessionSpec] = &[
         en: "Penalties",
         pt: "Penáltis",
     },
-    TrainingSessionSpec {
-        id: 109,
-        category: 1,
-        en: "Match Preparation",
-        pt: "Preparação de Jogo",
-    },
     // Category 2: Footballing Development
     TrainingSessionSpec {
         id: 200,
@@ -484,7 +478,7 @@ fn build_week_grid(
             [303, top(2), 200],
             [top(3), 201, 301],
             [303, 202, bond],
-            [top(0), 109, 300],
+            [top(0), 101, 300],
             [301, 400, 300],
         ],
         // No Match: maximum growth week — Morning Tactical (top(0..4)), Afternoon Development,
@@ -498,25 +492,25 @@ fn build_week_grid(
             [top(0), 203, bond],
             [300, 300, 300],
         ],
-        // One Match (Sat/Sun rhythm): Mon-Thu tactical + development, Fri Match Prep + Corners,
-        // Sat Match Day / Match Prep, Sun Recovery.
+        // One Match (Sat/Sun rhythm): Mon-Thu tactical + development, Fri Match Prep (Ball Progression) + Corners,
+        // Sat Match Day (skipped on live match days), Sun Recovery.
         ScheduleMode::OneMatch => [
             [top(0), 200, bond],
             [top(1), 203, 300],
             [top(2), 201, 302],
             [top(3), 202, 300],
-            [109, 106, 300],
-            [109, 300, 300],
+            [101, 106, 300],
+            [102, 300, 300],
             [301, 300, 300],
         ],
         // Two Matches (Wed + Sat/Sun rhythm): Recovery after matches, Match Prep + set pieces before matches.
         ScheduleMode::TwoMatches => [
             [301, 300, 300],
-            [109, 106, 300],
-            [109, 300, 300],
+            [101, 106, 300],
+            [102, 300, 300],
             [301, 300, 300],
-            [109, 107, 300],
-            [109, 300, 300],
+            [101, 107, 300],
+            [102, 300, 300],
             [301, 300, 300],
         ],
     }
@@ -1167,7 +1161,7 @@ pub fn build_calendar_week_edits(
         let target: [i32; 3] = if prev_is_match {
             [301, 300, 300]
         } else if next_is_match {
-            [109, 106, 300]
+            [101, 106, 300]
         } else {
             let t0 = top_tactical_session(&plan.areas, normal_day_idx);
             let dev = match normal_day_idx % 4 {
@@ -1591,6 +1585,8 @@ fn normalize_session_token(s: &str) -> String {
 pub fn resolve_session_id_by_name_or_id(v: &serde_json::Value) -> Result<i32, String> {
     if let Some(n) = v.as_i64() {
         let id = i32::try_from(n).map_err(|_| format!("training session id out of range: {n}"))?;
+        // Legacy alias: FM27 rejects session id 109 on live calendars; map to 101 (Ball Progression).
+        let id = if id == 109 { 101 } else { id };
         return training_session(id)
             .map(|s| s.id)
             .ok_or_else(|| format!("unknown training session id: {id}"));
@@ -1603,6 +1599,7 @@ pub fn resolve_session_id_by_name_or_id(v: &serde_json::Value) -> Result<i32, St
         return Err("empty training session name".to_string());
     }
     if let Ok(id) = trimmed.parse::<i32>() {
+        let id = if id == 109 { 101 } else { id };
         return training_session(id)
             .map(|s| s.id)
             .ok_or_else(|| format!("unknown training session id: {id}"));
@@ -1626,10 +1623,11 @@ pub fn resolve_session_id_by_name_or_id(v: &serde_json::Value) -> Result<i32, St
         ("trap", 6),
         ("oop shape", 7),
         ("out of possession", 7),
-        ("match prep", 109),
-        ("match preparation", 109),
-        ("matchday", 109),
-        ("match day", 109),
+        ("match prep", 101),
+        ("match preparation", 101),
+        ("preparacao de jogo", 101),
+        ("matchday", 101),
+        ("match day", 101),
         ("individual", 200),
         ("individual dev", 200),
         ("attacking ball", 201),
@@ -2129,11 +2127,11 @@ mod tests {
             assert!(!f.en.is_empty() && !f.pt.is_empty() && !f.attrs.is_empty());
         }
 
-        assert_eq!(TRAINING_SESSIONS.len(), 29);
+        assert_eq!(TRAINING_SESSIONS.len(), 28);
         let sess_ids: HashSet<i32> = TRAINING_SESSIONS.iter().map(|s| s.id).collect();
-        assert_eq!(sess_ids.len(), 29);
+        assert_eq!(sess_ids.len(), 28);
         for id in (0..=7)
-            .chain(100..=109)
+            .chain(100..=108)
             .chain(200..=203)
             .chain(300..=304)
             .chain(400..=401)
@@ -2281,8 +2279,8 @@ mod tests {
         assert!(!edits.iter().any(|e| e.date == "2026-09-07" && e.slot_idx == 2));
         assert!(!edits.iter().any(|e| e.date == "2026-09-11" && e.slot_idx == 0));
 
-        // Day before match: slot 0 -> 109, slot 1 already 106 (skipped), slot 2 already 300 (skipped)
-        assert!(edits.iter().any(|e| e.date == "2026-09-08" && e.slot_idx == 0 && e.new_session_id == 109));
+        // Day before match: slot 0 -> 101 (Ball Progression), slot 1 already 106 (skipped), slot 2 already 300 (skipped)
+        assert!(edits.iter().any(|e| e.date == "2026-09-08" && e.slot_idx == 0 && e.new_session_id == 101));
         assert!(!edits.iter().any(|e| e.date == "2026-09-08" && e.slot_idx == 1));
 
         // Day after match: slot 0 -> 301, slot 1 already 300 (skipped), slot 2 -> 300
@@ -2521,7 +2519,8 @@ mod tests {
         assert_eq!(parsed_single[0].recommended_mode, Some(ScheduleMode::OneMatch));
         let g = parsed_single[0].grid.unwrap();
         assert_eq!(g[0], [0, 200, 400]);
-        assert_eq!(g[4], [109, 106, 300]);
+        assert_eq!(g[4], [101, 106, 300]);
+        assert_eq!(g[5], [101, 300, 300]);
         assert_eq!(g[6], [301, 300, 300]);
 
         // Array with duplicate names -> deduplicated IDs

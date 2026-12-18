@@ -2,7 +2,7 @@
 //! rest/condition intensity rules, live coach optimization, full-squad individual
 //! development, and mentoring groups with off-thread "Apply in FM" actions.
 
-use crate::state::{BackendBridgeTransport, NavSection, TeamTab, ToastKind};
+use crate::state::{non_empty, BackendBridgeTransport, NavSection, TeamTab, ToastKind};
 use crate::views::fm_bridge_ui::{bridge_off_reason, bridge_ready, fm_button, spawn_refresh_bridge_status};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
@@ -49,6 +49,7 @@ pub struct TrainingViewState {
     pub full_squad: bool, // false = XI only, true = Full squad
     pub bridge_running: bool,
     pub season_auto_scanned: bool,
+    pub season_status_is_err: bool,
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
@@ -512,6 +513,8 @@ fn spawn_scan_season_schedules(app: &mut ArchitectApp, cx: &mut Context<Architec
                         &mut this.state.season_schedule_rules,
                         &this.state.training_fm_schedules,
                     );
+                    this.state.persist();
+                    this.training_ui.season_status_is_err = false;
                     this.state.training_season_scan = Some(scan);
                     this.state.training_season_status = Some(status.clone());
                     this.state.set_toast(
@@ -525,6 +528,7 @@ fn spawn_scan_season_schedules(app: &mut ArchitectApp, cx: &mut Context<Architec
                 }
                 Err(err) => {
                     let msg = err.to_string();
+                    this.training_ui.season_status_is_err = true;
                     this.state.training_season_status = Some(msg.clone());
                     this.state.set_toast(msg, ToastKind::Error);
                 }
@@ -670,12 +674,14 @@ fn spawn_apply_season_schedules(
                     } else {
                         ToastKind::Success
                     };
+                    this.training_ui.season_status_is_err = err_cnt > 0;
                     this.training_ui.last_result = Some(banner);
                     this.state.training_season_status = Some(status.clone());
                     this.state.set_toast(status, kind);
                 }
                 Err(err) => {
                     let msg = err.to_string();
+                    this.training_ui.season_status_is_err = true;
                     this.state.training_season_status = Some(msg.clone());
                     this.state.set_toast(msg, ToastKind::Error);
                 }
@@ -802,7 +808,9 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
         return;
     }
     let lang = app.state.lang;
+    let custom_save_dir = non_empty(&app.state.custom_save_dir).map(str::to_string);
     app.training_ui.bridge_running = true;
+    app.training_ui.season_status_is_err = false;
     app.state.training_season_busy = true;
     app.state.set_busy(
         l(
@@ -829,7 +837,7 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
             let (progress, done) = (progress.clone(), done.clone());
             async move {
                 let _done = DoneGuard(done);
-                let disk_files = ta_backend::os::fm_schedules_dir()
+                let disk_files = ta_backend::os::fm_schedules_dir_with(custom_save_dir.as_deref())
                     .and_then(|dir| ta_backend::os::list_fmf_schedule_files(&dir).ok())
                     .unwrap_or_default();
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
@@ -881,6 +889,7 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
                             &mut this.state.season_schedule_rules,
                             &this.state.training_fm_schedules,
                         );
+                        this.state.persist();
                     }
                     if let Some(s) = scan {
                         if this.state.training_season_scan.is_none() || s.is_complete {
@@ -933,12 +942,14 @@ fn spawn_batch_import_fmf_schedules(app: &mut ArchitectApp, cx: &mut Context<Arc
                     } else {
                         ToastKind::Success
                     };
+                    this.training_ui.season_status_is_err = summary.failed > 0 && summary.imported == 0;
                     this.training_ui.last_result = Some(banner);
                     this.state.training_season_status = Some(status.clone());
                     this.state.set_toast(status, kind);
                 }
                 Err(err) => {
                     let msg = err.to_string();
+                    this.training_ui.season_status_is_err = true;
                     this.state.training_season_status = Some(msg.clone());
                     this.state.set_toast(msg, ToastKind::Error);
                 }
@@ -1412,6 +1423,7 @@ fn render_season_planner_card(
         .gap_3()
         .child(actions_row)
         .when_some(app.state.training_season_status.as_ref(), |d, status| {
+            let is_err = app.training_ui.season_status_is_err;
             d.child(
                 div()
                     .w_full()
@@ -1420,8 +1432,8 @@ fn render_season_planner_card(
                     .py_1()
                     .rounded(px(RADIUS))
                     .border_1()
-                    .border_color(border)
-                    .bg(muted_bg)
+                    .border_color(if is_err { warning } else { border })
+                    .bg(if is_err { with_alpha(warning, 0.14) } else { muted_bg })
                     .text_xs()
                     .text_color(fg)
                     .child(status.clone()),
@@ -1857,153 +1869,224 @@ fn render_season_planner_card(
 }
 
 fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
+        return;
+    }
     let tactic = app.state.tactic.clone();
     let squad = app.state.squad.clone();
     let mode = app.training_ui.mode;
-    spawn_training_job(
-        app,
-        "A aplicar plano de treino completo no FM…",
-        "Applying full training plan in FM…",
-        move |lang| {
-            let audit = audit_tactic(&tactic, &squad, lang);
-            let plan = optimize_training(&tactic, &squad, &audit, mode, lang);
-            let mut client = FmbClient::new(BackendBridgeTransport, lang);
-            let c = client.context()?;
+    let lang = app.state.lang;
+    app.training_ui.bridge_running = true;
+    app.state.set_busy(
+        l(
+            lang,
+            "1/5 · A aplicar regras de descanso no FM…",
+            "1/5 · Applying rest rules in FM…",
+        ),
+        Some(0.1),
+    );
+    cx.notify();
 
-            let mut total = BridgeTrainingApplySummary {
-                section: l(lang, "Aplicar Tudo (Treino)", "Apply All (Training)").to_string(),
-                ..Default::default()
-            };
+    cx.spawn(async move |this, cx| {
+        let progress: Arc<Mutex<Option<(String, f32)>>> = Arc::new(Mutex::new(None));
+        let done = Arc::new(AtomicBool::new(false));
+        let job = cx.background_executor().spawn({
+            let (progress, done) = (progress.clone(), done.clone());
+            async move {
+                let _done = DoneGuard(done);
+                let set_step = |pt: &str, en: &str, pct: f32| {
+                    if let Ok(mut g) = progress.lock() {
+                        *g = Some((l(lang, pt, en).to_string(), pct));
+                    }
+                };
+                let audit = audit_tactic(&tactic, &squad, lang);
+                let plan = optimize_training(&tactic, &squad, &audit, mode, lang);
+                let mut client = FmbClient::new(BackendBridgeTransport, lang);
+                let c = client.context()?;
 
-            let rest_res = client.apply_rest_intensity(&plan.rest_rules);
-            merge_summary(
-                &mut total,
-                l(lang, "Descanso", "Rest"),
-                rest_res,
-                lang,
-            );
+                let mut total = BridgeTrainingApplySummary {
+                    section: l(lang, "Aplicar Tudo (Treino)", "Apply All (Training)").to_string(),
+                    ..Default::default()
+                };
 
-            if !plan.individual.is_empty() {
-                let ind_res = client.apply_individual_training(&plan.individual, &squad, |_| {});
+                set_step(
+                    "1/5 · A aplicar regras de descanso no FM…",
+                    "1/5 · Applying rest rules in FM…",
+                    0.15,
+                );
+                let rest_res = client.apply_rest_intensity(&plan.rest_rules);
                 merge_summary(
                     &mut total,
-                    l(lang, "Individual", "Individual"),
-                    ind_res,
+                    l(lang, "Descanso", "Rest"),
+                    rest_res,
                     lang,
                 );
-            } else {
-                total.notes.push(format!(
-                    "{}: {}",
-                    l(lang, "Individual", "Individual"),
-                    l(lang, "sem jogadores carregados", "no squad loaded")
-                ));
-            }
 
-            if !plan.mentoring_groups.is_empty() {
-                let men_res = client.apply_mentoring_groups(&plan.mentoring_groups, &squad);
-                merge_summary(
-                    &mut total,
-                    l(lang, "Mentoria", "Mentoring"),
-                    men_res,
-                    lang,
+                set_step(
+                    "2/5 · A aplicar treino individual no FM…",
+                    "2/5 · Applying individual training in FM…",
+                    0.35,
                 );
-            } else {
-                total.notes.push(format!(
-                    "{}: {}",
-                    l(lang, "Mentoria", "Mentoring"),
-                    l(lang, "sem grupos elegíveis", "no eligible groups")
-                ));
-            }
+                if !plan.individual.is_empty() {
+                    let ind_res = client.apply_individual_training(&plan.individual, &squad, |_| {});
+                    merge_summary(
+                        &mut total,
+                        l(lang, "Individual", "Individual"),
+                        ind_res,
+                        lang,
+                    );
+                } else {
+                    total.notes.push(format!(
+                        "{}: {}",
+                        l(lang, "Individual", "Individual"),
+                        l(lang, "sem jogadores carregados", "no squad loaded")
+                    ));
+                }
 
-            let mut coach_out = None;
-            match client.read_coach_assignments(c) {
-                Ok(live) => {
-                    let cplan = optimize_coach_assignments(&live, lang);
-                    if !cplan.changes.is_empty() {
-                        let c_res = client.apply_coach_assignments(&cplan);
-                        merge_summary(
-                            &mut total,
-                            l(lang, "Treinadores", "Coaches"),
-                            c_res,
-                            lang,
-                        );
-                        if let Ok(refreshed) = client.read_coach_assignments(c) {
-                            let replan = optimize_coach_assignments(&refreshed, lang);
-                            coach_out = Some((refreshed, replan));
+                set_step(
+                    "3/5 · A aplicar grupos de mentoria no FM…",
+                    "3/5 · Applying mentoring groups in FM…",
+                    0.55,
+                );
+                if !plan.mentoring_groups.is_empty() {
+                    let men_res = client.apply_mentoring_groups(&plan.mentoring_groups, &squad);
+                    merge_summary(
+                        &mut total,
+                        l(lang, "Mentoria", "Mentoring"),
+                        men_res,
+                        lang,
+                    );
+                } else {
+                    total.notes.push(format!(
+                        "{}: {}",
+                        l(lang, "Mentoria", "Mentoring"),
+                        l(lang, "sem grupos elegíveis", "no eligible groups")
+                    ));
+                }
+
+                set_step(
+                    "4/5 · A otimizar treinadores no FM…",
+                    "4/5 · Optimizing coaches in FM…",
+                    0.72,
+                );
+                let mut coach_out = None;
+                match client.read_coach_assignments(c) {
+                    Ok(live) => {
+                        let cplan = optimize_coach_assignments(&live, lang);
+                        if !cplan.changes.is_empty() {
+                            let c_res = client.apply_coach_assignments(&cplan);
+                            merge_summary(
+                                &mut total,
+                                l(lang, "Treinadores", "Coaches"),
+                                c_res,
+                                lang,
+                            );
+                            if let Ok(refreshed) = client.read_coach_assignments(c) {
+                                let replan = optimize_coach_assignments(&refreshed, lang);
+                                coach_out = Some((refreshed, replan));
+                            } else {
+                                coach_out = Some((live, cplan));
+                            }
                         } else {
+                            total.notes.push(format!(
+                                "{}: {} ({}/{})",
+                                l(lang, "Treinadores", "Coaches"),
+                                l(lang, "já otimizado", "already optimal"),
+                                cplan.covered_categories,
+                                cplan.total_categories
+                            ));
                             coach_out = Some((live, cplan));
                         }
-                    } else {
+                    }
+                    Err(err) => {
+                        total.failed += 1;
                         total.notes.push(format!(
-                            "{}: {} ({}/{})",
-                            l(lang, "Treinadores", "Coaches"),
-                            l(lang, "já otimizado", "already optimal"),
-                            cplan.covered_categories,
-                            cplan.total_categories
+                            "{}: {err}",
+                            l(lang, "Treinadores", "Coaches")
                         ));
-                        coach_out = Some((live, cplan));
                     }
                 }
-                Err(err) => {
-                    total.failed += 1;
-                    total.notes.push(format!(
-                        "{}: {err}",
-                        l(lang, "Treinadores", "Coaches")
-                    ));
-                }
-            }
 
-            match client.read_training_calendar(c) {
-                Ok(days) => {
-                    let slice = next_editable_week(&days);
-                    let edits = build_calendar_week_edits(slice, &plan);
-                    if edits.is_empty() {
-                        total.notes.push(format!(
-                            "{}: {}",
-                            l(lang, "Calendário", "Calendar"),
-                            l(lang, "sem alterações editáveis", "no editable changes needed")
-                        ));
-                    } else {
-                        let cal_res = client.apply_calendar_edits(&edits, |_| {});
-                        merge_summary(
-                            &mut total,
-                            l(lang, "Calendário", "Calendar"),
-                            cal_res,
-                            lang,
+                set_step(
+                    "5/5 · A aplicar calendário semanal no FM…",
+                    "5/5 · Applying weekly calendar in FM…",
+                    0.88,
+                );
+                match client.read_training_calendar(c) {
+                    Ok(days) => {
+                        let slice = next_editable_week(&days);
+                        let edits = build_calendar_week_edits(slice, &plan);
+                        if edits.is_empty() {
+                            total.notes.push(format!(
+                                "{}: {}",
+                                l(lang, "Calendário", "Calendar"),
+                                l(lang, "sem alterações editáveis", "no editable changes needed")
+                            ));
+                        } else {
+                            let cal_res = client.apply_calendar_edits(&edits, |_| {});
+                            merge_summary(
+                                &mut total,
+                                l(lang, "Calendário", "Calendar"),
+                                cal_res,
+                                lang,
+                            );
+                        }
+                    }
+                    Err(BridgeError::State(_)) => {
+                        total.notes.push(
+                            l(
+                                lang,
+                                "Calendário: calendário semanal indisponível no FM27 (abra Treino › Calendário uma vez se necessário).",
+                                "Calendar: weekly calendar unavailable in FM27 (open Training › Calendar once if needed).",
+                            )
+                            .to_string(),
                         );
                     }
+                    Err(err) => {
+                        total.failed += 1;
+                        total.notes.push(format!(
+                            "{}: {err}",
+                            l(lang, "Calendário", "Calendar")
+                        ));
+                    }
                 }
-                Err(BridgeError::State(_)) => {
-                    total.notes.push(
-                        l(
-                            lang,
-                            "Calendário: calendário semanal indisponível no FM27 (abra Treino › Calendário uma vez se necessário).",
-                            "Calendar: weekly calendar unavailable in FM27 (open Training › Calendar once if needed).",
-                        )
-                        .to_string(),
-                    );
-                }
-                Err(err) => {
-                    total.failed += 1;
-                    total.notes.push(format!(
-                        "{}: {err}",
-                        l(lang, "Calendário", "Calendar")
-                    ));
-                }
-            }
 
-            Ok((total, coach_out))
-        },
-        |this, (summary, coach_out), _| {
-            if let Some((live, cplan)) = coach_out {
-                this.training_ui.live_coaches = Some(live);
-                this.training_ui.coach_plan = Some(cplan);
+                Ok::<_, BridgeError>((total, coach_out))
             }
-            let lang = this.state.lang;
-            finish_apply_summary(this, summary, lang);
-        },
-        cx,
-    );
+        });
+
+        while !done.load(Ordering::Acquire) {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            if let Some((msg, pct)) = progress.lock().ok().and_then(|g| g.clone()) {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.set_busy(msg, Some(pct));
+                    cx.notify();
+                });
+            }
+        }
+
+        let res = job.await;
+        let _ = this.update(cx, |this, cx| {
+            this.training_ui.bridge_running = false;
+            this.state.clear_busy();
+            match res {
+                Ok((summary, coach_out)) => {
+                    if let Some((live, cplan)) = coach_out {
+                        this.training_ui.live_coaches = Some(live);
+                        this.training_ui.coach_plan = Some(cplan);
+                    }
+                    let lang = this.state.lang;
+                    finish_apply_summary(this, summary, lang);
+                }
+                Err(err) => this.state.set_toast(err.to_string(), ToastKind::Error),
+            }
+            spawn_refresh_bridge_status(this, cx);
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 fn spawn_apply_week(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {

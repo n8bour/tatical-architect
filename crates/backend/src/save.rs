@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
@@ -45,24 +46,29 @@ pub struct SaveDb {
 }
 
 /// Ordered fallback runners for invoking `fmsave`.
-/// 1st: cached `uvx fmsave` (no PyPI `@latest` check per call), then direct CLI / Python module installs.
-pub const FMSAVE_RUNNERS: [(&str, &[&str]); 4] = [
+/// Tries direct installs, then cached offline `uvx` before online `uvx` (no PyPI `@latest` check per call).
+pub const FMSAVE_RUNNERS: [(&str, &[&str]); 5] = [
     ("fmsave", &[]),
     ("py", &["-m", "fmsave"]),
     ("python", &["-m", "fmsave"]),
+    ("uvx", &["--offline", "fmsave"]),
     ("uvx", &["fmsave"]),
 ];
 
-const PYTHON_DB_RUNNERS: [(&str, &[&str]); 3] = [
+const PYTHON_DB_RUNNERS: [(&str, &[&str]); 4] = [
     ("py", &[]),
     ("python", &[]),
+    ("uvx", &["--offline", "--with", "fmsave", "python"]),
     ("uvx", &["--with", "fmsave", "python"]),
 ];
+
+static CACHED_FMSAVE_RUNNER: OnceLock<usize> = OnceLock::new();
+static CACHED_PYTHON_DB_RUNNER: OnceLock<usize> = OnceLock::new();
 
 const FMSAVE_UPDATE_INTERVAL_SECS: u64 = 86_400;
 const FMSAVE_UPDATE_META: &str = "fmsave_update.meta";
 
-const PYTHON_DB_EXPORT_SCRIPT: &str = r#"import itertools, json, sys, fmsave
+const PYTHON_DB_EXPORT_SCRIPT: &str = r#"import csv, datetime, itertools, json, sys, fmsave
 from fmsave import Nation, Player, export
 
 save_path, db_out, nat_out, info_out, squad_out, cols_arg = sys.argv[1:7]
@@ -82,13 +88,62 @@ with fmsave.open(save_path) as s:
 
 all_p_cols = list(export.column_names(Player))
 known_p_cols = frozenset(all_p_cols)
+
+def _fmt_cell(v):
+    if v is None:
+        return ""
+    lbl = getattr(v, "label", None)
+    if lbl is not None:
+        name = getattr(lbl, "name", None)
+        return name.lower() if isinstance(name, str) else str(lbl)
+    if isinstance(v, (datetime.date, datetime.datetime)):
+        return v.isoformat()
+    return v
+
+def _try_fast_write_csv(objs, cols, path):
+    if not objs:
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerow(cols)
+        return True
+    p0 = objs[0]
+    nested = {}
+    for attr in dir(p0):
+        if attr.startswith("_") or attr == "COMPUTED_FIELDS":
+            continue
+        val = getattr(p0, attr)
+        if hasattr(val, "__dataclass_fields__") or hasattr(val, "__dict__"):
+            nested[attr] = val
+    getters = []
+    for col in cols:
+        if hasattr(p0, col):
+            getters.append(lambda p, c=col: getattr(p, c))
+            continue
+        found = None
+        for nname, nobj in nested.items():
+            prefix = nname + "_"
+            if col.startswith(prefix):
+                sub = col[len(prefix):]
+                if hasattr(nobj, sub):
+                    found = lambda p, a=nname, s=sub: getattr(getattr(p, a), s) if getattr(p, a) is not None else None
+                    break
+        if found is None:
+            return False
+        getters.append(found)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for p in objs:
+            w.writerow([_fmt_cell(g(p)) for g in getters])
+    return True
+
 if req_cols and all(c in known_p_cols for c in req_cols):
     try:
-        rows = export.flat_rows(players, Player)
-        if players:
-            first = export.select_columns(next(rows), req_cols)
-            rows = itertools.chain((first,), rows)
-        export.write_csv(rows, req_cols, db_out)
+        if not _try_fast_write_csv(players, req_cols, db_out):
+            rows = export.flat_rows(players, Player)
+            if players:
+                first = export.select_columns(next(rows), req_cols)
+                rows = itertools.chain((first,), rows)
+            export.write_csv(rows, req_cols, db_out)
     except Exception:
         export.write_csv(export.flat_rows(players, Player), all_p_cols, db_out)
 else:
@@ -254,12 +309,14 @@ fn fmsave_exec(
     out: Option<&Path>,
     prefer: Option<usize>,
 ) -> Result<(usize, Vec<u8>), String> {
-    let mut order: Vec<usize> = Vec::new();
-    if let Some(i) = prefer {
-        order.push(i);
+    let mut order: Vec<usize> = Vec::with_capacity(FMSAVE_RUNNERS.len());
+    for cand in [prefer, CACHED_FMSAVE_RUNNER.get().copied()].into_iter().flatten() {
+        if cand < FMSAVE_RUNNERS.len() && !order.contains(&cand) {
+            order.push(cand);
+        }
     }
     for j in 0..FMSAVE_RUNNERS.len() {
-        if Some(j) != prefer {
+        if !order.contains(&j) {
             order.push(j);
         }
     }
@@ -277,6 +334,7 @@ fn fmsave_exec(
                     Some(p) => fs::read(p).map_err(|e| e.to_string())?,
                     None => o.stdout,
                 };
+                let _ = CACHED_FMSAVE_RUNNER.set(i);
                 return Ok((i, data));
             }
             Ok(o) => errors.push(format!("{} {}: {}", exe, prefix.join(" "), stderr_tail(&o.stderr))),
@@ -293,8 +351,20 @@ fn run_python_db_export(
     infof: &Path,
     squadf: &Path,
 ) -> Result<String, String> {
+    let mut order: Vec<usize> = Vec::with_capacity(PYTHON_DB_RUNNERS.len());
+    if let Some(&cached) = CACHED_PYTHON_DB_RUNNER.get() {
+        if cached < PYTHON_DB_RUNNERS.len() {
+            order.push(cached);
+        }
+    }
+    for j in 0..PYTHON_DB_RUNNERS.len() {
+        if !order.contains(&j) {
+            order.push(j);
+        }
+    }
     let mut errors: Vec<String> = Vec::new();
-    for (exe, prefix) in PYTHON_DB_RUNNERS {
+    for i in order {
+        let (exe, prefix) = PYTHON_DB_RUNNERS[i];
         let _ = fs::remove_file(dbf);
         let _ = fs::remove_file(natf);
         let _ = fs::remove_file(infof);
@@ -312,6 +382,7 @@ fn run_python_db_export(
             .arg(DB_COLUMNS);
         match cmd.output() {
             Ok(o) if o.status.success() && dbf.is_file() => {
+                let _ = CACHED_PYTHON_DB_RUNNER.set(i);
                 return Ok(runner_label(exe, prefix));
             }
             Ok(o) => errors.push(format!("{} {}: {}", exe, prefix.join(" "), stderr_tail(&o.stderr))),
