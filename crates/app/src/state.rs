@@ -882,7 +882,14 @@ mod tests {
             },
         ];
         let audit = ta_core::engine::audit::audit_tactic(&st_order.tactic, &st_order.squad, Lang::En);
-        let plan = optimize_training(&st_order.tactic, &st_order.squad, &audit, ScheduleMode::OneMatch, None, Lang::En);
+        let plan = optimize_training(
+            &st_order.tactic,
+            &st_order.squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
         let combined = st_order.combined_schedule_templates(&plan);
         assert_eq!(combined[0].source, ScheduleTemplateSource::FmCustom);
         assert_eq!(combined[1].source, ScheduleTemplateSource::FmBuiltin);

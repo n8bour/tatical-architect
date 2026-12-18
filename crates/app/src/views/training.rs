@@ -3723,7 +3723,14 @@ mod tests {
         let mut tactic = tactic_from_template(&TEMPLATES[0]);
         auto_pick_xi(&mut tactic, &squad);
         let audit = audit_tactic(&tactic, &squad, Lang::En);
-        let plan = optimize_training(&tactic, &squad, &audit, ScheduleMode::OneMatch, None, Lang::En);
+        let plan = optimize_training(
+            &tactic,
+            &squad,
+            &audit,
+            ScheduleMode::OneMatch,
+            None,
+            Lang::En,
+        );
 
         let xi = visible_individual_recs(&plan, false);
         let all = visible_individual_recs(&plan, true);
