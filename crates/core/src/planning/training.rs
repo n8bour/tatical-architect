@@ -1322,7 +1322,7 @@ pub fn suggest_friendly_days(
             .filter_map(|f| day_of(&f.date))
             .collect()
     };
-    let (competitive, mut taken) = (days(false), days(true));
+    let (competitive, taken) = (days(false), days(true));
     let start = today + LEAD_DAYS;
     let end = competitive
         .iter()
@@ -1334,41 +1334,7 @@ pub fn suggest_friendly_days(
     if end <= start + 1 {
         return (Vec::new(), count);
     }
-    let free = |d: i64, taken: &[i64]| {
-        competitive.iter().all(|&c| (d - c).abs() > 1)
-            && taken.iter().all(|&t| (d - t).abs() >= min_gap)
-    };
-    let preference = |d: i64| match weekday_mon0_from_days(d) {
-        5 => 0,
-        6 => 1,
-        2 => 2,
-        _ => 3,
-    };
-    let span = end - start;
-    let mut chosen = Vec::new();
-    for i in 0..count as i64 {
-        let (lo, hi) = (
-            start + span * i / count as i64,
-            start + span * (i + 1) / count as i64,
-        );
-        let pick = (lo..hi.max(lo + 1))
-            .filter(|&d| d < end && free(d, &taken))
-            .min_by_key(|&d| (preference(d), d));
-        if let Some(d) = pick {
-            taken.push(d);
-            chosen.push(d);
-        }
-    }
-    while chosen.len() < count {
-        let Some(d) = (start..end)
-            .filter(|&d| free(d, &taken))
-            .min_by_key(|&d| (preference(d), d))
-        else {
-            break;
-        };
-        taken.push(d);
-        chosen.push(d);
-    }
+    let mut chosen = spread_friendlies(start, end, count, min_gap, &competitive, taken);
     chosen.sort_unstable();
     let missing = count - chosen.len();
     let dates = chosen
@@ -1379,6 +1345,50 @@ pub fn suggest_friendly_days(
         })
         .collect();
     (dates, missing)
+}
+
+/// Pick up to `count` days in `start..end`, at least `min_gap` from each other and from `taken`,
+/// one per equal-width bucket (Saturday first), then any free day left in the window.
+fn spread_friendlies(
+    start: i64,
+    end: i64,
+    count: usize,
+    min_gap: i64,
+    competitive: &[i64],
+    mut taken: Vec<i64>,
+) -> Vec<i64> {
+    let free = |d: i64, taken: &[i64]| {
+        competitive.iter().all(|&c| (d - c).abs() > 1)
+            && taken.iter().all(|&t| (d - t).abs() >= min_gap)
+    };
+    let preference = |d: i64| match weekday_mon0_from_days(d) {
+        5 => 0,
+        6 => 1,
+        2 => 2,
+        _ => 3,
+    };
+    let best = |lo: i64, hi: i64, taken: &[i64]| {
+        (lo..hi)
+            .filter(|&d| free(d, taken))
+            .min_by_key(|&d| (preference(d), d))
+    };
+    let (span, n) = (end - start, count as i64);
+    let mut chosen = Vec::new();
+    for i in 0..n {
+        let (lo, hi) = (start + span * i / n, start + span * (i + 1) / n);
+        if let Some(d) = best(lo, hi.max(lo + 1), &taken) {
+            taken.push(d);
+            chosen.push(d);
+        }
+    }
+    while chosen.len() < count {
+        let Some(d) = best(start, end, &taken) else {
+            break;
+        };
+        taken.push(d);
+        chosen.push(d);
+    }
+    chosen
 }
 
 /// Convert a Gregorian date `(year, month, day)` to days since `1970-01-01`.
