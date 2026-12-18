@@ -69,7 +69,7 @@ impl Default for FriendlySettings {
     }
 }
 
-/// Friendly days to book by hand in FM, with steppers for how many and how far apart.
+/// First-team friendly days to book by hand in FM, with steppers for how many and how far apart.
 fn render_friendly_days(
     app: &ArchitectApp,
     scan: &BridgeSeasonScan,
@@ -105,6 +105,13 @@ fn render_friendly_days(
         (Lang::Pt, n) => format!(" ({n} não cabem)"),
         (Lang::En, n) => format!(" ({n} don't fit)"),
     };
+    let partial_note = (!scan.is_complete).then(|| {
+        l(
+            lang,
+            "Época só parcialmente analisada: as sugestões podem ignorar jogos por analisar.",
+            "Season only partly scanned: suggestions may miss unscanned matches.",
+        )
+    });
     div()
         .h_flex()
         .flex_wrap()
@@ -114,8 +121,8 @@ fn render_friendly_days(
         .text_color(muted_fg)
         .child(l(
             lang,
-            "Particulares a marcar no FM:",
-            "Friendlies to book in FM:",
+            "Particulares a marcar no FM (equipa principal):",
+            "Friendlies to book in FM (first team):",
         ))
         .child(stepper("training-friendly-less", true, step_count))
         .child(format!("{count}"))
@@ -125,6 +132,7 @@ fn render_friendly_days(
         .child(format!("{gap}d"))
         .child(stepper("training-friendly-gap-more", false, step_gap))
         .child(format!("→ {list}{note}"))
+        .children(partial_note)
 }
 
 fn area_display(key: &str, lang: Lang) -> String {

@@ -1348,7 +1348,8 @@ pub fn suggest_friendly_days(
 }
 
 /// Pick up to `count` days in `start..end`, at least `min_gap` from each other and from `taken`,
-/// one per equal-width bucket (Saturday first), then any free day left in the window.
+/// one per equal-width bucket (Saturday first), then any free day left in the window. A day is
+/// only accepted if the friendlies still to place can fit after it.
 fn spread_friendlies(
     start: i64,
     end: i64,
@@ -1367,22 +1368,35 @@ fn spread_friendlies(
         2 => 2,
         _ => 3,
     };
-    let best = |lo: i64, hi: i64, taken: &[i64]| {
+    // Earliest-first packing is optimal for "do `remaining` more days fit around `taken`?".
+    let fits = |taken: &[i64], remaining: usize| {
+        let mut taken = taken.to_vec();
+        (0..remaining).all(|_| match (start..end).find(|&d| free(d, &taken)) {
+            Some(d) => {
+                taken.push(d);
+                true
+            }
+            None => false,
+        })
+    };
+    let best = |lo: i64, hi: i64, taken: &[i64], remaining: usize| {
         (lo..hi)
             .filter(|&d| free(d, taken))
+            .filter(|&d| fits(&[taken, &[d]].concat(), remaining))
             .min_by_key(|&d| (preference(d), d))
     };
     let (span, n) = (end - start, count as i64);
     let mut chosen = Vec::new();
     for i in 0..n {
         let (lo, hi) = (start + span * i / n, start + span * (i + 1) / n);
-        if let Some(d) = best(lo, hi.max(lo + 1), &taken) {
+        let remaining = count - chosen.len() - 1;
+        if let Some(d) = best(lo, hi.max(lo + 1), &taken, remaining) {
             taken.push(d);
             chosen.push(d);
         }
     }
     while chosen.len() < count {
-        let Some(d) = best(start, end, &taken) else {
+        let Some(d) = best(start, end, &taken, count - chosen.len() - 1) else {
             break;
         };
         taken.push(d);
@@ -2991,6 +3005,31 @@ mod tests {
         let (days, missing) = suggest_friendly_days(&blocked_middle, 3, 4);
         assert_eq!(missing, 0, "expected 3 days to fit, got {days:?}");
         assert_eq!(days.len(), 3);
+
+        // An opener inside the lead window blocks every suggestion: never skip past it to a gap
+        // between later fixtures.
+        let opener_in_lead = BridgeSeasonScan {
+            current_date: "2026-07-01".into(),
+            fixtures: vec![
+                fixture("2026-07-04", false),
+                fixture("2026-07-11", false),
+                fixture("2026-07-18", false),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(suggest_friendly_days(&opener_in_lead, 3, 4), (Vec::new(), 3));
+
+        // A Saturday pick in the first slice must not starve the second: 07-11 would leave no
+        // day 7 days later before the 07-18 match, so the picker takes Wednesdays instead.
+        let needs_lookahead = BridgeSeasonScan {
+            current_date: "2026-07-03".into(),
+            fixtures: vec![fixture("2026-07-18", false)],
+            ..Default::default()
+        };
+        assert_eq!(
+            suggest_friendly_days(&needs_lookahead, 2, 7),
+            (vec!["2026-07-08".to_string(), "2026-07-15".to_string()], 0)
+        );
     }
 
     #[test]

@@ -364,7 +364,7 @@ fn friendlies(ctx: &mut Ctx, count: u8, gap: u8) -> Result<()> {
         println!("{day}");
     }
     if missing > 0 {
-        println!("({missing} did not fit before the first competitive match)");
+        println!("({missing} did not fit)");
     }
     Ok(())
 }
