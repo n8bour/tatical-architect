@@ -1950,8 +1950,10 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
             }
             _ => None,
         };
-        let cur_ip_sc = match (p, ri) {
-            (Some(pl), Some(r)) => role_score(pl, r).map_or(0, |rf| rf.score),
+        let cur_ip_sc = match (p, ri, &a) {
+            (Some(pl), Some(r), Some(meta)) => {
+                role_score(pl, r, meta.group).map_or(0, |rf| rf.score)
+            }
             _ => 0,
         };
         let recs = match (p, &a) {
