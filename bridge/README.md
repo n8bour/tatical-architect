@@ -121,7 +121,10 @@ Diagnostics (0.3+): `READAT <parentHex|auto> …` (read under FM's own screen no
 `UIKEYS [filter]` · `WRITEUI type|-|prop <json>` · `SEQ 0|1` (full channel log to `bridge_seq.txt`) · experimental (0.4.1):
 `DATAHOOK 1`, `DATA [filter]`, `SETDATA <index:version> <json>` · (0.4.3+): `ECHO`, plus `SI.Core.DateTime` and
 `SI.Core.SmallMessage` (`"b64:"`) serialization for `.fmf` file entries · (0.4.4+): `TREE <json>` (reads the bindings tree
-through own context nodes, no FM screen needed). Full list at the top of `Plugin.cs`.
+through own context nodes, no FM screen needed) · (0.4.5+): split into `Plugin.cs`, `Protocol.cs`, `Server.cs`,
+`TreeReader.cs`, `Patches.cs`; fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race and replaced per-write
+`Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()` (built locally, not yet live-verified in FM27).
+Full list at the top of `Plugin.cs`.
 
 ## After an FM27 patch
 1. Launch FM; check `BepInEx\LogOutput.log` and `bridge.log` — the plugin must load.
