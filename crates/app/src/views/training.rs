@@ -39,7 +39,7 @@ use ta_core::types::{
     BridgeCalendarDay, BridgeCoachAssignments, BridgeError, BridgeSeasonScan,
     BridgeTrainingApplySummary, CoachAssignmentPlan, IndividualTrainingRec, Lang,
     OptimizedTrainingPlan, Player, RestConditionRule, ScheduleMode, ScheduleTemplateSource,
-    SeasonScheduleRules, SeasonWeekPlan, TrainingIntensity, TrainingScheduleTemplate,
+    SeasonScheduleRules, SeasonWeekPlan, TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
 };
 
 /// Persistent UI state for the Training screen.
@@ -53,6 +53,8 @@ pub struct TrainingViewState {
     pub last_result: Option<BridgeTrainingApplySummary>,
     pub live_coaches: Option<BridgeCoachAssignments>,
     pub coach_plan: Option<CoachAssignmentPlan>,
+    /// Team the Season Schedule Planner applies to.
+    pub season_team: TrainingTeam,
 }
 
 fn area_display(key: &str, lang: Lang) -> String {
@@ -562,6 +564,7 @@ fn spawn_apply_season_schedules(
         return;
     }
     let lang = app.state.lang;
+    let team = app.training_ui.season_team;
     let total_weeks = season_plan.len().max(1);
     app.training_ui.bridge_running = true;
     app.state.training_season_busy = true;
@@ -592,7 +595,7 @@ fn spawn_apply_season_schedules(
                 let _done = DoneGuard(done);
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
                 let mut step_idx = 0usize;
-                client.apply_season_schedules(&season_plan, &templates, |msg| {
+                client.apply_season_schedules(team, &season_plan, &templates, |msg| {
                     step_idx += 1;
                     if let Ok(mut guard) = progress.lock() {
                         *guard = Some((msg.to_string(), step_idx));
@@ -695,6 +698,38 @@ fn spawn_apply_season_schedules(
     .detach();
 }
 
+/// First team / youth team switch for the Season Schedule Planner's apply buttons.
+fn season_team_pills(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>) -> Div {
+    let mut row = div().h_flex().items_center().gap_1();
+    for (idx, (team, label)) in [
+        (
+            TrainingTeam::First,
+            l(lang, "Equipa principal", "First team"),
+        ),
+        (TrainingTeam::Youth, l(lang, "Juniores", "Youth team")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        row = row.child(
+            Button::new(("training-season-team", idx))
+                .xsmall()
+                .toggle_style(app.training_ui.season_team == team)
+                .label(label)
+                .tooltip(l(
+                    lang,
+                    "Juniores: aplica horários nativos do FM à equipa de juniores do clube e tira essas semanas à equipa técnica de formação.",
+                    "Youth team: applies native FM schedules to the club's youth team and takes those weeks from the youth staff.",
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.training_ui.season_team = team;
+                    cx.notify();
+                })),
+        );
+    }
+    row
+}
+
 fn spawn_apply_single_season_week(
     app: &mut ArchitectApp,
     week: SeasonWeekPlan,
@@ -705,6 +740,7 @@ fn spawn_apply_single_season_week(
         return;
     }
     let lang = app.state.lang;
+    let team = app.training_ui.season_team;
     let week_start = week.week_start.clone();
     let template_name = week.template_name.clone();
     app.training_ui.bridge_running = true;
@@ -727,7 +763,7 @@ fn spawn_apply_single_season_week(
             .background_executor()
             .spawn(async move {
                 let mut client = FmbClient::new(BackendBridgeTransport, lang);
-                client.apply_season_schedules(&[week], &templates, |_| {})
+                client.apply_season_schedules(team, &[week], &templates, |_| {})
             })
             .await;
 
@@ -1404,7 +1440,14 @@ fn render_season_planner_card(
                 .child(import_btn)
                 .child(export_btn),
         )
-        .child(apply_season_btn);
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(season_team_pills(app, lang, cx))
+                .child(apply_season_btn),
+        );
 
     let rules_grid = div()
         .v_flex()

@@ -2755,6 +2755,16 @@ pub struct BridgeCoachEntry {
     pub categories: Vec<BridgeCoachCategory>,
 }
 
+/// Which of the manager's club teams a training-calendar read or apply targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrainingTeam {
+    #[default]
+    First,
+    /// The club's youth team (`Club.YouthTeam`, e.g. U19s). Its training is usually delegated to
+    /// youth staff; applying a schedule takes that week under the manager's control.
+    Youth,
+}
+
 /// Live FM27 coach assignments snapshot across coaching categories.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BridgeCoachAssignments {
