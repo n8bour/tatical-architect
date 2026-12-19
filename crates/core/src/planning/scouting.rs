@@ -715,6 +715,7 @@ pub fn parse_scout_db(
 
     Ok(ScoutDb {
         players,
+        club_budget: None,
         nations: HashMap::new(),
         date: None,
         date_guess: false,

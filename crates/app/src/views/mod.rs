@@ -8,6 +8,7 @@ pub mod scout_clause;
 pub mod scout_filters;
 pub mod scout_focus;
 pub mod scout_nations;
+pub mod scout_signings;
 pub mod scout_similar;
 pub mod scout_snapshots;
 pub mod scouting;

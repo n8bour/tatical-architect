@@ -16,6 +16,7 @@ use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
 use crate::views::scout_filters::{self, num_filter, range_row, NumField};
 use crate::views::scout_nations::{self, NationCounts, NationField};
+use crate::views::scout_signings::{self, SigningsModal};
 use crate::views::scout_similar::{self, SimilarCache};
 use crate::views::scout_snapshots::{self, SnapshotState};
 use crate::ArchitectApp;
@@ -36,7 +37,8 @@ use ta_core::data::role_name;
 use ta_core::planning::{
     apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
     join_likelihood,
-    merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
+    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_scout_db,
+    reach_likelihood,
     scout_filter, scout_presets, Similar, JOIN_INTERESTED,
 };
 use ta_core::types::{
@@ -153,6 +155,8 @@ pub struct ScoutingViewState {
     pub show_shortlist: bool,
     pub open_player_id: Option<String>,
     pub focus_modal: Option<FocusModal>,
+    /// "Signings package" modal (see `scout_signings`).
+    pub signings: Option<SigningsModal>,
     pub last_err: Option<String>,
     /// A scouting DB load is running (prevents overlapping loads).
     pub loading: bool,
@@ -186,6 +190,7 @@ impl Default for ScoutingViewState {
             show_shortlist: false,
             open_player_id: None,
             focus_modal: None,
+            signings: None,
             last_err: None,
             loading: false,
             loaded_key: None,
@@ -212,6 +217,7 @@ impl ScoutingViewState {
     /// `state.scout_db` was replaced: drop everything derived from it.
     pub fn db_changed(&mut self) {
         self.cache_dirty = true;
+        self.signings = None;
         self.nation_counts = None;
         self.names_tried = false;
         self.similar = None;
@@ -378,6 +384,7 @@ pub fn spawn_parse_exported_scout_db(
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
                 db.nations = parse_nations(&raw.nations);
                 apply_release_clauses(&mut db, &raw.clauses);
+                db.club_budget = parse_club_budget(&raw.budget);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -478,6 +485,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
                 db.nations = parse_nations(&raw.nations);
                 apply_release_clauses(&mut db, &raw.clauses);
+                db.club_budget = parse_club_budget(&raw.budget);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -1010,6 +1018,15 @@ pub fn render_scouting(
                             })),
                     )
                 })
+                .child(
+                    Button::new("scout-open-signings")
+                        .outline()
+                        .small()
+                        .label(lang.pick("Pacote de contratações", "Signings package"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            scout_signings::open(this, window, cx);
+                        })),
+                )
                 .child(
                     Button::new("scout-open-focus")
                         .outline()
@@ -1594,6 +1611,8 @@ pub fn render_scouting(
 
     // Optional Scout in FM (Recruitment Focus) Modal
     let focus_modal_el = scout_focus::render_focus_modal(app, viewport, cx);
+    // Under the profile so a clicked signing opens his profile on top.
+    let signings_el = scout_signings::render(app, viewport, cx);
 
     div()
         .relative()
@@ -1611,6 +1630,7 @@ pub fn render_scouting(
                 .child(filters_col)
                 .child(table_panel),
         )
+        .when_some(signings_el, |d, m| d.child(m))
         .when_some(profile_modal, |d, m| d.child(m))
         .when_some(focus_modal_el, |d, m| d.child(m))
 }
