@@ -1010,6 +1010,7 @@ where
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_xs()
                 .text_color(theme.foreground)
                 .child(toast.message.clone()),
