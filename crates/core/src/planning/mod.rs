@@ -4,6 +4,7 @@ pub mod gameplans;
 pub mod generator;
 pub mod release_clause;
 pub mod scout_similar;
+pub mod sell_peak;
 pub mod scouting;
 pub mod snapshots;
 pub mod training;
@@ -23,6 +24,7 @@ pub use scouting::{
     scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
 };
 pub use scout_similar::{similar_players, Similar};
+pub use sell_peak::{sell_signal, PeakKind, SellLevel, SellReason, SellSignal};
 pub use snapshots::{growth, stable_id, Growth, ScoutBaseline, ScoutSnapshot};
 pub use training::{
     additional_focus, area_key_to_session_id, build_calendar_week_edits, build_mentoring,
