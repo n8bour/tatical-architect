@@ -846,7 +846,6 @@
     }
 
     // Parity #25: enrich_from_scout enriches fmsave squads and leaves F9 CSVs untouched
-    // Parity #25: enrich_from_scout enriches fmsave squads and leaves F9 CSVs untouched
     #[test]
     fn parity_25_enrich_from_scout() {
         let csv = gen_scout_db_csv(25, 11);
