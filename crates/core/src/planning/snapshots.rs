@@ -125,4 +125,11 @@ impl ScoutBaseline {
             stats,
         }
     }
+
+    /// Change in value since this reading for the player filed under `id` (a `stable_id`);
+    /// `None` when absent from the baseline or either value is unknown.
+    pub fn value_change(&self, id: &str, value: Option<f64>) -> Option<i64> {
+        let old = self.stats.get(id)?.value?;
+        Some(value?.round() as i64 - old)
+    }
 }

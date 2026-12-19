@@ -28,6 +28,7 @@ use ta_core::types::{
 mod best_xi;
 mod ingest;
 mod opponent;
+mod sell_peak;
 mod squad;
 
 pub use best_xi::*;
@@ -58,6 +59,7 @@ pub enum SquadSortCol {
     Value,
     Wage,
     ContractEnd,
+    Sell,
     Pers(&'static str),
     Hid(&'static str),
 }
@@ -70,6 +72,8 @@ pub struct TeamViewState {
     pub squad_sort: SquadSortCol,
     pub squad_sort_asc: bool,
     pub pos_filter: Option<PosGroup>,
+    /// "Sell candidates" chip: only players with a sell signal.
+    pub sell_only: bool,
     pub search_query: String,
     pub search_input: Option<Entity<InputState>>,
     pub selected_player_id: Option<String>,
