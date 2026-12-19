@@ -5,6 +5,7 @@ pub mod generator;
 pub mod release_clause;
 pub mod scout_similar;
 pub mod scouting;
+pub mod signings;
 pub mod snapshots;
 pub mod training;
 
@@ -23,6 +24,9 @@ pub use scouting::{
     scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
 };
 pub use scout_similar::{similar_players, Similar};
+pub use signings::{
+    build_signings, parse_club_budget, Signing, SigningsPackage, SigningsRequest, SLOT_CAP,
+};
 pub use snapshots::{growth, stable_id, Growth, ScoutBaseline, ScoutSnapshot};
 pub use training::{
     additional_focus, area_key_to_session_id, build_calendar_week_edits, build_mentoring,
