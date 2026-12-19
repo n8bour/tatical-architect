@@ -11,6 +11,7 @@ use ta_backend::{
     bridge_call, import_legacy_file, latest_save, plugin_status, BridgeClientError, LegacyBackup,
     PluginStatus, SaveInfo, StateStore, StorageError,
 };
+use ta_core::data::t;
 use ta_core::engine::{new_tactic, FitMode};
 use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
@@ -605,7 +606,13 @@ impl AppState {
         self.busy = None;
     }
 
+    /// Shows a toast. Backend errors are Portuguese-only, so they are translated in EN mode.
     pub fn set_toast(&mut self, message: impl Into<String>, kind: ToastKind) {
+        let message = message.into();
+        let message = match self.lang {
+            Lang::En => t(Lang::En, &message),
+            Lang::Pt => message,
+        };
         self.toast = Some(ToastState::new(message, kind));
     }
 

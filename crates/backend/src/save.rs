@@ -167,16 +167,13 @@ pub fn latest_save(custom_dir: Option<&str>) -> Option<SaveInfo> {
     latest_save_in_dirs(&dirs)
 }
 
-#[cfg(windows)]
+/// Helper-tool command with the user's current `PATH` (see `tool_path`), windowless on Windows.
 fn hidden_command(exe: &str) -> Command {
     let mut cmd = Command::new(exe);
+    cmd.env("PATH", crate::tool_path::tool_path());
+    #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     cmd
-}
-
-#[cfg(not(windows))]
-fn hidden_command(exe: &str) -> Command {
-    Command::new(exe)
 }
 
 fn runner_label(exe: &str, prefix: &[&str]) -> String {
