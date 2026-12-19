@@ -809,7 +809,9 @@ mod tests {
             assert!(
                 pkg.total_cost() <= budget && wage_budget.is_none_or(|w| pkg.total_wage() <= w)
             );
-            assert!(ms < 200, "100k signings package took {ms} ms");
+            // Guards against a search blowup, not micro-timing: CI's shared runner with
+            // unoptimised deps took 390 ms while the rest of the suite ran (under 200 ms locally).
+            assert!(ms < 1_000, "100k signings package took {ms} ms");
         }
     }
 
