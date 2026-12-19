@@ -16,6 +16,7 @@ use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
 use crate::views::scout_filters::{self, num_filter, NumField};
 use crate::views::scout_nations::{self, NationCounts, NationField};
+use crate::views::scout_similar::{self, SimilarCache};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::widgets::common::ToggleStyle;
@@ -35,7 +36,7 @@ use ta_core::planning::{
     apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
     join_likelihood,
     merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
-    scout_filter, scout_presets, JOIN_INTERESTED,
+    scout_filter, scout_presets, Similar, JOIN_INTERESTED,
 };
 use ta_core::types::{
     Attr, AttrLookup, Lang, Phase,
@@ -169,6 +170,8 @@ pub struct ScoutingViewState {
     /// Numeric filter whose dropdown is open, and the error for its own value.
     pub num_open: Option<NumField>,
     pub num_err: Option<String>,
+    /// Similar players of the open profile (see `scout_similar`); cleared with the DB.
+    pub similar: SimilarCache,
 }
 
 impl Default for ScoutingViewState {
@@ -192,6 +195,7 @@ impl Default for ScoutingViewState {
             names_loading: false,
             num_open: None,
             num_err: None,
+            similar: None,
         }
     }
 }
@@ -206,6 +210,7 @@ impl ScoutingViewState {
         self.cache_dirty = true;
         self.nation_counts = None;
         self.names_tried = false;
+        self.similar = None;
     }
 }
 
@@ -781,6 +786,7 @@ pub fn render_scouting(
     }
     refresh_scout_cache_if_needed(app);
     scout_nations::prepare(app, cx);
+    scout_similar::prepare(app);
     // First visit this session: pick up the binary cache of the current save, if any.
     if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
         app.scout_ui.auto_load_tried = true;
@@ -1559,8 +1565,9 @@ pub fn render_scouting(
         .as_deref()
         .and_then(|id| db.players.iter().find(|p| p.id == id));
     let viewport = window.viewport_size();
+    let similar = scout_similar::cached(&app.scout_ui.similar, app.scout_ui.open_player_id.as_deref().unwrap_or(""));
     let profile_modal =
-        open_player.map(|p| render_player_profile_modal(p, db, &ctx, lang, viewport, cx));
+        open_player.map(|p| render_player_profile_modal(p, db, &ctx, similar, lang, viewport, cx));
 
     // Optional Scout in FM (Recruitment Focus) Modal
     let focus_modal_el = scout_focus::render_focus_modal(app, viewport, cx);
@@ -1653,10 +1660,12 @@ fn render_player_profile_modal(
     p: &ScoutPlayer,
     db: &ScoutDb,
     ctx: &ScoutContext<'_>,
+    similar: &[Similar],
     lang: Lang,
     viewport: Size<Pixels>,
     cx: &mut Context<ArchitectApp>,
 ) -> impl IntoElement {
+    let similar_box = scout_similar::similar_section(similar, db, lang, cx);
     let theme = cx.theme();
     let jn = join_likelihood(p, ctx, lang);
     let gain = if !ctx.squad.is_empty() {
@@ -1741,6 +1750,7 @@ fn render_player_profile_modal(
         .v_flex()
         .child(position_map(p.pos_r, lang, cx))
         .child(roles_box)
+        .when_some(similar_box, |d, s| d.child(s))
         .when_some(gain, |d, g| {
             d.child(
                 div()

@@ -1080,3 +1080,78 @@
 
         assert_eq!(db.players[2], p2_before);
     }
+
+    fn similar_db(specs: &[(PosGroup, u8, Option<i64>)]) -> crate::types::ScoutDb {
+        let mut db = parse_scout_db(&gen_scout_db_csv(1, 7), Lang::En, |_, _| {}).unwrap();
+        let tpl = db.players[0].clone();
+        db.players = specs
+            .iter()
+            .enumerate()
+            .map(|(i, &(group, level, value))| ScoutPlayer {
+                id: format!("p{i}"),
+                attrs: [level; Attr::COUNT],
+                pos_mask: group.bit(),
+                nat_pos_mask: group.bit() as u16,
+                value,
+                ..tpl.clone()
+            })
+            .collect();
+        db
+    }
+
+    #[test]
+    fn similar_players_ranks_identical_first_and_flags_cheaper() {
+        let db = similar_db(&[
+            (PosGroup::St, 12, Some(5_000_000)),
+            (PosGroup::St, 8, Some(1_000_000)),
+            (PosGroup::St, 12, Some(9_000_000)),
+            (PosGroup::St, 11, Some(2_000_000)),
+            (PosGroup::St, 11, None),
+        ]);
+        let sim = similar_players(&db, 0, 3);
+        let order: Vec<usize> = sim.iter().map(|s| s.index).collect();
+        assert_eq!(order, [2, 3, 4]);
+        assert_eq!(sim[0].score, 100);
+        assert!(sim[0].score > sim[1].score && sim[1].score >= sim[2].score);
+        assert_eq!(
+            sim.iter().map(|s| s.cheaper).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+    }
+
+    #[test]
+    fn similar_players_respects_position_groups_and_skips_self() {
+        let db = similar_db(&[
+            (PosGroup::Gk, 10, None),
+            (PosGroup::St, 10, None),
+            (PosGroup::Gk, 6, None),
+        ]);
+        let sim = similar_players(&db, 0, 10);
+        assert_eq!(sim.iter().map(|s| s.index).collect::<Vec<_>>(), [2]);
+        assert!(similar_players(&db, 1, 10).is_empty());
+        assert!(similar_players(&db, 0, 0).is_empty());
+        assert!(similar_players(&db, 99, 5).is_empty());
+    }
+
+    #[test]
+    fn similar_players_skips_candidates_with_unknown_attributes() {
+        let mut db = similar_db(&[
+            (PosGroup::Mc, 10, None),
+            (PosGroup::Mc, 10, None),
+            (PosGroup::Mc, 10, None),
+        ]);
+        db.players[1].attrs = [0; Attr::COUNT];
+        let sim = similar_players(&db, 0, 5);
+        assert_eq!(sim.iter().map(|s| s.index).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn similar_players_100k_is_fast() {
+        let db = parse_scout_db(&gen_scout_db_csv(100_000, 42), Lang::En, |_, _| {}).unwrap();
+        let t = Instant::now();
+        let sim = similar_players(&db, 1234, 5);
+        let ms = t.elapsed().as_millis();
+        assert_eq!(sim.len(), 5);
+        assert!(sim.windows(2).all(|w| w[0].score >= w[1].score));
+        assert!(ms < 1_000, "100k similar_players took {ms} ms");
+    }

@@ -1205,8 +1205,25 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
                 // Player profile overlay (header with the copy-name button).
-                app.update(cx, |app, _| app.scout_ui.open_player_id = Some("db1".into()));
+                app.update(cx, |app, _| {
+                    if let Some(db) = app.state.scout_db.as_mut() {
+                        db.players[2].value = Some(500_000);
+                    }
+                    app.scout_ui.open_player_id = Some("db1".into());
+                });
                 window.draw(cx).clear(cx);
+                // The profile's similar players: both other strikers, the cheaper one flagged.
+                app.update(cx, |app, _| {
+                    let (key, rows) = app.scout_ui.similar.as_ref().expect("similar cached");
+                    assert_eq!(key, "db1");
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(rows.iter().filter(|s| s.cheaper).count(), 1);
+                    app.scout_ui.open_player_id = Some("db2".into());
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert_eq!(app.scout_ui.similar.as_ref().map(|(k, _)| k.as_str()), Some("db2"));
+                });
             })
             .unwrap_or_else(|e| panic!("{lang:?} scout focus modal: {e}"));
         }
