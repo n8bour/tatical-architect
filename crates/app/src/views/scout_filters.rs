@@ -311,7 +311,7 @@ impl NumField {
 
 /// Money typed by the user: plain digits (`.`/`,` as thousands separators), or a number with a
 /// K/M suffix where `,` or `.` is the decimal mark ("2,5M", "2.5m", "€750K").
-fn parse_money(text: &str) -> Option<i64> {
+pub(crate) fn parse_money(text: &str) -> Option<i64> {
     let t: String = text
         .trim()
         .trim_start_matches('€')
