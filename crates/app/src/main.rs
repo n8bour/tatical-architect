@@ -1107,7 +1107,10 @@ mod tests {
                 app.update(cx, |app, _| {
                     app.state.my_club = "Club A".into();
                     app.scout_ui.filter.exclude_mine = false;
-                    app.scout_ui.filter.clause_below_value = true;
+                    app.scout_ui.filter.clause_within_value = true;
+                    app.scout_ui.filter.age_min = Some(18);
+                    app.scout_ui.filter.pa_max = Some(180);
+                    app.scout_ui.filter.height_min = Some(175);
                     app.scout_ui.open_player_id = Some("db2".into());
                     app.scout_ui.invalidate_cache();
                 });

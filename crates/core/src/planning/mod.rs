@@ -14,7 +14,7 @@ pub use generator::{
     generate_tis, pair_cost, tactic_change_note, weak_spots, FormationPair, GeneratedTis,
 };
 pub use release_clause::{
-    applicable_clause, apply_release_clauses, clause_below_value, my_club_nation,
+    applicable_clause, apply_release_clauses, clause_within_value, my_club_nation,
 };
 pub use scouting::{
     best_gain, best_roles, enrich_from_scout, game_date_from_info, id_counts, infer_game_date,

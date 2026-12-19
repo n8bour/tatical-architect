@@ -3,7 +3,7 @@
 //! Ported 1:1 from `src/core/scouting.js` with a compact memory layout for 100k+ players.
 
 use crate::data::{attr_from_norm_header, l, norm_header, role_by_id, roles_for, slot_info};
-use super::release_clause::{clause_below_value, my_club_nation};
+use super::release_clause::{clause_within_value, my_club_nation};
 use crate::engine::scoring::{pos_factor, role_score, slot_score, FitMode};
 use crate::types::{
     Attr, AttrLookup, BestGain, Foot, JoinLikelihood, Lang, LoanFilter, Phase, Player, PosGroup,
@@ -1230,7 +1230,7 @@ pub fn scout_filter(
     let club_q = f.club.trim().to_lowercase();
     let mine = ctx.my_club.map(|s| s.to_lowercase());
     let my_nat = f
-        .clause_below_value
+        .clause_within_value
         .then(|| ctx.my_club.and_then(|c| my_club_nation(db, c)))
         .flatten();
     let active_attrs: Vec<(Attr, u8)> = f
@@ -1309,7 +1309,7 @@ pub fn scout_filter(
         if f.free && !p.club.is_empty() {
             continue;
         }
-        if f.clause_below_value && !clause_below_value(p, my_nat, ctx.my_rep) {
+        if f.clause_within_value && !clause_within_value(p, my_nat, ctx.my_rep) {
             continue;
         }
         if let Some(max_rep) = f.club_rep_max {
@@ -1805,15 +1805,15 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
         ScoutPreset {
             key: "clause",
             icon: "🔓",
-            name: l(lang, "Cláusula abaixo do valor", "Release clause below value").to_string(),
+            name: l(lang, "Cláusula ≤ valor", "Release clause ≤ value").to_string(),
             desc: l(
                 lang,
-                "Cláusula de rescisão inferior ao valor de mercado e CA perto do teu XI: pagas a cláusula e levas o jogador.",
-                "Release clause below market value and CA close to your XI: pay the clause and the player is yours.",
+                "Cláusula de rescisão igual ou inferior ao valor de mercado e CA perto do teu XI: pagas a cláusula e levas o jogador.",
+                "Release clause at most the market value and CA close to your XI: pay the clause and the player is yours.",
             )
             .to_string(),
             filter: ScoutFilter {
-                clause_below_value: true,
+                clause_within_value: true,
                 ca_min: Some(xi_ca.saturating_sub(10).max(60)),
                 sort: ScoutSort::Ca,
                 ..d()
