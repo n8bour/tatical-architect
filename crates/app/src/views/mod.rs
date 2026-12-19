@@ -4,6 +4,7 @@ pub mod bridge_runner;
 pub mod fm_bridge_ui;
 pub mod generator;
 pub mod home;
+pub mod scout_clause;
 pub mod scout_filters;
 pub mod scout_focus;
 pub mod scout_nations;

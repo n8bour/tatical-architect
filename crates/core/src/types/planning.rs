@@ -440,6 +440,16 @@ mod serde_attr_array {
     }
 }
 
+/// Minimum-fee release clauses of a player's contract, by who may trigger them.
+/// Relegation / non-promotion releases are conditional and not stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseClauses {
+    pub general: Option<i64>,
+    pub domestic: Option<i64>,
+    pub domestic_higher: Option<i64>,
+    pub foreign: Option<i64>,
+}
+
 /// Compact player record for full-save scouting databases (100k+ rows).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScoutPlayer {
@@ -465,6 +475,8 @@ pub struct ScoutPlayer {
     pub loan_from: String,
     pub value: Option<i64>,
     pub wage: Option<i64>,
+    /// Boxed: only ~5% of players carry a release clause.
+    pub release: Option<Box<ReleaseClauses>>,
     pub end: String,
     pub status: String,
     pub foot: Option<Foot>,
@@ -641,7 +653,7 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 1;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutDb {
@@ -723,6 +735,8 @@ pub struct ScoutFilter {
     pub value_max: Option<i64>,
     pub wage_max: Option<i64>,
     pub end_months: Option<u16>,
+    /// Only players whose release clause for my club is below their value.
+    pub clause_below_value: bool,
     pub free: bool,
     pub exclude_mine: bool,
     pub loan: LoanFilter,
@@ -762,6 +776,7 @@ impl Default for ScoutFilter {
             value_max: None,
             wage_max: None,
             end_months: None,
+            clause_below_value: false,
             free: false,
             exclude_mine: true,
             loan: LoanFilter::Any,

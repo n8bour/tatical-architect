@@ -1030,6 +1030,7 @@ fn parity_22_24_25_join_likelihood_unknown_value_and_enrich() {
         loan_from: String::new(),
         value: Some(1_000_000),
         wage: Some(10_000),
+        release: None,
         end: "2027-06-30".into(),
         status: "Rotation".into(),
         foot: None,

@@ -2,6 +2,7 @@
 
 pub mod gameplans;
 pub mod generator;
+pub mod release_clause;
 pub mod scouting;
 pub mod training;
 
@@ -9,6 +10,9 @@ pub use gameplans::{game_intent, game_plan, scenario_meta};
 pub use generator::{
     changed_familiarity_areas, depth_chart, form_depth, formation_pairs, generate_tactic,
     generate_tis, pair_cost, tactic_change_note, weak_spots, FormationPair, GeneratedTis,
+};
+pub use release_clause::{
+    applicable_clause, apply_release_clauses, clause_below_value, my_club_nation,
 };
 pub use scouting::{
     best_gain, best_roles, enrich_from_scout, game_date_from_info, id_counts, infer_game_date,

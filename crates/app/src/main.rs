@@ -947,8 +947,8 @@ mod tests {
     use ta_core::Lang;
     use super::views::scout_focus::{self, Load, Preset};
     use ta_core::types::{
-        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ScoutDb, ScoutHid, ScoutPers, ScoutPlayer,
-        ScoutPosKey,
+        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ReleaseClauses, ScoutDb, ScoutHid,
+        ScoutPers, ScoutPlayer, ScoutPosKey,
     };
 
     fn sample_scout_db() -> ScoutDb {
@@ -975,6 +975,7 @@ mod tests {
             loan_from: String::new(),
             value: Some(1_000_000),
             wage: Some(5_000),
+            release: None,
             end: "2029-06-30".into(),
             status: "First Team".into(),
             foot: None,
@@ -988,10 +989,16 @@ mod tests {
             pers: [0; ScoutPers::COUNT],
             hid: [0; ScoutHid::COUNT],
         };
+        let mut with_clause = player(2, 24, 130, 140, 1);
+        with_clause.release = Some(Box::new(ReleaseClauses {
+            general: Some(2_000_000),
+            domestic: Some(800_000),
+            ..ReleaseClauses::default()
+        }));
         ScoutDb {
             players: vec![
                 player(1, 17, 80, 160, 1),
-                player(2, 24, 130, 140, 1),
+                with_clause,
                 player(3, 19, 90, 170, 99),
             ],
             nations: [(1, "England".to_string())].into_iter().collect(),
@@ -1094,6 +1101,22 @@ mod tests {
                     app.state.scout_db = Some(sample_scout_db());
                     app.section = NavSection::Scouting;
                     app.scout_ui.db_changed();
+                });
+                window.draw(cx).clear(cx);
+                // Release clause: filter on (my club known) and the profile of a player with one.
+                app.update(cx, |app, _| {
+                    app.state.my_club = "Club A".into();
+                    app.scout_ui.filter.exclude_mine = false;
+                    app.scout_ui.filter.clause_below_value = true;
+                    app.scout_ui.open_player_id = Some("db2".into());
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    app.state.my_club.clear();
+                    app.scout_ui.filter = Default::default();
+                    app.scout_ui.open_player_id = None;
+                    app.scout_ui.invalidate_cache();
                 });
                 window.draw(cx).clear(cx);
                 app.update(cx, |app, cx| {

@@ -1,7 +1,7 @@
 import csv, datetime, itertools, json, sys, fmsave
 from fmsave import Nation, Player, export
 
-save_path, db_out, nat_out, info_out, squad_out, cols_arg = sys.argv[1:7]
+save_path, db_out, nat_out, info_out, squad_out, cols_arg, clauses_out = sys.argv[1:8]
 req_cols = [c.strip() for c in cols_arg.split(",") if c.strip()]
 
 with fmsave.open(save_path) as s:
@@ -81,6 +81,38 @@ else:
 
 nat_cols = list(export.column_names(Nation))
 export.write_csv(export.flat_rows(nations, Nation), nat_cols, nat_out)
+
+# Minimum-fee release clauses per player (uid -> fee per clause kind). Relegation and
+# non-promotion releases are conditional, so they are left out. The domestic clauses
+# carry days to expiry from the contract start; expired ones no longer apply.
+RELEASE_FIELDS = {0x00: "general", 0x12: "domestic", 0x11: "domestic_higher", 0x10: "foreign"}
+EXPIRING_KINDS = (0x11, 0x12)
+
+def _release_fees(p, today):
+    c = p.contract
+    fees = {}
+    for cl in (c.clauses if c else ()):
+        field = RELEASE_FIELDS.get(cl.kind.raw)
+        if field is None or cl.value is None:
+            continue
+        if cl.kind.raw in EXPIRING_KINDS and cl.parameter is not None and c.start and today:
+            if c.start + datetime.timedelta(days=cl.parameter) < today:
+                continue
+        fees[field] = min(cl.value, fees.get(field, cl.value))
+    return fees
+
+try:
+    release_rows = []
+    for p in players:
+        fees = _release_fees(p, info.game_date)
+        if fees:
+            release_rows.append([p.uid] + [fees.get(f, "") for f in RELEASE_FIELDS.values()])
+except Exception:
+    release_rows = []
+with open(clauses_out, "w", encoding="utf-8", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["uid"] + list(RELEASE_FIELDS.values()))
+    w.writerows(release_rows)
 
 info_obj = {
     "fmsave_version": getattr(fmsave, "__version__", ""),

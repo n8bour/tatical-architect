@@ -12,6 +12,7 @@ use crate::widgets::profile::{
     attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
     profile_overlay, score_bar_row, traits_sheet,
 };
+use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
 use crate::views::scout_filters::{self, num_filter, NumField};
 use crate::views::scout_nations::{self, NationCounts, NationField};
@@ -31,7 +32,8 @@ use ta_backend::{
 };
 use ta_core::data::role_name;
 use ta_core::planning::{
-    best_gain, best_roles, game_date_from_info, infer_game_date, join_likelihood,
+    apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
+    join_likelihood,
     merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
     scout_filter, scout_presets, JOIN_INTERESTED,
 };
@@ -360,6 +362,7 @@ pub fn spawn_parse_exported_scout_db(
                 }
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
                 db.nations = parse_nations(&raw.nations);
+                apply_release_clauses(&mut db, &raw.clauses);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -457,6 +460,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 let raw = export_save_db(&info.path)?;
                 let mut db = parse_scout_db(&raw.players, lang, |_, _| {})?;
                 db.nations = parse_nations(&raw.nations);
+                apply_release_clauses(&mut db, &raw.clauses);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -1135,7 +1139,8 @@ pub fn render_scouting(
                     cx.notify();
                 })),
         )
-        .child(join_switch(f.join_min.is_some(), ctx.my_rep.is_some(), lang, cx));
+        .child(join_switch(f.join_min.is_some(), ctx.my_rep.is_some(), lang, cx))
+        .child(clause_switch(f.clause_below_value, lang, cx));
 
     let g2 = collapsible_card(
         "sf-g2",
@@ -1705,6 +1710,7 @@ fn render_player_profile_modal(
         vec![
             (lang.pick("Valor", "Value"), fmt_money(p.value.map(|v| v as f64))),
             (lang.pick("Salário", "Wage"), fmt_money(p.wage.map(|v| v as f64))),
+            clause_fact(p, db, ctx, lang),
             (
                 lang.pick("Contrato até", "Contract ends"),
                 if p.end.is_empty() { "—".to_string() } else { p.end.clone() },

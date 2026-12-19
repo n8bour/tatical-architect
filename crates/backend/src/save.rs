@@ -40,6 +40,9 @@ pub struct SaveDb {
     pub squad: String,
     pub players: String,
     pub nations: String,
+    /// `uid,general,domestic,domestic_higher,foreign` release-clause fees; empty when the
+    /// Python exporter is unavailable (CLI fallback).
+    pub clauses: String,
     pub info: String,
     pub runner: String,
     pub cached: bool,
@@ -250,6 +253,7 @@ fn run_python_db_export(
     natf: &Path,
     infof: &Path,
     squadf: &Path,
+    clausesf: &Path,
 ) -> Result<String, String> {
     let mut order: Vec<usize> = Vec::with_capacity(PYTHON_DB_RUNNERS.len());
     if let Some(&cached) = CACHED_PYTHON_DB_RUNNER.get() {
@@ -269,6 +273,7 @@ fn run_python_db_export(
         let _ = fs::remove_file(natf);
         let _ = fs::remove_file(infof);
         let _ = fs::remove_file(squadf);
+        let _ = fs::remove_file(clausesf);
 
         let mut cmd = hidden_command(exe);
         cmd.args(prefix.iter())
@@ -279,7 +284,8 @@ fn run_python_db_export(
             .arg(natf)
             .arg(infof)
             .arg(squadf)
-            .arg(DB_COLUMNS);
+            .arg(DB_COLUMNS)
+            .arg(clausesf);
         match cmd.output() {
             Ok(o) if o.status.success() && dbf.is_file() => {
                 let _ = CACHED_PYTHON_DB_RUNNER.set(i);
@@ -566,18 +572,23 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let meta = tmp.join("db.meta");
     let dbf = tmp.join("db_players.csv");
     let natf = tmp.join("db_nations.csv");
+    let clausesf = tmp.join("db_clauses.csv");
     let infof = tmp.join("db_info.json");
     let squad_meta = tmp.join("squad.meta");
     let squadf = tmp.join("plantel.csv");
     let key = format!("{}|{}", path, modified);
 
-    if fs::read_to_string(&meta).map(|m| m == key).unwrap_or(false) && dbf.is_file() {
+    if fs::read_to_string(&meta).map(|m| m == key).unwrap_or(false)
+        && dbf.is_file()
+        && clausesf.is_file()
+    {
         return Ok(SaveDb {
             save: save_name,
             modified,
             squad: read_lossy(&squadf),
             players: read_lossy(&dbf),
             nations: read_lossy(&natf),
+            clauses: read_lossy(&clausesf),
             info: read_lossy(&infof),
             runner: "cache".to_string(),
             cached: true,
@@ -586,9 +597,12 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
 
     let _ = fs::remove_file(&squad_meta);
     let _ = fs::remove_file(&squadf);
+    let _ = fs::remove_file(&clausesf);
 
     let (runner, players, nations, info) = with_readonly_or_copy(&src, tmp, |target| {
-        if let Ok(py_runner) = run_python_db_export(target, &dbf, &natf, &infof, &squadf) {
+        if let Ok(py_runner) =
+            run_python_db_export(target, &dbf, &natf, &infof, &squadf, &clausesf)
+        {
             return Ok((
                 py_runner,
                 read_lossy(&dbf),
@@ -600,6 +614,10 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     })
     .map_err(|e| format!("Não consegui correr o fmsave. {}", e))?;
 
+    if !clausesf.is_file() {
+        // The CLI fallback exports no clauses; the marker keeps the export cacheable.
+        let _ = fs::write(&clausesf, "");
+    }
     let _ = fs::write(&meta, &key);
     if squadf.is_file() {
         let _ = fs::write(&squad_meta, &key);
@@ -611,6 +629,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         squad: read_lossy(&squadf),
         players,
         nations,
+        clauses: read_lossy(&clausesf),
         info,
         runner,
         cached: false,
@@ -726,6 +745,7 @@ mod tests {
         fs::write(cache.join("db.meta"), format!("{}|{}", save_str, mtime)).unwrap();
         fs::write(cache.join("db_players.csv"), "uid,name\n1,Player One\n").unwrap();
         fs::write(cache.join("db_nations.csv"), "id,name\n1,Portugal\n").unwrap();
+        fs::write(cache.join("db_clauses.csv"), "uid,general\n1,500\n").unwrap();
         fs::write(cache.join("db_info.json"), r#"{"date":"2027-08-01"}"#).unwrap();
 
         let db = export_save_db_in_cache(&save_str, &cache).expect("cache hit should succeed");
@@ -734,6 +754,7 @@ mod tests {
         assert_eq!(db.save, "test.fm");
         assert!(db.players.contains("Player One"));
         assert!(db.nations.contains("Portugal"));
+        assert!(db.clauses.contains("1,500"));
         assert!(db.info.contains("2027-08-01"));
 
         let _ = fs::remove_dir_all(&dir);
