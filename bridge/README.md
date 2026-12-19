@@ -260,6 +260,19 @@ Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;168521
 - Team instructions: changing directness / line of engagement / defensive line wrote `1381059181`, `1749303654` and events
   `1515149153`, `879515246`: to decode one at a time. Name `1851878757`, style `1836216183` (presets `1214728517`).
 
+### Team Instructions › Set For › Next Match (FM 27.2.1, plugin 0.4.5)
+- Recorded from FM's own clicks (`RECORD 1` / `EVENTS`, one action per round: FM's clock fills the 500-entry buffer in minutes):
+  *Set For* is event `1933068080` on `TeamTacticReference` (the usual team pairs) with `["System.Boolean","True"]` = Next Match,
+  `"False"` = All Matches. A Tempo press under Next Match sent the ordinary `862931569` event with the same pairs: the order carries
+  no scope, the *Set For* state does.
+- Sent through the bridge: `1933068080 True` switched FM's screen from All Matches to Next Match, and Tempo presses sent after it
+  landed under Next Match (seen on FM's screen). FM shows *Set For* only on match day (Team Selection › Team Instructions) and puts
+  the previous instructions back after the match (FM's own behaviour, not something the app does).
+- Native: `FmbClient::apply_next_match_tis` (`FmbIds::TACTIC_SET_FOR_NEXT_MATCH`).
+- Opposition instructions (seen once, not decoded): changing one OI wrote property `1865705799` on `TeamTacticReference` with
+  `1651271022=0` (not `1`), value `{1886680684: option, 1903577654: label}` ("Always", then "-" when reverted). The opponent player
+  and the instruction were not in that write.
+
 ### Tactic › Apply in FM (verified on FM's screen, plugin 0.4.2)
 - Left/right of a central pair: **left = 2^20, right = 2^21** (DCL = 16 + 1048576).
 - Role event `1467503190` works in and out of possession (`1265792339` True/False); role bits are 64-bit (plugin ≥ 0.4.2).
@@ -362,6 +375,6 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge/ids.rs`) and are exerci
 ## Open gaps
 1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`fmb enumerate ti` / `fmb enumerate pi` show the technique).
 2. **App instructions with no FM tile:** player instructions Hold position, Move into channels, Arrive Late, Attack the Defensive Line; team instruction "Play for Set Pieces → Balanced". Hold Up Ball (5), Attack Box Side/Depth, Marking Target options and the second option of Marking (12) were never mapped.
-3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions, captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
+3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions (one write seen, see *Set For › Next Match*), captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
 4. **Opposition report and live match data:** not started. Leads: FM's opposition analysis screen and `MatchTacticReference` (same event ids as the tactic).
 5. **Player Search screen channel/reference property:** the exact table/channel property id for FM27's Player Search results is not yet confirmed from a live session. `probe_player_search_screen` (exposed via `fmb probe-search`) and `read_player_search_screen` (`FmbIds::SEARCH_SCREEN_TAP_FILTER = "Search"`) read-only probe `REFS` + `TAP Search` and extract candidate `KEY_PERSON_ID` (`1685218662`) values from `PersonReference` / `SearchResultReference` payloads to batch-read visible players with `read_persons` and discover the exact live screen reference.

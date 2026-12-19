@@ -4,6 +4,7 @@ use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 use std::rc::Rc;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -16,7 +17,7 @@ use ta_core::engine::{new_tactic, FitMode};
 use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
-    BridgeTransport, Lang, OptimizedTrainingPlan, PersistedState, Player, ScoutDb,
+    BridgeTransport, Lang, MatchPlan, OptimizedTrainingPlan, PersistedState, Player, ScoutDb,
     SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic, TrainingScheduleTemplate,
 };
 
@@ -329,6 +330,8 @@ pub struct AppState {
     pub squad_source: String,
     pub opponent: Vec<Player>,
     pub opponent_source: String,
+    /// Next-match changes made on the Opponent screen; only valid for `opponent_source`.
+    pub match_plan: MatchPlan,
     pub my_club: String,
     /// FM27 sheet in PT: `false` keeps the in-game (English) names, `true` translates them.
     pub sheet_names_pt: bool,
@@ -402,6 +405,7 @@ impl AppState {
             squad_source: String::new(),
             opponent: Vec::new(),
             opponent_source: String::new(),
+            match_plan: MatchPlan::default(),
             my_club: String::new(),
             sheet_names_pt: false,
             scout_db: None,
@@ -486,6 +490,7 @@ impl AppState {
         self.squad_source = p.squad.source;
         self.opponent = p.opp.players;
         self.opponent_source = p.opp.source;
+        self.match_plan = p.match_plan;
         self.my_club = p.my_club.unwrap_or_default();
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.shortlist_entries = p.shortlist;
@@ -542,6 +547,7 @@ impl AppState {
             plan_k: None,
             shortlist: self.shortlist_entries.clone(),
             sq_mode: None,
+            match_plan: self.match_plan.clone(),
         };
 
         let mut collapsed_panels: Vec<String> = self.collapsed_panels.iter().cloned().collect();
@@ -580,6 +586,42 @@ impl AppState {
                 ),
                 ToastKind::Error,
             );
+        }
+    }
+
+    /// Replaces the opponent; a next-match plan made against another opponent ends. Returns
+    /// whether a plan that changed the tactic ended (the pitch then needs a resync).
+    pub fn set_opponent(&mut self, players: Vec<Player>, source: String) -> bool {
+        let ended = source != self.opponent_source && self.active_plan().is_some();
+        if source != self.opponent_source {
+            self.match_plan = MatchPlan::default();
+        }
+        self.opponent = players;
+        self.opponent_source = source;
+        ended
+    }
+
+    /// The next-match plan of the loaded opponent, if it changes anything.
+    pub fn active_plan(&self) -> Option<&MatchPlan> {
+        Some(&self.match_plan).filter(|p| p.is_active_for(&self.opponent_source))
+    }
+
+    /// The plan to edit for the loaded opponent (a fresh one if the stored plan is stale).
+    pub fn plan_mut(&mut self) -> &mut MatchPlan {
+        if self.match_plan.opponent != self.opponent_source {
+            self.match_plan = MatchPlan {
+                opponent: self.opponent_source.clone(),
+                ..MatchPlan::default()
+            };
+        }
+        &mut self.match_plan
+    }
+
+    /// The tactic for the next match: the base tactic with the active plan on top.
+    pub fn match_tactic(&self) -> Cow<'_, Tactic> {
+        match self.active_plan() {
+            Some(plan) => Cow::Owned(plan.tactic(&self.tactic)),
+            None => Cow::Borrowed(&self.tactic),
         }
     }
 

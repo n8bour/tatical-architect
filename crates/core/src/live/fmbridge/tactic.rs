@@ -530,16 +530,7 @@ impl<T: BridgeTransport> FmbClient<T> {
         opts: ApplyTacticOptions,
         mut say: impl FnMut(&str),
     ) -> Result<Vec<String>, BridgeError> {
-        let st = self.status(true);
-        if !version_at_least(&st.version, 0, 4, 2) {
-            return Err(BridgeError::State(
-                self.l(
-                    "Aplicar a tática precisa do Tactical Bible Bridge 0.4.2 ou mais recente (Definições › Integrações).",
-                    "Applying the tactic needs Tactical Bible Bridge 0.4.2 or newer (Settings › Integrations).",
-                )
-                .to_string(),
-            ));
-        }
+        self.require_tactic_writes()?;
         let c = self.context()?;
         let p = FmbIds::tactic_pairs(c);
         let mut done: Vec<String> = Vec::new();
@@ -832,29 +823,88 @@ impl<T: BridgeTransport> FmbClient<T> {
             t.ment.as_str()
         ));
 
-        // 5. Team instructions (‹ to first option, then › to target option, 150ms spacing)
+        // 5. Team instructions
         say(self.l("Instruções de equipa", "Team instructions"));
+        let all = FmbIds::TACTIC_TIS.iter().map(|spec| {
+            (
+                spec,
+                t.ti.get(spec.key).copied().unwrap_or(spec.default_opt),
+            )
+        });
+        let line = self.press_tis(&p, all)?;
+        done.push(line);
+
+        Ok(done)
+    }
+
+    /// Writes `ti` (app key → option index) for the next match only: switches FM's Team
+    /// Instructions › Set For to Next Match, then sets each instruction. FM offers the switch
+    /// only on match day and puts the previous instructions back after the match.
+    pub fn apply_next_match_tis(
+        &mut self,
+        ti: &BTreeMap<String, usize>,
+    ) -> Result<Vec<String>, BridgeError> {
+        self.require_tactic_writes()?;
+        let p = FmbIds::tactic_pairs(self.context()?);
+        let next_match = json!(["System.Boolean", "True"]);
+        self.send(
+            FmbIds::TACTIC_SET_FOR_NEXT_MATCH,
+            "TeamTacticReference",
+            &p,
+            &next_match,
+        )?;
+        self.transport.sleep_ms(150);
+        let chosen = ti
+            .iter()
+            .filter_map(|(key, &v)| FmbIds::ti_spec(key).map(|spec| (spec, v)));
+        let line = self.press_tis(&p, chosen)?;
+        Ok(vec![
+            self.l("Definir para: próximo jogo", "Set For: Next Match")
+                .to_string(),
+            line,
+        ])
+    }
+
+    /// Tactic writes use 64-bit role events and need plugin 0.4.2 or newer.
+    fn require_tactic_writes(&mut self) -> Result<(), BridgeError> {
+        if version_at_least(&self.status(true).version, 0, 4, 2) {
+            return Ok(());
+        }
+        Err(BridgeError::State(
+            self.l(
+                "Aplicar a tática precisa do Tactical Bible Bridge 0.4.2 ou mais recente (Definições › Integrações).",
+                "Applying the tactic needs Tactical Bible Bridge 0.4.2 or newer (Settings › Integrations).",
+            )
+            .to_string(),
+        ))
+    }
+
+    /// Sets each team instruction (‹ to the first option, then › to the target, 150 ms apart:
+    /// FM drops faster presses) and returns the summary line.
+    fn press_tis<'a>(
+        &mut self,
+        p: &str,
+        settings: impl Iterator<Item = (&'a TacticTiSpec, usize)>,
+    ) -> Result<String, BridgeError> {
         let mut n_ti = 0usize;
         let mut no_ti: Vec<&'static str> = Vec::new();
-        for spec in FmbIds::TACTIC_TIS {
-            let v = t.ti.get(spec.key).copied().unwrap_or(spec.default_opt);
-            let target = spec.map.get(v).copied().flatten();
-            let Some(target_idx) = target else {
+        for (spec, v) in settings {
+            let Some(target_idx) = spec.map.get(v).copied().flatten() else {
                 no_ti.push(spec.name);
                 continue;
             };
             let id_val = json!(["SI.Core.DynamicNumber", spec.fm_id.to_string()]);
             for _ in 0..spec.fm_count {
-                self.send(FmbIds::TACTIC_TI_PREV, "TeamTacticReference", &p, &id_val)?;
+                self.send(FmbIds::TACTIC_TI_PREV, "TeamTacticReference", p, &id_val)?;
                 self.transport.sleep_ms(150);
             }
             for _ in 0..target_idx {
-                self.send(FmbIds::TACTIC_TI_NEXT, "TeamTacticReference", &p, &id_val)?;
+                self.send(FmbIds::TACTIC_TI_NEXT, "TeamTacticReference", p, &id_val)?;
                 self.transport.sleep_ms(150);
             }
             n_ti += 1;
         }
-        let mut ti_line = self
+        let mut line = self
             .lang
             .pick(
                 &format!("Instruções de equipa: {n_ti} aplicadas"),
@@ -862,12 +912,10 @@ impl<T: BridgeTransport> FmbClient<T> {
             )
             .to_string();
         if !no_ti.is_empty() {
-            ti_line.push_str(self.l(" · sem opção igual no FM: ", " · no matching FM option: "));
-            ti_line.push_str(&no_ti.join(", "));
+            line.push_str(self.l(" · sem opção igual no FM: ", " · no matching FM option: "));
+            line.push_str(&no_ti.join(", "));
         }
-        done.push(ti_line);
-
-        Ok(done)
+        Ok(line)
     }
 
 }

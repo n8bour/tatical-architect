@@ -250,12 +250,14 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         );
                     } else {
                         let count = matched.len();
-                        this.state.opponent = matched;
-                        this.state.opponent_source = format!(
+                        let source = format!(
                             "{}{}",
                             nx.name,
                             l(lang, " (próximo jogo, do FM)", " (next match, from FM)")
                         );
+                        if this.state.set_opponent(matched, source) {
+                            sync_animated_pitch(this, cx);
+                        }
                         this.state.persist();
                         this.state.set_toast(
                             match lang {

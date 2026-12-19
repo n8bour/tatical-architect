@@ -898,6 +898,7 @@ pub fn render_tactic_analyse(
         .w_full()
         .gap_4()
         .child(header)
+        .children(crate::views::team::plan_banner(app, cx))
         .children(done_notice)
         .child(form_panel)
         .child(

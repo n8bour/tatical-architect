@@ -27,12 +27,14 @@ use ta_core::types::{
 
 mod best_xi;
 mod ingest;
+mod match_plan;
 mod opponent;
 mod sell_peak;
 mod squad;
 
 pub use best_xi::*;
 pub(crate) use ingest::*;
+pub(crate) use match_plan::plan_banner;
 pub use opponent::*;
 pub use squad::*;
 
@@ -128,7 +130,7 @@ impl TeamViewState {
 /// Syncs `animated_pitch` with the current `state.tactic`, `state.squad`, and `state.lang`.
 pub(crate) fn sync_animated_pitch(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
-    let model = sim_model(&app.state.tactic, lang);
+    let model = sim_model(&app.state.match_tactic(), lang);
     let squad = app.state.squad.clone();
     app.animated_pitch.update(cx, |v, cx| {
         v.lang = lang;
@@ -297,8 +299,12 @@ pub(crate) fn ingest_squad_text(
 
     let count = parsed.players.len();
     if to_opp {
-        app.state.opponent = parsed.players;
-        app.state.opponent_source = source_name.to_string();
+        if app
+            .state
+            .set_opponent(parsed.players, source_name.to_string())
+        {
+            sync_animated_pitch(app, cx);
+        }
         let club_str = mc
             .club
             .as_deref()

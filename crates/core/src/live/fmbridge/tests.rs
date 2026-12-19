@@ -4064,3 +4064,43 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert!(parse(vec![node(FmbIds::TE_KEY_TU, vec![pct(54)])]).is_none());
         assert!(parse(vec![pct(53), node(FmbIds::TE_KEY_TU, vec![])]).is_none());
     }
+
+#[test]
+fn next_match_tis_switch_set_for_first_and_write_only_the_plan() {
+    let mock = MockTransport::new(|cmd, _| match cmd {
+        "PING" => Ok("PONG ready".into()),
+        "VERSION" => Ok("OK 0.4.5 27.2.1".into()),
+        "REFS" => Ok("OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20".into()),
+        _ if cmd.starts_with("SENDJ ") => Ok("OK".into()),
+        _ => Err(BridgeError::Protocol(format!("unhandled: {cmd}"))),
+    });
+    let mut client = FmbClient::new(mock, Lang::En);
+    // tempo: FM id 21, 5 options, target 1; set_pieces option 1 has no FM equivalent.
+    let ti = BTreeMap::from([("tempo".to_string(), 1), ("set_pieces".to_string(), 1)]);
+    let lines = client.apply_next_match_tis(&ti).unwrap();
+    assert!(lines[1].contains("1 applied") && lines[1].contains("Play for Set Pieces"));
+
+    let sends: Vec<&String> = client
+        .transport()
+        .sent
+        .iter()
+        .filter(|c| c.starts_with("SENDJ "))
+        .collect();
+    assert!(
+        sends[0].starts_with(&format!("SENDJ {} ", FmbIds::TACTIC_SET_FOR_NEXT_MATCH))
+            && sends[0].ends_with(r#"["System.Boolean","True"]"#),
+        "Set For › Next Match goes first: {}",
+        sends[0]
+    );
+    let presses = |ev: i64| {
+        sends
+            .iter()
+            .filter(|c| c.starts_with(&format!("SENDJ {ev} ")))
+            .count()
+    };
+    assert_eq!(presses(FmbIds::TACTIC_TI_PREV), 5, "only Tempo is rewound");
+    assert_eq!(presses(FmbIds::TACTIC_TI_NEXT), 1);
+    assert!(sends[1..]
+        .iter()
+        .all(|c| c.ends_with(r#"["SI.Core.DynamicNumber","21"]"#)));
+}
