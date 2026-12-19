@@ -167,6 +167,12 @@ use std::collections::HashMap;
         };
         let db = ScoutDb {
             players: vec![sp.clone()],
+            club_budget: Some(ClubBudget {
+                month: "2027-01-01".into(),
+                transfer_remaining: Some(5),
+                wage_budget: None,
+                wage_payroll: Some(3),
+            }),
             nations: HashMap::from([(10, "England".into())]),
             date: Some("2026-08-01".into()),
             date_guess: false,
@@ -183,6 +189,7 @@ use std::collections::HashMap;
         let decoded: ScoutDb = postcard::from_bytes(&bytes).expect("postcard deserialize ScoutDb");
         assert_eq!(decoded.players, db.players);
         assert_eq!(decoded.nations, db.nations);
+        assert_eq!(decoded.club_budget, db.club_budget);
         assert_eq!(decoded.save, db.save);
 
         let json = serde_json::to_string(&sp).expect("json serialize ScoutPlayer");

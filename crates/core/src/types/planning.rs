@@ -654,11 +654,34 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 2;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 3;
+
+/// The user's club's budgets in the latest month the save keeps for it, as stored (the game can
+/// display them in another currency). Weekly amounts are per week.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubBudget {
+    /// First day of the month the figures belong to (`YYYY-MM-DD`).
+    pub month: String,
+    /// What is left of the transfer budget; an overspent budget reads as 0.
+    pub transfer_remaining: Option<i64>,
+    /// The wage budget per week; `None` when the save holds no positive one.
+    pub wage_budget: Option<i64>,
+    /// The wages being paid per week.
+    pub wage_payroll: Option<i64>,
+}
+
+impl ClubBudget {
+    /// Weekly wage room left: the budget less the payroll (never negative).
+    pub fn wage_headroom(&self) -> Option<i64> {
+        Some((self.wage_budget? - self.wage_payroll?).max(0))
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutDb {
     pub players: Vec<ScoutPlayer>,
+    /// `None` when the save export has no budget for the user's club.
+    pub club_budget: Option<ClubBudget>,
     pub nations: HashMap<i32, String>,
     pub date: Option<String>,
     pub date_guess: bool,
@@ -738,8 +761,8 @@ pub struct ScoutFilter {
     pub value_max: Option<i64>,
     pub wage_max: Option<i64>,
     pub end_months: Option<u16>,
-    /// Only players whose release clause for my club is below their value.
-    pub clause_below_value: bool,
+    /// Only players whose release clause for my club is at most their value.
+    pub clause_within_value: bool,
     pub free: bool,
     pub exclude_mine: bool,
     pub loan: LoanFilter,
@@ -779,7 +802,7 @@ impl Default for ScoutFilter {
             value_max: None,
             wage_max: None,
             end_months: None,
-            clause_below_value: false,
+            clause_within_value: false,
             free: false,
             exclude_mine: true,
             loan: LoanFilter::Any,

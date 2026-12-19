@@ -15,9 +15,13 @@ use ta_core::types::{Attr, Foot, Lang, LoanFilter, Phase, PosLevel, ScoutFilter}
 /// A numeric scouting filter. `AttrMin(i)` is the minimum of the i-th attribute row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumField {
+    AgeMin,
     AgeMax,
     CaMin,
+    CaMax,
     PaMin,
+    PaMax,
+    HeightMin,
     ValueMax,
     WageMax,
     EndMonths,
@@ -35,6 +39,7 @@ enum Unit {
     Num,
     Money,
     Months,
+    Cm,
 }
 
 struct Spec {
@@ -70,6 +75,7 @@ impl NumField {
     fn spec(self) -> Spec {
         use Unit::*;
         match self {
+            Self::AgeMin => spec("Idade", "Age", false, &[18, 21, 24, 27, 30], (14, 45), Num),
             Self::AgeMax => spec(
                 "Idade",
                 "Age",
@@ -77,6 +83,16 @@ impl NumField {
                 &[19, 21, 23, 25, 28, 31],
                 (14, 45),
                 Num,
+            ),
+            Self::CaMax => spec("CA", "CA", true, &[100, 120, 140, 160], (1, 200), Num),
+            Self::PaMax => spec("PA", "PA", true, &[120, 140, 160, 180], (1, 200), Num),
+            Self::HeightMin => spec(
+                "Altura",
+                "Height",
+                false,
+                &[175, 180, 185, 190, 195],
+                (150, 215),
+                Cm,
             ),
             Self::CaMin => spec(
                 "CA",
@@ -150,6 +166,10 @@ impl NumField {
             Self::InjMax => 9,
             Self::LikelyMin => 10,
             Self::RoleMin => 11,
+            Self::AgeMin => 12,
+            Self::CaMax => 13,
+            Self::PaMax => 14,
+            Self::HeightMin => 15,
             Self::AttrMin(i) => 100 + i,
         }
     }
@@ -161,9 +181,13 @@ impl NumField {
 
     pub fn get(self, f: &ScoutFilter) -> Option<i64> {
         match self {
+            Self::AgeMin => f.age_min.map(i64::from),
             Self::AgeMax => f.age_max.map(i64::from),
             Self::CaMin => f.ca_min.map(i64::from),
+            Self::CaMax => f.ca_max.map(i64::from),
             Self::PaMin => f.pa_min.map(i64::from),
+            Self::PaMax => f.pa_max.map(i64::from),
+            Self::HeightMin => f.height_min.map(i64::from),
             Self::ValueMax => f.value_max,
             Self::WageMax => f.wage_max,
             Self::EndMonths => f.end_months.map(i64::from),
@@ -183,9 +207,13 @@ impl NumField {
         let small = v.map(|x| x as u8);
         let wide = v.map(|x| x as u16);
         match self {
+            Self::AgeMin => f.age_min = wide,
             Self::AgeMax => f.age_max = wide,
             Self::CaMin => f.ca_min = wide,
+            Self::CaMax => f.ca_max = wide,
             Self::PaMin => f.pa_min = wide,
+            Self::PaMax => f.pa_max = wide,
+            Self::HeightMin => f.height_min = wide,
             Self::ValueMax => f.value_max = v,
             Self::WageMax => f.wage_max = v,
             Self::EndMonths => f.end_months = wide,
@@ -208,21 +236,19 @@ impl NumField {
             Unit::Num => v.to_string(),
             Unit::Money => fmt_money(Some(v as f64)),
             Unit::Months => format!("{v}m"),
+            Unit::Cm => format!("{v} cm"),
         }
     }
 
     /// "≤ 23", or "Any" when off.
     fn value_label(self, v: Option<i64>, lang: Lang) -> String {
         match v {
-            Some(v) => format!(
-                "{} {}",
-                if self.spec().at_most { "≤" } else { "≥" },
-                self.fmt(v)
-            ),
+            Some(v) => format!("{} {}", self.sym(), self.fmt(v)),
             None => lang.pick("Qualquer", "Any").to_string(),
         }
     }
 
+    /// "Age ≤ 23"; when off, "Age ≤ Any" so the two ends of a range stay apart.
     fn trigger_label(self, f: &ScoutFilter, lang: Lang) -> String {
         let sp = self.spec();
         let name = lang.pick(sp.pt, sp.en);
@@ -231,7 +257,15 @@ impl NumField {
         match cur {
             _ if name.is_empty() => value,
             Some(_) => format!("{name} {value}"),
-            None => format!("{name}: {value}"),
+            None => format!("{name} {} {value}", self.sym()),
+        }
+    }
+
+    fn sym(self) -> &'static str {
+        if self.spec().at_most {
+            "≤"
+        } else {
+            "≥"
         }
     }
 
@@ -256,7 +290,12 @@ impl NumField {
         let sp = self.spec();
         let v = match sp.unit {
             Unit::Money => parse_money(text),
-            _ => text.trim().trim_end_matches('m').trim().parse().ok(),
+            _ => text
+                .trim()
+                .trim_end_matches(char::is_alphabetic)
+                .trim()
+                .parse()
+                .ok(),
         };
         match v {
             Some(v) if (sp.lo..=sp.hi).contains(&v) => Ok(v),
@@ -272,7 +311,7 @@ impl NumField {
 
 /// Money typed by the user: plain digits (`.`/`,` as thousands separators), or a number with a
 /// K/M suffix where `,` or `.` is the decimal mark ("2,5M", "2.5m", "€750K").
-fn parse_money(text: &str) -> Option<i64> {
+pub(crate) fn parse_money(text: &str) -> Option<i64> {
     let t: String = text
         .trim()
         .trim_start_matches('€')
@@ -326,6 +365,20 @@ pub fn num_filter(app: &ArchitectApp, field: NumField, cx: &mut Context<Architec
     };
     pop.track_focus(&input.read(cx).focus_handle(cx))
         .content(move |_, _, cx| menu.render(cx))
+}
+
+/// The two ends of a range ("Age ≥ … / Age ≤ …") side by side.
+pub fn range_row(
+    app: &ArchitectApp,
+    min: NumField,
+    max: NumField,
+    cx: &mut Context<ArchitectApp>,
+) -> Div {
+    div()
+        .h_flex()
+        .gap_1()
+        .child(num_filter(app, min, cx))
+        .child(num_filter(app, max, cx))
 }
 
 /// Popover body of `num_filter`; rebuilt on every render while open.
@@ -620,13 +673,19 @@ mod tests {
         assert!(NumField::AgeMax.parse("200", Lang::En).is_err());
         assert!(NumField::AttrMin(0).parse("21", Lang::En).is_err());
         assert_eq!(NumField::EndMonths.parse("9m", Lang::En), Ok(9));
+        assert_eq!(NumField::HeightMin.parse("185 cm", Lang::En), Ok(185));
+        assert!(NumField::HeightMin.parse("120", Lang::En).is_err());
         assert!(NumField::ValueMax.parse("0", Lang::En).is_err());
         // Every preset is inside its own range, so `set` never truncates.
         use NumField::*;
         for f in [
+            AgeMin,
             AgeMax,
             CaMin,
+            CaMax,
             PaMin,
+            PaMax,
+            HeightMin,
             ValueMax,
             WageMax,
             EndMonths,

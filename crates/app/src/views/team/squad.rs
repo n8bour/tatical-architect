@@ -1,3 +1,4 @@
+use super::sell_peak::{sell_cell, sell_chip, Signals, SELL_COL_W};
 use super::*;
 use crate::widgets::common::{
     attr_color, empty_state_card, fmt_money, page_title, panel, score_pill, sort_header, with_alpha, RADIUS,
@@ -334,6 +335,8 @@ pub fn render_team_squad(
         );
     }
 
+    pos_row = pos_row.child(sell_chip(ui.sell_only, lang, cx));
+
     let mode_row = div()
         .h_flex()
         .gap_1()
@@ -388,9 +391,13 @@ pub fn render_team_squad(
     // Filter + Sort Players
     // ------------------------------------------------------------------------
     let q = ui.search_query.trim().to_lowercase();
+    let signals = Signals::new(app);
     let mut filtered: Vec<&Player> = squad
         .iter()
         .filter(|p| {
+            if ui.sell_only && signals.get(p).is_none() {
+                return false;
+            }
             if let Some(g) = ui.pos_filter {
                 if !p.pos.iter().any(|tok| tok == g.code()) {
                     return false;
@@ -419,6 +426,7 @@ pub fn render_team_squad(
                 SquadSortCol::Value => cmp_opt(a.value, b.value),
                 SquadSortCol::Wage => cmp_opt(a.wage, b.wage),
                 SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref()),
+                SquadSortCol::Sell => signals.level(a).cmp(&signals.level(b)),
                 SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k)),
                 SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k)),
             };
@@ -520,6 +528,12 @@ pub fn render_team_squad(
                     ("sq-h-end", 14),
                     l(lang, "Contrato", "Contract").into(),
                     SquadSortCol::ContractEnd,
+                    cx,
+                )))
+                .child(div().w(px(SELL_COL_W)).flex_shrink_0().child(sort_btn(
+                    ("sq-h-sell", 15),
+                    l(lang, "Venda", "Sell").into(),
+                    SquadSortCol::Sell,
                     cx,
                 )))
                 .child(
@@ -709,6 +723,7 @@ pub fn render_team_squad(
                             .text_color(theme.muted_foreground)
                             .child(p.end.clone().unwrap_or_else(|| "—".to_string())),
                     )
+                    .child(sell_cell(signals.get(p), &signals, ri, lang, cx))
                     .child(
                         div()
                             .flex_1()
