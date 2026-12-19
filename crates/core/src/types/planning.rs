@@ -738,8 +738,8 @@ pub struct ScoutFilter {
     pub value_max: Option<i64>,
     pub wage_max: Option<i64>,
     pub end_months: Option<u16>,
-    /// Only players whose release clause for my club is below their value.
-    pub clause_below_value: bool,
+    /// Only players whose release clause for my club is at most their value.
+    pub clause_within_value: bool,
     pub free: bool,
     pub exclude_mine: bool,
     pub loan: LoanFilter,
@@ -779,7 +779,7 @@ impl Default for ScoutFilter {
             value_max: None,
             wage_max: None,
             end_months: None,
-            clause_below_value: false,
+            clause_within_value: false,
             free: false,
             exclude_mine: true,
             loan: LoanFilter::Any,

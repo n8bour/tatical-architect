@@ -47,11 +47,12 @@ pub fn applicable_clause(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i3
         .min()
 }
 
-/// True when the applicable clause is known and lower than the player's transfer value.
-pub fn clause_below_value(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i32>) -> bool {
+/// True when the applicable clause is known and at most the player's transfer value: the
+/// selling club cannot refuse, and the fee is no more than he is worth.
+pub fn clause_within_value(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i32>) -> bool {
     matches!(
         (applicable_clause(p, my_nat, my_rep), p.value),
-        (Some(clause), Some(value)) if clause < value
+        (Some(clause), Some(value)) if clause <= value
     )
 }
 
@@ -119,6 +120,7 @@ uid,name,ability_current,club_name,club_nation_id,club_reputation,transfer_value
 5,No Clause,130,Abroad FC,2,5000,10000000
 6,My Own,130,My FC,1,9000,10000000
 7,My Squad,130,My FC,1,9000,10000000
+8,Abroad Equal,130,Abroad FC,2,5000,10000000
 ";
     const CLAUSES: &str = "\
 uid,general,domestic,domestic_higher,foreign
@@ -127,12 +129,13 @@ uid,general,domestic,domestic_higher,foreign
 3,,20000000,,9000000
 4,7000000,,,
 6,,,,
+8,10000000,,,
 99,1,,,
 ";
 
     fn db() -> ScoutDb {
         let mut db = parse_scout_db(PLAYERS, Lang::En, |_, _| {}).unwrap();
-        assert_eq!(apply_release_clauses(&mut db, CLAUSES), 4);
+        assert_eq!(apply_release_clauses(&mut db, CLAUSES), 5);
         db
     }
 
@@ -200,7 +203,7 @@ uid,general,domestic,domestic_higher,foreign
     }
 
     #[test]
-    fn clause_preset_selects_only_players_cheaper_to_release_than_to_buy() {
+    fn clause_preset_selects_players_whose_clause_is_at_most_their_value() {
         let db = db();
         let ctx = ScoutContext {
             my_club: Some("My FC"),
@@ -210,19 +213,20 @@ uid,general,domestic,domestic_higher,foreign
             .into_iter()
             .find(|p| p.key == "clause")
             .expect("clause preset");
-        assert!(preset.filter.clause_below_value);
-        // Home Domestic (8M < 10M), Abroad Foreign (9M < 10M) and Abroad General (7M < 10M);
-        // Abroad Pricey's foreign fee (12M) is above value and its domestic one is not ours.
-        assert_eq!(matched(&db, &preset.filter, &ctx), ["1", "3", "4"]);
+        assert!(preset.filter.clause_within_value);
+        // Home Domestic (8M), Abroad Foreign (9M), Abroad General (7M) and Abroad Equal (10M,
+        // exactly his value); Abroad Pricey's foreign fee (12M) is above value and its domestic
+        // one is not ours.
+        assert_eq!(matched(&db, &preset.filter, &ctx), ["1", "3", "4", "8"]);
     }
 
     #[test]
     fn without_my_club_only_general_clauses_count() {
         let db = db();
         let f = ScoutFilter {
-            clause_below_value: true,
+            clause_within_value: true,
             ..ScoutFilter::default()
         };
-        assert_eq!(matched(&db, &f, &ScoutContext::default()), ["4"]);
+        assert_eq!(matched(&db, &f, &ScoutContext::default()), ["4", "8"]);
     }
 }
