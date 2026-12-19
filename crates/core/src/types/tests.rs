@@ -98,6 +98,7 @@ use std::collections::HashMap;
             loan_from: String::new(),
             value: Some(2_500_000),
             wage: Some(15_000),
+            release: None,
             end: "2028-06-30".into(),
             status: "First Team".into(),
             foot: Some(Foot::R),
@@ -150,6 +151,7 @@ use std::collections::HashMap;
             loan_from: String::new(),
             value: Some(1_000_000),
             wage: Some(10_000),
+            release: None,
             end: "2029-06-30".into(),
             status: "Important Player".into(),
             foot: Some(Foot::B),
@@ -176,7 +178,6 @@ use std::collections::HashMap;
         };
 
         assert_eq!(SCOUT_DB_CACHE_MAGIC, *b"TASD");
-        assert_eq!(SCOUT_DB_CACHE_VERSION, 1);
 
         let bytes = postcard::to_stdvec(&db).expect("postcard serialize ScoutDb");
         let decoded: ScoutDb = postcard::from_bytes(&bytes).expect("postcard deserialize ScoutDb");

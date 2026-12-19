@@ -947,8 +947,8 @@ mod tests {
     use ta_core::Lang;
     use super::views::scout_focus::{self, Load, Preset};
     use ta_core::types::{
-        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ScoutDb, ScoutHid, ScoutPers, ScoutPlayer,
-        ScoutPosKey,
+        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ReleaseClauses, ScoutDb, ScoutHid,
+        ScoutPers, ScoutPlayer, ScoutPosKey,
     };
 
     fn sample_scout_db() -> ScoutDb {
@@ -975,6 +975,7 @@ mod tests {
             loan_from: String::new(),
             value: Some(1_000_000),
             wage: Some(5_000),
+            release: None,
             end: "2029-06-30".into(),
             status: "First Team".into(),
             foot: None,
@@ -988,10 +989,16 @@ mod tests {
             pers: [0; ScoutPers::COUNT],
             hid: [0; ScoutHid::COUNT],
         };
+        let mut with_clause = player(2, 24, 130, 140, 1);
+        with_clause.release = Some(Box::new(ReleaseClauses {
+            general: Some(2_000_000),
+            domestic: Some(800_000),
+            ..ReleaseClauses::default()
+        }));
         ScoutDb {
             players: vec![
                 player(1, 17, 80, 160, 1),
-                player(2, 24, 130, 140, 1),
+                with_clause,
                 player(3, 19, 90, 170, 99),
             ],
             nations: [(1, "England".to_string())].into_iter().collect(),
@@ -1096,6 +1103,22 @@ mod tests {
                     app.scout_ui.db_changed();
                 });
                 window.draw(cx).clear(cx);
+                // Release clause: filter on (my club known) and the profile of a player with one.
+                app.update(cx, |app, _| {
+                    app.state.my_club = "Club A".into();
+                    app.scout_ui.filter.exclude_mine = false;
+                    app.scout_ui.filter.clause_below_value = true;
+                    app.scout_ui.open_player_id = Some("db2".into());
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    app.state.my_club.clear();
+                    app.scout_ui.filter = Default::default();
+                    app.scout_ui.open_player_id = None;
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
                 app.update(cx, |app, cx| {
                     scout_focus::build_modal(app, window, cx).expect("modal opens with a DB");
                 });
@@ -1157,6 +1180,40 @@ mod tests {
                     let m = &app.scout_ui.cached_matches;
                     assert!(!m.is_empty() && m.iter().all(|m| m.join.is_some()));
                 });
+                // "Changes since": an older reading shows the ΔCA column (next to Join %),
+                // sorted by growth; clearing it drops the column and the sort.
+                app.update(cx, |app, _| {
+                    let mut old = app.state.scout_db.clone().expect("scout db");
+                    old.date = Some("2027-01-15".into());
+                    old.players.pop();
+                    for p in &mut old.players {
+                        p.ca = p.ca.map(|c| c - 5);
+                    }
+                    let snap = ta_core::planning::ScoutSnapshot::from_db(&old).expect("dated");
+                    app.scout_ui.snaps.dates = vec!["2027-01-15".into()];
+                    app.scout_ui.snaps.baseline = Some(ta_core::planning::ScoutBaseline::new(snap));
+                    app.scout_ui.filter = ta_core::types::ScoutFilter {
+                        exclude_mine: false,
+                        join_min: Some(1),
+                        sort: ta_core::types::ScoutSort::Growth,
+                        ..Default::default()
+                    };
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = &app.scout_ui.cached_matches;
+                    assert_eq!(m.iter().filter(|m| m.growth.is_none()).count(), 1);
+                    assert!(m.iter().filter_map(|m| m.growth).all(|g| g.ca == Some(5)));
+                    assert!(m[..m.len() - 1].iter().all(|m| m.growth.is_some()));
+                });
+                app.update(cx, |app, cx| crate::views::scout_snapshots::select(app, None, cx));
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert!(app.scout_ui.snaps.baseline.is_none());
+                    assert_ne!(app.scout_ui.filter.sort, ta_core::types::ScoutSort::Growth);
+                    assert!(app.scout_ui.cached_matches.iter().all(|m| m.growth.is_none()));
+                });
                 // Numeric filter dropdown open: an out-of-range own value is refused with a
                 // message, a valid one applies and closes the dropdown.
                 use crate::views::scout_filters::{apply_custom, NumField};
@@ -1182,8 +1239,25 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
                 // Player profile overlay (header with the copy-name button).
-                app.update(cx, |app, _| app.scout_ui.open_player_id = Some("db1".into()));
+                app.update(cx, |app, _| {
+                    if let Some(db) = app.state.scout_db.as_mut() {
+                        db.players[2].value = Some(500_000);
+                    }
+                    app.scout_ui.open_player_id = Some("db1".into());
+                });
                 window.draw(cx).clear(cx);
+                // The profile's similar players: both other strikers, the cheaper one flagged.
+                app.update(cx, |app, _| {
+                    let (key, rows) = app.scout_ui.similar.as_ref().expect("similar cached");
+                    assert_eq!(key, "db1");
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(rows.iter().filter(|s| s.cheaper).count(), 1);
+                    app.scout_ui.open_player_id = Some("db2".into());
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert_eq!(app.scout_ui.similar.as_ref().map(|(k, _)| k.as_str()), Some("db2"));
+                });
             })
             .unwrap_or_else(|e| panic!("{lang:?} scout focus modal: {e}"));
         }

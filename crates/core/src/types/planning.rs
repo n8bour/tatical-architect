@@ -1,4 +1,5 @@
 use super::*;
+use crate::planning::{Growth, ScoutBaseline};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -440,6 +441,16 @@ mod serde_attr_array {
     }
 }
 
+/// Minimum-fee release clauses of a player's contract, by who may trigger them.
+/// Relegation / non-promotion releases are conditional and not stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseClauses {
+    pub general: Option<i64>,
+    pub domestic: Option<i64>,
+    pub domestic_higher: Option<i64>,
+    pub foreign: Option<i64>,
+}
+
 /// Compact player record for full-save scouting databases (100k+ rows).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScoutPlayer {
@@ -465,6 +476,8 @@ pub struct ScoutPlayer {
     pub loan_from: String,
     pub value: Option<i64>,
     pub wage: Option<i64>,
+    /// Boxed: most players carry no release clause, so `None` stays one pointer wide.
+    pub release: Option<Box<ReleaseClauses>>,
     pub end: String,
     pub status: String,
     pub foot: Option<Foot>,
@@ -641,7 +654,7 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 1;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutDb {
@@ -688,6 +701,8 @@ pub enum ScoutSort {
     Join,
     Name,
     End,
+    /// ΔCA (ties ΔPA) against the baseline reading in `ScoutContext::baseline`.
+    Growth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -723,6 +738,8 @@ pub struct ScoutFilter {
     pub value_max: Option<i64>,
     pub wage_max: Option<i64>,
     pub end_months: Option<u16>,
+    /// Only players whose release clause for my club is below their value.
+    pub clause_below_value: bool,
     pub free: bool,
     pub exclude_mine: bool,
     pub loan: LoanFilter,
@@ -762,6 +779,7 @@ impl Default for ScoutFilter {
             value_max: None,
             wage_max: None,
             end_months: None,
+            clause_below_value: false,
             free: false,
             exclude_mine: true,
             loan: LoanFilter::Any,
@@ -795,6 +813,8 @@ pub struct ScoutContext<'a> {
     pub bargain_value: Option<i64>,
     pub my_rep: Option<i32>,
     pub fit_mode: FitMode,
+    /// Older reading of the same save to compare against ("Changes since").
+    pub baseline: Option<&'a ScoutBaseline>,
 }
 
 impl Default for ScoutContext<'_> {
@@ -809,6 +829,7 @@ impl Default for ScoutContext<'_> {
             bargain_value: None,
             my_rep: None,
             fit_mode: FitMode::Pure,
+            baseline: None,
         }
     }
 }
@@ -837,6 +858,8 @@ pub struct ScoutMatch {
     pub role_score: Option<u8>,
     pub gain: Option<i16>,
     pub gain_slot: Option<String>,
+    /// Change since `ScoutContext::baseline`; `None` without a baseline or for new players.
+    pub growth: Option<Growth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
