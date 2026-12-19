@@ -475,7 +475,7 @@ pub struct ScoutPlayer {
     pub loan_from: String,
     pub value: Option<i64>,
     pub wage: Option<i64>,
-    /// Boxed: only ~5% of players carry a release clause.
+    /// Boxed: most players carry no release clause, so `None` stays one pointer wide.
     pub release: Option<Box<ReleaseClauses>>,
     pub end: String,
     pub status: String,
