@@ -1,4 +1,4 @@
-//! Scouting › release clause: the "clause below value" filter switch and the clause shown in
+//! Scouting › release clause: the "clause ≤ value" filter switch and the clause shown in
 //! the player profile.
 
 use crate::widgets::common::fmt_money;
@@ -8,17 +8,17 @@ use gpui_kit::*;
 use ta_core::planning::{applicable_clause, my_club_nation};
 use ta_core::types::{Lang, ScoutContext, ScoutDb, ScoutPlayer};
 
-/// "Release clause below value" filter in the club group.
+/// "Release clause ≤ value" filter in the club group.
 pub fn clause_switch(on: bool, lang: Lang, cx: &mut Context<ArchitectApp>) -> Switch {
     Switch::new("sf-clause")
         .checked(on)
-        .label(lang.pick("Cláusula abaixo do valor", "Release clause below value"))
+        .label(lang.pick("Cláusula ≤ valor", "Release clause ≤ value"))
         .tooltip(lang.pick(
-            "Cláusula de rescisão que o teu clube pode pagar, inferior ao valor de mercado. Sem o teu clube definido, só conta a cláusula geral.",
-            "Release clause your club can pay that is lower than the market value. Without your club set, only the general clause counts.",
+            "Cláusula de rescisão que o teu clube pode pagar, igual ou inferior ao valor de mercado. Sem o teu clube definido, só conta a cláusula geral.",
+            "Release clause your club can pay that is at most the market value. Without your club set, only the general clause counts.",
         ))
         .on_change(cx.listener(|this, v: &bool, _, cx| {
-            this.scout_ui.filter.clause_below_value = *v;
+            this.scout_ui.filter.clause_within_value = *v;
             this.scout_ui.page = 0;
             this.scout_ui.invalidate_cache();
             cx.notify();

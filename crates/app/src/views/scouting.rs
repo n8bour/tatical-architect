@@ -14,7 +14,7 @@ use crate::widgets::profile::{
 };
 use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
-use crate::views::scout_filters::{self, num_filter, NumField};
+use crate::views::scout_filters::{self, num_filter, range_row, NumField};
 use crate::views::scout_nations::{self, NationCounts, NationField};
 use crate::views::scout_similar::{self, SimilarCache};
 use crate::views::scout_snapshots::{self, SnapshotState};
@@ -1086,15 +1086,9 @@ pub fn render_scouting(
         .v_flex()
         .gap_2()
         .child(Input::new(&inputs.search_q))
-        .child(
-            div()
-                .h_flex()
-                .flex_wrap()
-                .gap_1()
-                .child(num_filter(app, NumField::AgeMax, cx))
-                .child(num_filter(app, NumField::CaMin, cx))
-                .child(num_filter(app, NumField::PaMin, cx)),
-        )
+        .child(range_row(app, NumField::AgeMin, NumField::AgeMax, cx))
+        .child(range_row(app, NumField::CaMin, NumField::CaMax, cx))
+        .child(range_row(app, NumField::PaMin, NumField::PaMax, cx))
         .child(pos_chips)
         .child(
             div()
@@ -1102,7 +1096,8 @@ pub fn render_scouting(
                 .flex_wrap()
                 .gap_1()
                 .child(scout_filters::pos_level_filter(f, lang, cx))
-                .child(scout_filters::foot_filter(f, lang, cx)),
+                .child(scout_filters::foot_filter(f, lang, cx))
+                .child(num_filter(app, NumField::HeightMin, cx)),
         )
         .child(scout_snapshots::since_filter(app, lang, cx))
         .child(scout_nations::nation_picker(app, NationField::Nationality, cx))
@@ -1160,7 +1155,7 @@ pub fn render_scouting(
                 })),
         )
         .child(join_switch(f.join_min.is_some(), ctx.my_rep.is_some(), lang, cx))
-        .child(clause_switch(f.clause_below_value, lang, cx));
+        .child(clause_switch(f.clause_within_value, lang, cx));
 
     let g2 = collapsible_card(
         "sf-g2",
