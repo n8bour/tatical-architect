@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ta_core::planning::{build_signings, scout_filter, SigningsPackage, SigningsRequest, SLOT_CAP};
-use ta_core::types::{ClubBudget, Lang, ScoutFilter, ScoutSort};
+use ta_core::types::{ClubBudget, Lang, ScoutDb, ScoutFilter, ScoutSort};
 
 const MAX_SIGNINGS: usize = 5;
 const DEFAULT_MAX: usize = 3;
@@ -356,29 +356,28 @@ fn result_row(
         )
 }
 
+fn msg(text: &str, color: Hsla) -> Div {
+    div().py_3().child(note(text.to_string(), color))
+}
+
+fn blocked_msg(why: Blocked, lang: Lang, c: Col) -> Div {
+    let text = match why {
+        Blocked::NoTactic => lang.pick(
+            "Sem tática: gera uma (A minha equipa › Gerador) ou importa uma (Tática › Importar) primeiro.",
+            "No tactic: generate one (My Team › Generator) or import one (Tactic › Import) first.",
+        ),
+        Blocked::NoSquad => lang.pick(
+            "Sem plantel: lê o plantel do teu clube primeiro (A minha equipa › Plantel).",
+            "No squad: load your club's squad first (My Team › Squad).",
+        ),
+    };
+    msg(text, c.warning)
+}
+
 fn results(app: &ArchitectApp, m: &SigningsModal, c: Col, cx: &mut Context<ArchitectApp>) -> Div {
     let lang = app.state.lang;
-    let msg = |text: &str, color| div().py_3().child(note(text.to_string(), color));
-    match blocked(app) {
-        Some(Blocked::NoTactic) => {
-            return msg(
-                lang.pick(
-                    "Sem tática: cria uma tática com onze inicial (Equipa › Plantel).",
-                    "No tactic: create a tactic with a lineup first (Team › Squad).",
-                ),
-                c.warning,
-            )
-        }
-        Some(Blocked::NoSquad) => {
-            return msg(
-                lang.pick(
-                    "Sem plantel: lê o plantel do teu clube primeiro (Equipa › Plantel).",
-                    "No squad: load your club's squad first (Team › Squad).",
-                ),
-                c.warning,
-            )
-        }
-        None => {}
+    if let Some(why) = blocked(app) {
+        return blocked_msg(why, lang, c);
     }
     let (Some(b), Some(db)) = (&m.built, &app.state.scout_db) else {
         return msg(
@@ -399,84 +398,106 @@ fn results(app: &ArchitectApp, m: &SigningsModal, c: Col, cx: &mut Context<Archi
             c.warning,
         );
     }
-    let mut col = div().v_flex().gap_1();
-    if p.signings.is_empty() {
-        col = col.child(msg(
+    let col = if p.signings.is_empty() {
+        div().child(msg(
             lang.pick(
                 "Nada cabe: nenhum candidato melhora o onze dentro destes orçamentos. Aumenta-os ou alarga os filtros.",
                 "Nothing fits: no candidate improves the XI within these budgets. Raise them or loosen the filters.",
             ),
             c.warning,
-        ));
+        ))
     } else {
-        for (i, s) in p.signings.iter().enumerate() {
-            let pl = &db.players[s.index];
-            col = col.child(result_row(i, s, &pl.name, &pl.id, lang, c, cx));
-        }
-        col = col.child(
-            div()
-                .h_flex()
-                .gap_2()
-                .pt_1()
-                .child(
-                    div()
-                        .w(px(54.0))
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(c.fg)
-                        .child("Σ"),
-                )
-                .child(div().flex_1().text_xs().text_color(c.mfg).child(format!(
-                    "{} {}",
-                    p.signings.len(),
-                    lang.pick("contratações", "signings")
-                )))
-                .child(
-                    div()
-                        .w(px(48.0))
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(c.success)
-                        .child(format!("+{}", p.total_gain())),
-                )
-                .child(
-                    div()
-                        .w(px(96.0))
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(c.fg)
-                        .child(if p.total_cost() == 0 {
-                            lang.pick("Livre", "Free").to_string()
-                        } else {
-                            fmt_money(Some(p.total_cost() as f64))
-                        }),
-                )
-                .child(
-                    div()
-                        .w(px(88.0))
-                        .text_xs()
-                        .text_color(c.mfg)
-                        .child(weekly(p.total_wage(), lang)),
-                ),
-        );
-        col = col.child(note(
-            lang.pick(
-                "Ganho = nota do jogador na posição menos a do titular atual (0–100), somada: estimativa pelos atributos e papéis, não uma garantia. Clica num nome para ver o perfil.",
-                "Gain = the player's slot score minus the current starter's (0–100), summed: an estimate from attributes and roles, not a guarantee. Click a name to open the profile.",
-            ),
-            c.mfg,
-        ));
+        package_rows(p, db, lang, c, cx)
+    };
+    col.child(candidates_notes(b, lang, c))
+}
+
+/// The signings, their totals and how the gain is computed.
+fn package_rows(
+    p: &SigningsPackage,
+    db: &ScoutDb,
+    lang: Lang,
+    c: Col,
+    cx: &mut Context<ArchitectApp>,
+) -> Div {
+    let mut col = div().v_flex().gap_1();
+    for (i, s) in p.signings.iter().enumerate() {
+        let pl = &db.players[s.index];
+        col = col.child(result_row(i, s, &pl.name, &pl.id, lang, c, cx));
     }
-    col.child(note(
-        format!(
-            "{} {} {}",
-            b.candidates,
-            lang.pick(
-                "candidatos passam os filtros atuais.",
-                "candidates pass the current filters."
-            ),
-            if p.skipped > 0 {
-                format!(
+    col.child(totals_row(p, lang, c)).child(note(
+        lang.pick(
+            "Ganho = nota do jogador na posição menos a do titular atual (0–100), somada: estimativa pelos atributos e papéis, não uma garantia. Clica num nome para ver o perfil.",
+            "Gain = the player's slot score minus the current starter's (0–100), summed: an estimate from attributes and roles, not a guarantee. Click a name to open the profile.",
+        ),
+        c.mfg,
+    ))
+}
+
+fn totals_row(p: &SigningsPackage, lang: Lang, c: Col) -> Div {
+    let cost = if p.total_cost() == 0 {
+        lang.pick("Livre", "Free").to_string()
+    } else {
+        fmt_money(Some(p.total_cost() as f64))
+    };
+    div()
+        .h_flex()
+        .gap_2()
+        .pt_1()
+        .child(
+            div()
+                .w(px(54.0))
+                .text_xs()
+                .font_semibold()
+                .text_color(c.fg)
+                .child("Σ"),
+        )
+        .child(div().flex_1().text_xs().text_color(c.mfg).child(format!(
+            "{} {}",
+            p.signings.len(),
+            lang.pick("contratações", "signings")
+        )))
+        .child(
+            div()
+                .w(px(48.0))
+                .text_sm()
+                .font_semibold()
+                .text_color(c.success)
+                .child(format!("+{}", p.total_gain())),
+        )
+        .child(
+            div()
+                .w(px(96.0))
+                .text_sm()
+                .font_semibold()
+                .text_color(c.fg)
+                .child(cost),
+        )
+        .child(
+            div()
+                .w(px(88.0))
+                .text_xs()
+                .text_color(c.mfg)
+                .child(weekly(p.total_wage(), lang)),
+        )
+}
+
+/// How many candidates were searched or skipped, and whether the search was capped.
+fn candidates_notes(b: &Built, lang: Lang, c: Col) -> Div {
+    let p = &b.package;
+    div()
+        .v_flex()
+        .gap_1()
+        .child(note(
+            format!(
+                "{} {} {}",
+                b.candidates,
+                lang.pick(
+                    "candidatos passam os filtros atuais.",
+                    "candidates pass the current filters."
+                ),
+                if p.skipped > 0 {
+                    format!(
                     "{} {}",
                     p.skipped,
                     lang.pick(
@@ -484,25 +505,25 @@ fn results(app: &ArchitectApp, m: &SigningsModal, c: Col, cx: &mut Context<Archi
                         "skipped: unknown price (or wage, with a wage budget).",
                     )
                 )
-            } else {
-                String::new()
-            }
-        ),
-        c.mfg,
-    ))
-    .when(p.capped, |d| {
-        d.child(note(
-            format!(
-                "{} {SLOT_CAP} {}",
-                lang.pick("Pesquisa limitada aos", "Search limited to the"),
-                lang.pick(
-                    "melhores candidatos por posição: o resultado pode não ser o ótimo.",
-                    "best candidates per slot: the result may fall short of the optimum.",
-                )
+                } else {
+                    String::new()
+                }
             ),
-            c.warning,
+            c.mfg,
         ))
-    })
+        .when(p.capped, |d| {
+            d.child(note(
+                format!(
+                    "{} {SLOT_CAP} {}",
+                    lang.pick("Pesquisa limitada aos", "Search limited to the"),
+                    lang.pick(
+                        "melhores candidatos por posição: o resultado pode não ser o ótimo.",
+                        "best candidates per slot: the result may fall short of the optimum.",
+                    )
+                ),
+                c.warning,
+            ))
+        })
 }
 
 pub fn render(
@@ -513,6 +534,34 @@ pub fn render(
     let m = app.scout_ui.signings.as_ref()?;
     let lang = app.state.lang;
     let c = colors(cx);
+    let body = div()
+        .v_flex()
+        .gap_3()
+        .p_4()
+        .child(note(
+            lang.pick(
+                "Os filtros atuais da Prospeção aplicam-se (predefinições incluídas); os teus jogadores ficam de fora. Cada contratação ocupa uma posição diferente do onze da tática atual; o custo é o menor entre o valor e a cláusula que se aplica ao teu clube (livres custam 0).",
+                "The current Scouting filters apply (presets included) and your own players are left out. Each signing fills a different slot of the current tactic's XI; the cost is the lower of his value and the release clause that applies to your club (free agents cost 0).",
+            ),
+            c.mfg,
+        ))
+        .child(controls(app, m, c, cx))
+        .child(note(source_note(m.budget.as_ref(), lang), c.mfg))
+        .when_some(m.err.clone(), |d, e| d.child(note(e, c.warning)))
+        .child(div().v_flex().rounded(px(4.0)).bg(c.muted).px_3().py_2().child(results(app, m, c, cx)));
+    Some(modal_overlay(
+        viewport,
+        760.0,
+        header(lang, c, cx),
+        body,
+        cx.listener(|this, _, _, cx| close(this, cx)),
+        cx,
+    ))
+}
+
+/// Budget fields, the max-signings dropdown and the Build button.
+fn controls(app: &ArchitectApp, m: &SigningsModal, c: Col, cx: &mut Context<ArchitectApp>) -> Div {
+    let lang = app.state.lang;
     let items: Vec<(SharedString, bool)> = (1..=MAX_SIGNINGS)
         .map(|n| (SharedString::from(n.to_string()), n == m.max))
         .collect();
@@ -521,7 +570,7 @@ pub fn render(
         lang.pick("Máx. contratações", "Max signings"),
         m.max
     ));
-    let controls = div()
+    div()
         .h_flex()
         .flex_wrap()
         .items_end()
@@ -556,23 +605,11 @@ pub fn render(
                 .disabled(blocked(app).is_some())
                 .label(lang.pick("Calcular", "Build"))
                 .on_click(cx.listener(|this, _, _, cx| build(this, cx))),
-        );
-    let body = div()
-        .v_flex()
-        .gap_3()
-        .p_4()
-        .child(note(
-            lang.pick(
-                "Os filtros atuais da Prospeção aplicam-se (predefinições incluídas); os teus jogadores ficam de fora. Cada contratação ocupa uma posição diferente do onze da tática atual; o custo é o menor entre o valor e a cláusula que se aplica ao teu clube (livres custam 0).",
-                "The current Scouting filters apply (presets included) and your own players are left out. Each signing fills a different slot of the current tactic's XI; the cost is the lower of his value and the release clause that applies to your club (free agents cost 0).",
-            ),
-            c.mfg,
-        ))
-        .child(controls)
-        .child(note(source_note(m.budget.as_ref(), lang), c.mfg))
-        .when_some(m.err.clone(), |d, e| d.child(note(e, c.warning)))
-        .child(div().v_flex().rounded(px(4.0)).bg(c.muted).px_3().py_2().child(results(app, m, c, cx)));
-    let header = div()
+        )
+}
+
+fn header(lang: Lang, c: Col, cx: &mut Context<ArchitectApp>) -> Div {
+    div()
         .h_flex()
         .justify_between()
         .items_center()
@@ -592,15 +629,7 @@ pub fn render(
                 .xsmall()
                 .label("✕")
                 .on_click(cx.listener(|this, _, _, cx| close(this, cx))),
-        );
-    Some(modal_overlay(
-        viewport,
-        760.0,
-        header,
-        body,
-        cx.listener(|this, _, _, cx| close(this, cx)),
-        cx,
-    ))
+        )
 }
 
 #[cfg(test)]

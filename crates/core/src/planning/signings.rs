@@ -139,6 +139,41 @@ pub fn build_signings(
         return SigningsPackage::default();
     };
     let my_nat = ctx.my_club.and_then(|c| my_club_nation(db, c));
+    let (priced, skipped) = affordable(db, matches, ctx, req, my_nat);
+    let plans = plan_slots(tactic, ctx);
+    let by_slot = gains_by_slot(db, &priced, tactic, &plans, ctx);
+    let (picks, capped) = best_package(by_slot, req);
+    let mut signings: Vec<Signing> = picks
+        .into_iter()
+        .map(|(k, e)| {
+            let p = &db.players[e.player];
+            Signing {
+                index: e.player,
+                slot: tactic.slots[plans[k].index].ip_code.clone(),
+                gain: e.gain,
+                cost: e.cost,
+                clause: price(p, my_nat, ctx.my_rep).is_some_and(|(_, clause)| clause),
+                wage: p.wage,
+            }
+        })
+        .collect();
+    signings.sort_by_key(|s| Reverse(s.gain));
+    SigningsPackage {
+        signings,
+        skipped,
+        capped,
+    }
+}
+
+/// Candidates that are not the user's own and fit the budgets on their own, as
+/// `(player, cost, wage)`, plus how many were skipped for an unknown price or wage.
+fn affordable(
+    db: &ScoutDb,
+    matches: &[usize],
+    ctx: &ScoutContext<'_>,
+    req: SigningsRequest,
+    my_nat: Option<i32>,
+) -> (Vec<(usize, i64, i64)>, usize) {
     let mine = ctx.my_club.map(|c| c.trim().to_lowercase());
     let mut skipped = 0;
     let mut priced = Vec::new();
@@ -163,8 +198,17 @@ pub fn build_signings(
             Some(_) => {}
         }
     }
+    (priced, skipped)
+}
 
-    let plans = plan_slots(tactic, ctx);
+/// Each slot's candidates with a positive gain over its current holder.
+fn gains_by_slot(
+    db: &ScoutDb,
+    priced: &[(usize, i64, i64)],
+    tactic: &Tactic,
+    plans: &[SlotPlan],
+    ctx: &ScoutContext<'_>,
+) -> Vec<Vec<Entry>> {
     let scored: Vec<(usize, Entry)> = priced
         .par_iter()
         .flat_map_iter(|&(player, cost, wage)| {
@@ -176,15 +220,13 @@ pub fn build_signings(
                 let slot = &tactic.slots[plan.index];
                 let gain =
                     i16::from(slot_score(p, tactic, slot, ctx.fit_mode)) - i16::from(plan.current);
-                (gain > 0).then_some((
-                    k,
-                    Entry {
-                        player,
-                        gain,
-                        cost,
-                        wage,
-                    },
-                ))
+                let entry = Entry {
+                    player,
+                    gain,
+                    cost,
+                    wage,
+                };
+                (gain > 0).then_some((k, entry))
             })
         })
         .collect();
@@ -192,28 +234,7 @@ pub fn build_signings(
     for (k, e) in scored {
         by_slot[k].push(e);
     }
-
-    let (picks, capped) = best_package(by_slot, req);
-    let mut signings: Vec<Signing> = picks
-        .into_iter()
-        .map(|(k, e)| {
-            let p = &db.players[e.player];
-            Signing {
-                index: e.player,
-                slot: tactic.slots[plans[k].index].ip_code.clone(),
-                gain: e.gain,
-                cost: e.cost,
-                clause: price(p, my_nat, ctx.my_rep).is_some_and(|(_, clause)| clause),
-                wage: p.wage,
-            }
-        })
-        .collect();
-    signings.sort_by_key(|s| Reverse(s.gain));
-    SigningsPackage {
-        signings,
-        skipped,
-        capped,
-    }
+    by_slot
 }
 
 /// Best picks (slot position, entry) over the per-slot candidates, and whether [`SLOT_CAP`] cut any.
