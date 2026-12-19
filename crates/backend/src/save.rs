@@ -195,7 +195,7 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn atomic_write(target: &Path, tmp_ext: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(target: &Path, tmp_ext: &str, bytes: &[u8]) -> Result<(), String> {
     let tmp = target.with_extension(tmp_ext);
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     fs::rename(&tmp, target).map_err(|e| {
@@ -317,7 +317,7 @@ fn read_lossy(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn cache_temp_dir() -> PathBuf {
+pub(crate) fn cache_temp_dir() -> PathBuf {
     std::env::temp_dir().join("fm27-tactical-bible")
 }
 

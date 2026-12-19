@@ -1,4 +1,5 @@
 use super::*;
+use crate::planning::{Growth, ScoutBaseline};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -688,6 +689,8 @@ pub enum ScoutSort {
     Join,
     Name,
     End,
+    /// ΔCA (ties ΔPA) against the baseline reading in `ScoutContext::baseline`.
+    Growth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -795,6 +798,8 @@ pub struct ScoutContext<'a> {
     pub bargain_value: Option<i64>,
     pub my_rep: Option<i32>,
     pub fit_mode: FitMode,
+    /// Older reading of the same save to compare against ("Changes since").
+    pub baseline: Option<&'a ScoutBaseline>,
 }
 
 impl Default for ScoutContext<'_> {
@@ -809,6 +814,7 @@ impl Default for ScoutContext<'_> {
             bargain_value: None,
             my_rep: None,
             fit_mode: FitMode::Pure,
+            baseline: None,
         }
     }
 }
@@ -837,6 +843,8 @@ pub struct ScoutMatch {
     pub role_score: Option<u8>,
     pub gain: Option<i16>,
     pub gain_slot: Option<String>,
+    /// Change since `ScoutContext::baseline`; `None` without a baseline or for new players.
+    pub growth: Option<Growth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

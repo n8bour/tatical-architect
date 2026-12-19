@@ -3,6 +3,7 @@
 pub mod gameplans;
 pub mod generator;
 pub mod scouting;
+pub mod snapshots;
 pub mod training;
 
 pub use gameplans::{game_intent, game_plan, scenario_meta};
@@ -16,6 +17,7 @@ pub use scouting::{
     parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player, scout_filter,
     scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
 };
+pub use snapshots::{growth, stable_id, Growth, ScoutBaseline, ScoutSnapshot};
 pub use training::{
     additional_focus, area_key_to_session_id, build_calendar_week_edits, build_mentoring,
     oop_role_to_training_id, optimize_coach_assignments, optimize_training, suggest_friendly_days,

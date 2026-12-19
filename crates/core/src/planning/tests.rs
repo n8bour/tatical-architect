@@ -6,10 +6,10 @@
     use crate::engine::synergy::synergy_report;
     use crate::types::{
         Attr, AttrLookup, Expectation, GameStateKind, GeneratorConfig, Lang, Mentality, Phase,
-        PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutFilter, ScoutHid, ScoutPers,
-        ScoutPlayer, ScoutPosKey, ScoutSort, Severity, SynergyPhase,
+        PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutFilter, ScoutHid, ScoutMatch,
+        ScoutPers, ScoutPlayer, ScoutPosKey, ScoutSort, Severity, SynergyPhase,
     };
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -539,6 +539,7 @@
             bargain_value: None,
             my_rep: None,
             fit_mode: FitMode::Pure,
+            baseline: None,
         };
         for pr in scout_presets(&ctx, Lang::En) {
             let res = scout_filter(&db, &pr.filter, &ctx, Lang::En);
@@ -776,6 +777,75 @@
         }
     }
 
+    // "Changes since": growth is matched by stable id (not row order or `id`), players missing
+    // from the baseline have none, and the Growth sort orders by ΔCA then ΔPA.
+    #[test]
+    fn growth_matches_by_stable_id_and_sorts_by_delta() {
+        let db = parse_scout_db(&gen_scout_db_csv(60, 5), Lang::En, |_, _| {}).unwrap();
+        let ids: HashSet<&str> = db.players.iter().map(stable_id).collect();
+        assert_eq!(ids.len(), db.players.len());
+
+        let mut old = db.clone();
+        old.date = Some("2027-01-15".into());
+        old.players.truncate(45);
+        for (i, p) in old.players.iter_mut().enumerate() {
+            p.id = format!("renumbered{i}");
+            p.ca = p.ca.map(|c| c.saturating_sub((i % 7) as u16));
+            p.pa = p.pa.map(|c| c.saturating_sub((i % 3) as u16));
+        }
+        old.players.reverse();
+        let base = ScoutBaseline::new(ScoutSnapshot::from_db(&old).unwrap());
+        assert_eq!(base.date, "2027-01-15");
+
+        let before: HashMap<&str, &ScoutPlayer> =
+            old.players.iter().map(|p| (stable_id(p), p)).collect();
+        for p in &db.players {
+            let g = growth(p, &base);
+            match before.get(stable_id(p)) {
+                Some(o) => {
+                    let g = g.expect("in baseline");
+                    assert_eq!(g.ca, Some(i32::from(p.ca.unwrap()) - i32::from(o.ca.unwrap())));
+                    assert_eq!(g.pa, Some(i32::from(p.pa.unwrap()) - i32::from(o.pa.unwrap())));
+                }
+                None => assert!(g.is_none()),
+            }
+        }
+
+        let ctx = ScoutContext { baseline: Some(&base), ..ScoutContext::default() };
+        let f = ScoutFilter { sort: ScoutSort::Growth, ..ScoutFilter::default() };
+        let res = scout_filter(&db, &f, &ctx, Lang::En);
+        assert_eq!(res.len(), db.players.len());
+        let key = |m: &ScoutMatch| m.growth.map(|g| (g.ca.unwrap(), g.pa.unwrap()));
+        let known = res.iter().take_while(|m| m.growth.is_some()).count();
+        assert_eq!(known, 45);
+        assert!(res[known..].iter().all(|m| m.growth.is_none()));
+        assert!(res[..known].windows(2).all(|w| key(&w[0]) >= key(&w[1])));
+        assert!(res[..known].iter().any(|m| key(m).unwrap().0 > 0));
+
+        let none = scout_filter(&db, &f, &ScoutContext::default(), Lang::En);
+        assert!(none.iter().all(|m| m.growth.is_none()));
+    }
+
+    // Snapshot payloads round-trip; foreign, truncated, and other-version bytes are rejected.
+    #[test]
+    fn snapshot_bytes_roundtrip_and_rejection() {
+        let mut db = parse_scout_db(&gen_scout_db_csv(10, 3), Lang::En, |_, _| {}).unwrap();
+        assert!(ScoutSnapshot::from_db(&db).is_none(), "no game date, no snapshot");
+        db.date = Some("2027-08-01".into());
+        let snap = ScoutSnapshot::from_db(&db).unwrap();
+        let bytes = snap.to_bytes().unwrap();
+        assert_eq!(ScoutSnapshot::from_bytes(&bytes).unwrap(), snap);
+        assert!(ScoutSnapshot::from_bytes(&bytes[..bytes.len() - 3]).is_err());
+        assert!(ScoutSnapshot::from_bytes(&bytes[..5]).is_err());
+        let mut bad = bytes.clone();
+        bad[0] ^= 0xff;
+        assert!(ScoutSnapshot::from_bytes(&bad).is_err());
+        let mut newer = bytes;
+        newer[4] = newer[4].wrapping_add(1);
+        assert!(ScoutSnapshot::from_bytes(&newer).is_err());
+    }
+
+    // Parity #25: enrich_from_scout enriches fmsave squads and leaves F9 CSVs untouched
     // Parity #25: enrich_from_scout enriches fmsave squads and leaves F9 CSVs untouched
     #[test]
     fn parity_25_enrich_from_scout() {
