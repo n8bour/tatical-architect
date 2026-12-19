@@ -9,6 +9,7 @@ pub mod scout_filters;
 pub mod scout_focus;
 pub mod scout_nations;
 pub mod scout_similar;
+pub mod scout_snapshots;
 pub mod scouting;
 pub mod settings;
 pub mod tactic_analyse;

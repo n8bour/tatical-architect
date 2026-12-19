@@ -1180,6 +1180,40 @@ mod tests {
                     let m = &app.scout_ui.cached_matches;
                     assert!(!m.is_empty() && m.iter().all(|m| m.join.is_some()));
                 });
+                // "Changes since": an older reading shows the ΔCA column (next to Join %),
+                // sorted by growth; clearing it drops the column and the sort.
+                app.update(cx, |app, _| {
+                    let mut old = app.state.scout_db.clone().expect("scout db");
+                    old.date = Some("2027-01-15".into());
+                    old.players.pop();
+                    for p in &mut old.players {
+                        p.ca = p.ca.map(|c| c - 5);
+                    }
+                    let snap = ta_core::planning::ScoutSnapshot::from_db(&old).expect("dated");
+                    app.scout_ui.snaps.dates = vec!["2027-01-15".into()];
+                    app.scout_ui.snaps.baseline = Some(ta_core::planning::ScoutBaseline::new(snap));
+                    app.scout_ui.filter = ta_core::types::ScoutFilter {
+                        exclude_mine: false,
+                        join_min: Some(1),
+                        sort: ta_core::types::ScoutSort::Growth,
+                        ..Default::default()
+                    };
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = &app.scout_ui.cached_matches;
+                    assert_eq!(m.iter().filter(|m| m.growth.is_none()).count(), 1);
+                    assert!(m.iter().filter_map(|m| m.growth).all(|g| g.ca == Some(5)));
+                    assert!(m[..m.len() - 1].iter().all(|m| m.growth.is_some()));
+                });
+                app.update(cx, |app, cx| crate::views::scout_snapshots::select(app, None, cx));
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert!(app.scout_ui.snaps.baseline.is_none());
+                    assert_ne!(app.scout_ui.filter.sort, ta_core::types::ScoutSort::Growth);
+                    assert!(app.scout_ui.cached_matches.iter().all(|m| m.growth.is_none()));
+                });
                 // Numeric filter dropdown open: an out-of-range own value is refused with a
                 // message, a valid one applies and closes the dropdown.
                 use crate::views::scout_filters::{apply_custom, NumField};

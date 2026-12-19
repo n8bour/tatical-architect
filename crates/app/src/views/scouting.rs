@@ -17,6 +17,7 @@ use crate::views::scout_focus::{self, FocusModal};
 use crate::views::scout_filters::{self, num_filter, NumField};
 use crate::views::scout_nations::{self, NationCounts, NationField};
 use crate::views::scout_similar::{self, SimilarCache};
+use crate::views::scout_snapshots::{self, SnapshotState};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::widgets::common::ToggleStyle;
@@ -172,6 +173,8 @@ pub struct ScoutingViewState {
     pub num_err: Option<String>,
     /// Similar players of the open profile (see `scout_similar`); cleared with the DB.
     pub similar: SimilarCache,
+    /// "Changes since" readings of the loaded save and the picked baseline.
+    pub snaps: SnapshotState,
 }
 
 impl Default for ScoutingViewState {
@@ -196,6 +199,7 @@ impl Default for ScoutingViewState {
             num_open: None,
             num_err: None,
             similar: None,
+            snaps: SnapshotState::default(),
         }
     }
 }
@@ -211,6 +215,10 @@ impl ScoutingViewState {
         self.nation_counts = None;
         self.names_tried = false;
         self.similar = None;
+        self.snaps.db_changed(self.loaded_key.as_deref());
+        if self.snaps.baseline.is_none() && self.filter.sort == ScoutSort::Growth {
+            self.filter.sort = ScoutSort::Ca;
+        }
     }
 }
 
@@ -297,6 +305,7 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
         bargain_value,
         my_rep,
         fit_mode: app.state.fit_mode,
+        baseline: app.scout_ui.snaps.baseline.as_ref(),
     }
 }
 
@@ -362,6 +371,7 @@ pub fn spawn_parse_exported_scout_db(
             .spawn(async move {
                 if let Some(bytes) = read_scout_db_bin_cache(&key) {
                     if let Ok(db) = ScoutDb::from_cache_bytes(&bytes) {
+                        scout_snapshots::record(&key, &db, false);
                         return Ok((db, key));
                     }
                 }
@@ -380,6 +390,7 @@ pub fn spawn_parse_exported_scout_db(
                 let _ = db
                     .to_cache_bytes()
                     .and_then(|b| write_scout_db_bin_cache(&key, &b));
+                scout_snapshots::record(&key, &db, true);
                 Ok((db, key))
             })
             .await;
@@ -456,6 +467,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 }
                 if let Some(bytes) = read_scout_db_bin_cache(&key) {
                     if let Ok(db) = ScoutDb::from_cache_bytes(&bytes) {
+                        scout_snapshots::record(&key, &db, false);
                         return Ok(Some((db, key)));
                     }
                 }
@@ -478,6 +490,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 let _ = db
                     .to_cache_bytes()
                     .and_then(|b| write_scout_db_bin_cache(&key, &b));
+                scout_snapshots::record(&key, &db, true);
                 Ok(Some((db, key)))
             })
             .await;
@@ -1091,6 +1104,7 @@ pub fn render_scouting(
                 .child(scout_filters::pos_level_filter(f, lang, cx))
                 .child(scout_filters::foot_filter(f, lang, cx)),
         )
+        .child(scout_snapshots::since_filter(app, lang, cx))
         .child(scout_nations::nation_picker(app, NationField::Nationality, cx))
         .children(scout_nations::names_hint(app, cx));
 
@@ -1330,6 +1344,15 @@ pub fn render_scouting(
 
     let cur_sort = f.sort;
     let cur_dir = f.dir;
+    let show_growth = ctx.baseline.is_some();
+    let growth_head = show_growth.then(|| {
+        div()
+            .h_flex()
+            .w(px(scout_snapshots::COL_GROWTH))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(sort_btn("th-growth", ScoutSort::Growth, "ΔCA", cur_sort, cur_dir, cx))
+    });
     let show_join = shows_join(f, &ctx);
     let join_head = show_join.then(|| {
         div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn(
@@ -1355,6 +1378,7 @@ pub fn render_scouting(
         .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(lang.pick("Clube", "Club")))
         .child(div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn("th-ca", ScoutSort::Ca, "CA", cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn("th-pa", ScoutSort::Pa, "PA", cur_sort, cur_dir, cx)))
+        .children(growth_head)
         .children(join_head)
         .child(div().h_flex().w(px(COL_MONEY)).flex_shrink_0().overflow_hidden().child(sort_btn("th-val", ScoutSort::Value, lang.pick("Valor", "Value"), cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_MONEY)).flex_shrink_0().overflow_hidden().child(sort_btn("th-wage", ScoutSort::Wage, lang.pick("Sal.", "Wage"), cur_sort, cur_dir, cx)))
@@ -1417,6 +1441,9 @@ pub fn render_scouting(
             let pid_open = p.id.clone();
             let entry_star = to_shortlist_entry(p);
             let pid_star = p.id.clone();
+            let growth_cell = ctx
+                .baseline
+                .map(|b| scout_snapshots::growth_cell(m.growth, &b.date, offset, lang, cx));
             let join_cell = show_join.then(|| join_cell(p, m.join, &ctx, offset, lang));
 
             rows_box = rows_box.child(
@@ -1472,6 +1499,7 @@ pub fn render_scouting(
                     .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(if p.club.is_empty() { lang.pick("livre", "free").to_string() } else { p.club.clone() }))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().font_semibold().child(p.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().child(p.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
+                    .children(growth_cell)
                     .children(join_cell)
                     .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.value.map(|v| v as f64))))
                     .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.wage.map(|v| v as f64))))

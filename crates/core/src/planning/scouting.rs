@@ -11,6 +11,7 @@ use crate::types::{
     ScoutPers, ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
     SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
+use super::snapshots::growth;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -1410,6 +1411,7 @@ pub fn scout_filter(
             role_score: None,
             gain: None,
             gain_slot: None,
+            growth: None,
         });
     }
 
@@ -1429,6 +1431,12 @@ pub fn scout_filter(
         }
         if let Some(min_jn) = f.join_min {
             matches.retain(|m| m.join.unwrap_or(0) >= min_jn);
+        }
+    }
+
+    if let Some(baseline) = ctx.baseline {
+        for m in &mut matches {
+            m.growth = growth(&db.players[m.index], baseline);
         }
     }
 
@@ -1521,6 +1529,11 @@ pub fn scout_filter(
             ScoutSort::Role => cmp_opt(x.role_score.map(i64::from), y.role_score.map(i64::from)),
             ScoutSort::Gain => cmp_opt(x.gain.map(i64::from), y.gain.map(i64::from)),
             ScoutSort::Join => cmp_opt(x.join.map(i64::from), y.join.map(i64::from)),
+            ScoutSort::Growth => {
+                let ca = |m: &ScoutMatch| m.growth.and_then(|g| g.ca).map(i64::from);
+                let pa = |m: &ScoutMatch| m.growth.and_then(|g| g.pa).map(i64::from);
+                cmp_opt(ca(x), ca(y)).then_with(|| cmp_opt(pa(x), pa(y)))
+            }
             ScoutSort::Name => cmp_str(&px.name, &py.name),
             ScoutSort::End => cmp_str(&px.end, &py.end),
         }
