@@ -1061,6 +1061,46 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{lang:?} {section:?} {team_tab:?} {tactic_tab:?}: {e}"));
                 }
             }
+            // Squad › Ability and contract with the "Sell candidates" chip on: a sell-now player
+            // with a falling-fee neighbour, and the column sorted by signal.
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |app, _| {
+                    let mut db = sample_scout_db();
+                    db.date = Some("2026-07-01".into());
+                    app.state.scout_db = Some(db);
+                    for (p, end) in app.state.squad.iter_mut().zip(["2029-06-30", "2027-06-30"]) {
+                        (p.age, p.ca, p.pa, p.end) =
+                            (Some(33.0), Some(140.0), Some(142.0), Some(end.into()));
+                        p.pos = vec!["MC".into()];
+                    }
+                    let levels: Vec<_> = app.state.squad[..2]
+                        .iter()
+                        .map(|p| {
+                            ta_core::planning::sell_signal(p, Some("2026-07-01"), None).map(|s| s.level)
+                        })
+                        .collect();
+                    assert_eq!(
+                        levels,
+                        [
+                            Some(ta_core::planning::SellLevel::SellNow),
+                            Some(ta_core::planning::SellLevel::Watch)
+                        ]
+                    );
+                    app.section = NavSection::Team;
+                    app.team_tab = TeamTab::Squad;
+                    app.team_ui.squad_mode = crate::views::team::SquadTableMode::Ability;
+                    app.team_ui.sell_only = true;
+                    app.team_ui.squad_sort = crate::views::team::SquadSortCol::Sell;
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    app.team_ui.sell_only = false;
+                    app.team_ui.squad_sort = crate::views::team::SquadSortCol::None;
+                    app.team_ui.squad_mode = crate::views::team::SquadTableMode::Roles;
+                    app.state.scout_db = None;
+                });
+            })
+            .unwrap_or_else(|e| panic!("{lang:?} squad sell candidates: {e}"));
             // Apply-in-FM popup phases (state set directly: no bridge connection is opened).
             for phase in 0..3 {
                 cx.update_window(handle, |_, window, cx| {
