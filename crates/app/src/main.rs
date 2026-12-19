@@ -1093,7 +1093,7 @@ mod tests {
                     }
                     app.state.scout_db = Some(sample_scout_db());
                     app.section = NavSection::Scouting;
-                    app.scout_ui.invalidate_cache();
+                    app.scout_ui.db_changed();
                 });
                 window.draw(cx).clear(cx);
                 app.update(cx, |app, cx| {
@@ -1139,6 +1139,51 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
                 app.update(cx, |app, _| app.scout_ui.focus_modal = None);
+                // Nation picked, club-country search typed, join chances shown in the table.
+                app.update(cx, |app, cx| {
+                    app.state.my_club = "Club A".into();
+                    app.scout_ui.filter = ta_core::types::ScoutFilter {
+                        nation: Some(1),
+                        exclude_mine: false,
+                        sort: ta_core::types::ScoutSort::Join,
+                        ..Default::default()
+                    };
+                    app.scout_ui.invalidate_cache();
+                    let inp = app.scout_ui.inputs.as_ref().expect("scouting inputs");
+                    inp.club_nation_q.update(cx, |s, cx| s.set_value("eng", window, cx));
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = &app.scout_ui.cached_matches;
+                    assert!(!m.is_empty() && m.iter().all(|m| m.join.is_some()));
+                });
+                // Numeric filter dropdown open: an out-of-range own value is refused with a
+                // message, a valid one applies and closes the dropdown.
+                use crate::views::scout_filters::{apply_custom, NumField};
+                use gpui_kit::{App, Entity, Window};
+                let type_own = |app: &Entity<ArchitectApp>, text: &'static str, window: &mut Window, cx: &mut App| {
+                    app.update(cx, |app, cx| {
+                        app.scout_ui.num_open = Some(NumField::AgeMax);
+                        let inp = app.scout_ui.inputs.as_ref().expect("scouting inputs");
+                        inp.custom_q.update(cx, |s, cx| s.set_value(text, window, cx));
+                        apply_custom(app, cx);
+                    });
+                };
+                type_own(&app, "200", window, cx);
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert!(app.scout_ui.num_err.is_some());
+                    assert_eq!(app.scout_ui.filter.age_max, None);
+                });
+                type_own(&app, "24", window, cx);
+                app.update(cx, |app, _| {
+                    assert_eq!(app.scout_ui.filter.age_max, Some(24));
+                    assert_eq!(app.scout_ui.num_open, None);
+                });
+                window.draw(cx).clear(cx);
+                // Player profile overlay (header with the copy-name button).
+                app.update(cx, |app, _| app.scout_ui.open_player_id = Some("db1".into()));
+                window.draw(cx).clear(cx);
             })
             .unwrap_or_else(|e| panic!("{lang:?} scout focus modal: {e}"));
         }

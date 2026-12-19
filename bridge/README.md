@@ -225,7 +225,7 @@ Shooting Range 1, Attacking Third 2 (the full tab list, with Wide 3, Deep 4, Mid
   Asia, Western Africa, Central Africa, East Africa, Southern Africa, South America (South), South America (North),
   North America (Central), Northern Europe, Western Europe, South Eastern Europe, North Eastern Europe (nothing up to `+47`
   beyond that). `World` was accepted as a focus area (created, read back as `ContinentReference 83886086`, deleted).
-- **Nation names** (the save stores none; fmsave `Nation` has only `nation_id`/`database_id`): `READ FM.UI.NationReference|825307168=28;1198877028=1;1685218662=<167772160 + fmsave nation_id>|1851878757` returns the display string `"\u0001…\u0002<name>\u0001"` (e.g. nation_id 170 → Spain); unknown ids return `null`. Read-only; used by Scouting › Scout in FM (Focus) to name the nation chips (`FmbClient::nation_names`). Verified FM27 27.1.1, plugin 0.4.2.
+- **Nation names** (the save stores none; fmsave `Nation` has only `nation_id`/`database_id`): `READ FM.UI.NationReference|825307168=28;1198877028=1;1685218662=<167772160 + fmsave nation_id>|1851878757` returns the display string `"\u0001…\u0002<name>\u0001"` (e.g. nation_id 170 → Spain); unknown ids return `null`. Read-only; used by Scouting › Scout in FM (Focus) and the Scouting Nationality / Club country filters to name the nation chips (`FmbClient::nation_names`). Verified FM27 27.1.1, plugin 0.4.2.
 
 ### Next opponent (verified FM27, used by My team › Opponent › Next opponent from FM)
 `TeamReference|825307168=28;<session>;1685218662=<my team>` property `1852130921` = next fixture (`1668247142` = the previous

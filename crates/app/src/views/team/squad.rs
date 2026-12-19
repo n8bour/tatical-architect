@@ -893,6 +893,7 @@ pub(super) fn render_player_profile(
                 this.team_ui.selected_player_id = None;
                 cx.notify();
             })),
+        lang,
     );
 
     let facts = profile_facts(
