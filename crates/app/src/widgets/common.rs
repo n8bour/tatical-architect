@@ -3,10 +3,12 @@
 
 use crate::state::{BusyState, ToastKind, ToastState};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::rc::Rc;
 
 /// Fixed palette colors that the theme (`assets/themes/fm27.json`) has no slot for.
 /// Theme-dependent colors come from `cx.theme()`: `primary` (accent red), `secondary` (panel),
@@ -157,6 +159,31 @@ impl ToggleStyle for Button {
     fn toggle_style(self, on: bool) -> Self {
         if on { self.primary() } else { self.outline() }.toggled(on)
     }
+}
+
+/// Opens a menu of `items` (label, checked) from `button`; `on_pick(index)` runs on `entity`.
+pub fn select_menu_on<T: 'static>(
+    button: Button,
+    items: Vec<(SharedString, bool)>,
+    entity: &Entity<T>,
+    on_pick: impl Fn(usize, &mut T, &mut Context<T>) + 'static,
+) -> impl IntoElement {
+    let items = Rc::new(items);
+    let on_pick = Rc::new(on_pick);
+    let entity = entity.clone();
+    button.dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        menu = menu.scrollable(true).max_h(px(420.0)).min_w(px(220.0));
+        for (ix, (label, checked)) in items.iter().enumerate() {
+            let entity = entity.clone();
+            let on_pick = on_pick.clone();
+            menu = menu.item(PopupMenuItem::new(label.clone()).checked(*checked).on_click(
+                move |_, _, cx| {
+                    entity.update(cx, |this, cx| on_pick(ix, this, cx));
+                },
+            ));
+        }
+        menu
+    })
 }
 
 /// Window-level modal: dimmed backdrop (click calls `on_backdrop`) and a card up to `max_w`

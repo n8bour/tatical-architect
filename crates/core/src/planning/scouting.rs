@@ -1007,6 +1007,20 @@ fn is_fringe_status(status: &str) -> bool {
     .any(|kw| low.contains(kw))
 }
 
+/// `join_likelihood` score from which a player counts as interested in joining the user's club.
+pub const JOIN_INTERESTED: u8 = 70;
+
+/// How many times each id occurs (e.g. players per nation), most common first, ties by id.
+pub fn id_counts(ids: impl IntoIterator<Item = i32>) -> Vec<(i32, usize)> {
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for id in ids {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    let mut out: Vec<(i32, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
+}
+
 /// Estimated likelihood (0..=100) that a player would join the user's club.
 pub fn join_likelihood(
     p: &ScoutPlayer,
@@ -1605,7 +1619,7 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             )
             .to_string(),
             filter: ScoutFilter {
-                join_min: Some(70),
+                join_min: Some(JOIN_INTERESTED),
                 ca_min: Some(xi_ca.saturating_sub(10).max(60)),
                 sort: ScoutSort::Join,
                 ..d()

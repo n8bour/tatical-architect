@@ -751,6 +751,31 @@
         assert!(res.windows(2).all(|w| w[0].join >= w[1].join));
     }
 
+    // Scouting › Nationality / Club country pickers: each filters its own id, and the chip
+    // count (`id_counts`) equals the number of results the pick returns.
+    #[test]
+    fn nation_and_club_country_filters_match_their_counts() {
+        let mut db = parse_scout_db(&gen_scout_db_csv(300, 7), Lang::En, |_, _| {}).unwrap();
+        for (i, p) in db.players.iter_mut().enumerate() {
+            p.nat = Some(i as i32 % 3 + 1);
+            p.club_nat = Some(i as i32 % 5 + 10);
+        }
+        let ctx = ScoutContext::default();
+        type Key = fn(&ScoutPlayer) -> Option<i32>;
+        let nat: Key = |p| p.nat;
+        let club_nat: Key = |p| p.club_nat;
+        let cases = [
+            (ScoutFilter { nation: Some(2), ..ScoutFilter::default() }, nat, 2),
+            (ScoutFilter { league: Some(12), ..ScoutFilter::default() }, club_nat, 12),
+        ];
+        for (f, key, id) in cases {
+            let res = scout_filter(&db, &f, &ctx, Lang::En);
+            assert!(res.iter().all(|m| key(&db.players[m.index]) == Some(id)));
+            let counts = id_counts(db.players.iter().filter_map(key));
+            assert_eq!(counts.iter().find(|c| c.0 == id).map(|c| c.1), Some(res.len()));
+        }
+    }
+
     // Parity #25: enrich_from_scout enriches fmsave squads and leaves F9 CSVs untouched
     #[test]
     fn parity_25_enrich_from_scout() {

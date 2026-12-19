@@ -11,10 +11,10 @@ pub use generator::{
     generate_tis, pair_cost, tactic_change_note, weak_spots, FormationPair, GeneratedTis,
 };
 pub use scouting::{
-    best_gain, best_roles, enrich_from_scout, game_date_from_info, infer_game_date,
+    best_gain, best_roles, enrich_from_scout, game_date_from_info, id_counts, infer_game_date,
     join_likelihood, merge_live_players_into_scout_db, months_until, pa_range, parse_nations,
     parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player, scout_filter,
-    scout_presets, split_csv_line, SCOUT_COLUMNS,
+    scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
 };
 pub use training::{
     additional_focus, area_key_to_session_id, build_calendar_week_edits, build_mentoring,

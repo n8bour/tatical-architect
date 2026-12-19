@@ -13,11 +13,14 @@ use crate::widgets::profile::{
     profile_overlay, score_bar_row, traits_sheet,
 };
 use crate::views::scout_focus::{self, FocusModal};
+use crate::views::scout_filters::{self, num_filter, NumField};
+use crate::views::scout_nations::{self, NationCounts, NationField};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -26,15 +29,15 @@ use ta_backend::{
     export_save_db, latest_save, pick_open_file, pick_save_file, read_scout_db_bin_cache,
     scout_db_cache_key, write_scout_db_bin_cache,
 };
-use ta_core::data::{attr_name, role_by_id, role_name, ROLES};
+use ta_core::data::role_name;
 use ta_core::planning::{
     best_gain, best_roles, game_date_from_info, infer_game_date, join_likelihood,
     merge_live_players_into_scout_db, parse_nations, parse_scout_db, reach_likelihood,
-    scout_filter, scout_presets,
+    scout_filter, scout_presets, JOIN_INTERESTED,
 };
 use ta_core::types::{
-    Attr, AttrLookup, Foot, Lang, LoanFilter, Phase,
-    PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutMatch,
+    Attr, AttrLookup, Lang, Phase,
+    PosGroup, ScoutAttrFilter, ScoutContext, ScoutDb, ScoutFilter, ScoutMatch,
     ScoutPlayer, ScoutPosKey, ScoutSort, ShortlistEntry, SortDir,
 };
 
@@ -44,14 +47,24 @@ const PAGE_SIZE: usize = 50;
 pub struct ScoutingInputs {
     pub search_q: Entity<InputState>,
     pub club_q: Entity<InputState>,
+    pub nation_q: Entity<InputState>,
+    pub club_nation_q: Entity<InputState>,
+    /// Own value typed in the open numeric filter dropdown (`ScoutingViewState::num_open`).
+    pub custom_q: Entity<InputState>,
     pub focus_name: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
 impl ScoutingInputs {
-    pub fn new(window: &mut Window, cx: &mut Context<ArchitectApp>) -> Self {
+    pub fn new(lang: Lang, window: &mut Window, cx: &mut Context<ArchitectApp>) -> Self {
         let search_q = cx.new(|cx| InputState::new(window, cx).placeholder("Search player name…"));
         let club_q = cx.new(|cx| InputState::new(window, cx).placeholder("Club name…"));
+        let nation_search = lang.pick("Procurar nação…", "Search nation…");
+        let nation_q = cx.new(|cx| InputState::new(window, cx).placeholder(nation_search));
+        let club_nation_q = cx.new(|cx| InputState::new(window, cx).placeholder(nation_search));
+        let custom_q = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick("Outro valor…", "Own value…"))
+        });
         let focus_name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Tactical Architect")
@@ -81,6 +94,18 @@ impl ScoutingInputs {
                 }
             }
         }));
+        for q in [&nation_q, &club_nation_q] {
+            subs.push(cx.subscribe(q, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        }
+        subs.push(cx.subscribe(&custom_q, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                scout_filters::apply_custom(this, cx);
+            }
+        }));
         subs.push(cx.subscribe(&focus_name, |this, entity, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change | InputEvent::Blur) {
                 if let Some(m) = &mut this.scout_ui.focus_modal {
@@ -92,6 +117,9 @@ impl ScoutingInputs {
         Self {
             search_q,
             club_q,
+            nation_q,
+            club_nation_q,
+            custom_q,
             focus_name,
             _subs: subs,
         }
@@ -131,6 +159,14 @@ pub struct ScoutingViewState {
     pub inputs: Option<ScoutingInputs>,
     pub cached_matches: Vec<ScoutMatch>,
     pub cache_dirty: bool,
+    /// Players per nation in `state.scout_db`; rebuilt after `db_changed`.
+    pub nation_counts: Option<NationCounts>,
+    /// The missing nation names were already requested from FM for this DB.
+    pub names_tried: bool,
+    pub names_loading: bool,
+    /// Numeric filter whose dropdown is open, and the error for its own value.
+    pub num_open: Option<NumField>,
+    pub num_err: Option<String>,
 }
 
 impl Default for ScoutingViewState {
@@ -149,6 +185,11 @@ impl Default for ScoutingViewState {
             inputs: None,
             cached_matches: Vec::new(),
             cache_dirty: true,
+            nation_counts: None,
+            names_tried: false,
+            names_loading: false,
+            num_open: None,
+            num_err: None,
         }
     }
 }
@@ -156,6 +197,13 @@ impl Default for ScoutingViewState {
 impl ScoutingViewState {
     pub fn invalidate_cache(&mut self) {
         self.cache_dirty = true;
+    }
+
+    /// `state.scout_db` was replaced: drop everything derived from it.
+    pub fn db_changed(&mut self) {
+        self.cache_dirty = true;
+        self.nation_counts = None;
+        self.names_tried = false;
     }
 }
 
@@ -336,7 +384,7 @@ pub fn spawn_parse_exported_scout_db(
                     this.state.scout_db = Some(db);
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
-                    this.scout_ui.invalidate_cache();
+                    this.scout_ui.db_changed();
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -436,7 +484,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                     this.state.scout_db = Some(db);
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
-                    this.scout_ui.invalidate_cache();
+                    this.scout_ui.db_changed();
                     if mode != ScoutLoad::CacheOnly {
                         this.state.set_toast(
                             format!(
@@ -522,7 +570,7 @@ pub fn spawn_ingest_scout_path(
                     this.state.scout_db = Some(db);
                     this.scout_ui.loaded_key = None;
                     this.scout_ui.page = 0;
-                    this.scout_ui.invalidate_cache();
+                    this.scout_ui.db_changed();
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -725,9 +773,10 @@ pub fn render_scouting(
     cx: &mut Context<ArchitectApp>,
 ) -> impl IntoElement {
     if app.scout_ui.inputs.is_none() {
-        app.scout_ui.inputs = Some(ScoutingInputs::new(window, cx));
+        app.scout_ui.inputs = Some(ScoutingInputs::new(app.state.lang, window, cx));
     }
     refresh_scout_cache_if_needed(app);
+    scout_nations::prepare(app, cx);
     // First visit this session: pick up the binary cache of the current save, if any.
     if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
         app.scout_ui.auto_load_tried = true;
@@ -1019,54 +1068,9 @@ pub fn render_scouting(
                 .h_flex()
                 .flex_wrap()
                 .gap_1()
-                .child(step_filter_btn(
-                    "sf-age-max",
-                    &format!("{} ≤ {}", lang.pick("Idade", "Age"), f.age_max.map(|v| v.to_string()).unwrap_or_else(|| "∞".into())),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.age_max = match this.scout_ui.filter.age_max {
-                            None => Some(23),
-                            Some(23) => Some(21),
-                            Some(21) => Some(19),
-                            Some(19) => Some(28),
-                            _ => None,
-                        };
-                        this.scout_ui.page = 0;
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "sf-ca-min",
-                    &format!("CA ≥ {}", f.ca_min.map(|v| v.to_string()).unwrap_or_else(|| "0".into())),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.ca_min = match this.scout_ui.filter.ca_min {
-                            None => Some(110),
-                            Some(110) => Some(125),
-                            Some(125) => Some(140),
-                            Some(140) => Some(155),
-                            _ => None,
-                        };
-                        this.scout_ui.page = 0;
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "sf-pa-min",
-                    &format!("PA ≥ {}", f.pa_min.map(|v| v.to_string()).unwrap_or_else(|| "0".into())),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.pa_min = match this.scout_ui.filter.pa_min {
-                            None => Some(130),
-                            Some(130) => Some(145),
-                            Some(145) => Some(160),
-                            Some(160) => Some(175),
-                            _ => None,
-                        };
-                        this.scout_ui.page = 0;
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                )),
+                .child(num_filter(app, NumField::AgeMax, cx))
+                .child(num_filter(app, NumField::CaMin, cx))
+                .child(num_filter(app, NumField::PaMin, cx)),
         )
         .child(pos_chips)
         .child(
@@ -1074,45 +1078,11 @@ pub fn render_scouting(
                 .h_flex()
                 .flex_wrap()
                 .gap_1()
-                .child(step_filter_btn(
-                    "sf-pos-lvl",
-                    match f.pos_level {
-                        PosLevel::Acc => lang.pick("Pos: Comp/Nat (≥15)", "Pos: Acc/Nat (≥15)"),
-                        PosLevel::Nat => lang.pick("Pos: Só Natural (≥18)", "Pos: Natural (≥18)"),
-                    },
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.pos_level = match this.scout_ui.filter.pos_level {
-                            PosLevel::Acc => PosLevel::Nat,
-                            PosLevel::Nat => PosLevel::Acc,
-                        };
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "sf-foot",
-                    &format!(
-                        "{}: {}",
-                        lang.pick("Pé", "Foot"),
-                        match f.foot {
-                            None => lang.pick("Qualquer", "Any"),
-                            Some(Foot::L) => lang.pick("Esq", "L"),
-                            Some(Foot::R) => lang.pick("Dir", "R"),
-                            Some(Foot::B) => lang.pick("Ambos", "Both"),
-                        }
-                    ),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.foot = match this.scout_ui.filter.foot {
-                            None => Some(Foot::L),
-                            Some(Foot::L) => Some(Foot::R),
-                            Some(Foot::R) => Some(Foot::B),
-                            Some(Foot::B) => None,
-                        };
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                )),
-        );
+                .child(scout_filters::pos_level_filter(f, lang, cx))
+                .child(scout_filters::foot_filter(f, lang, cx)),
+        )
+        .child(scout_nations::nation_picker(app, NationField::Nationality, cx))
+        .children(scout_nations::names_hint(app, cx));
 
     let g1 = collapsible_card(
         "sf-g1",
@@ -1132,82 +1102,16 @@ pub fn render_scouting(
         .v_flex()
         .gap_2()
         .child(Input::new(&inputs.club_q))
+        .child(scout_nations::nation_picker(app, NationField::ClubCountry, cx))
         .child(
             div()
                 .h_flex()
                 .flex_wrap()
                 .gap_1()
-                .child(step_filter_btn(
-                    "sf-val-max",
-                    &format!("{} ≤ {}", lang.pick("Valor", "Value"), fmt_money(f.value_max.map(|v| v as f64))),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.value_max = match this.scout_ui.filter.value_max {
-                            None => Some(2_000_000),
-                            Some(2_000_000) => Some(5_000_000),
-                            Some(5_000_000) => Some(15_000_000),
-                            Some(15_000_000) => Some(40_000_000),
-                            _ => None,
-                        };
-                        this.scout_ui.page = 0;
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "sf-end-months",
-                    &format!(
-                        "{} ≤ {}m",
-                        lang.pick("Contrato", "Contract"),
-                        f.end_months.map(|m| m.to_string()).unwrap_or_else(|| "∞".into())
-                    ),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.end_months = match this.scout_ui.filter.end_months {
-                            None => Some(6),
-                            Some(6) => Some(12),
-                            Some(12) => Some(18),
-                            _ => None,
-                        };
-                        this.scout_ui.page = 0;
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "sf-join-min",
-                    &format!(
-                        "{} ≥ {}",
-                        lang.pick("Vir?", "Join"),
-                        f.join_min.map(|v| v.to_string()).unwrap_or_else(|| "0".into())
-                    ),
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.join_min = match this.scout_ui.filter.join_min {
-                            None => Some(55),
-                            Some(55) => Some(70),
-                            Some(70) => Some(85),
-                            _ => None,
-                        };
-                        this.scout_ui.page = 0;
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                ))
-                .child(step_filter_btn(
-                    "sf-loan",
-                    match f.loan {
-                        LoanFilter::Any => lang.pick("Emprést.: Todos", "Loans: Any"),
-                        LoanFilter::Exclude => lang.pick("Emprést.: Excluir", "Loans: Exclude"),
-                        LoanFilter::Only => lang.pick("Emprést.: Só", "Loans: Only"),
-                    },
-                    cx.listener(|this, _, _, cx| {
-                        this.scout_ui.filter.loan = match this.scout_ui.filter.loan {
-                            LoanFilter::Any => LoanFilter::Exclude,
-                            LoanFilter::Exclude => LoanFilter::Only,
-                            LoanFilter::Only => LoanFilter::Any,
-                        };
-                        this.scout_ui.invalidate_cache();
-                        cx.notify();
-                    }),
-                )),
+                .child(num_filter(app, NumField::ValueMax, cx))
+                .child(num_filter(app, NumField::WageMax, cx))
+                .child(num_filter(app, NumField::EndMonths, cx))
+                .child(scout_filters::loan_filter(f, lang, cx)),
         )
         .child(
             Switch::new("sf-free")
@@ -1230,7 +1134,8 @@ pub fn render_scouting(
                     this.scout_ui.invalidate_cache();
                     cx.notify();
                 })),
-        );
+        )
+        .child(join_switch(f.join_min.is_some(), ctx.my_rep.is_some(), lang, cx));
 
     let g2 = collapsible_card(
         "sf-g2",
@@ -1250,51 +1155,11 @@ pub fn render_scouting(
         .h_flex()
         .flex_wrap()
         .gap_1()
-        .child(step_filter_btn(
-            "sf-prof",
-            &format!("Prof ≥ {}", f.prof_min.unwrap_or(0)),
-            cx.listener(|this, _, _, cx| {
-                this.scout_ui.filter.prof_min = cycle_opt_u8(this.scout_ui.filter.prof_min, &[13, 15, 17]);
-                this.scout_ui.invalidate_cache();
-                cx.notify();
-            }),
-        ))
-        .child(step_filter_btn(
-            "sf-det",
-            &format!("Det ≥ {}", f.det_min.unwrap_or(0)),
-            cx.listener(|this, _, _, cx| {
-                this.scout_ui.filter.det_min = cycle_opt_u8(this.scout_ui.filter.det_min, &[13, 15, 17]);
-                this.scout_ui.invalidate_cache();
-                cx.notify();
-            }),
-        ))
-        .child(step_filter_btn(
-            "sf-cons",
-            &format!("Cons ≥ {}", f.cons_min.unwrap_or(0)),
-            cx.listener(|this, _, _, cx| {
-                this.scout_ui.filter.cons_min = cycle_opt_u8(this.scout_ui.filter.cons_min, &[12, 14, 16]);
-                this.scout_ui.invalidate_cache();
-                cx.notify();
-            }),
-        ))
-        .child(step_filter_btn(
-            "sf-inj",
-            &format!("Inj ≤ {}", f.inj_max.map(|v| v.to_string()).unwrap_or_else(|| "20".into())),
-            cx.listener(|this, _, _, cx| {
-                this.scout_ui.filter.inj_max = cycle_opt_u8(this.scout_ui.filter.inj_max, &[10, 8, 6]);
-                this.scout_ui.invalidate_cache();
-                cx.notify();
-            }),
-        ))
-        .child(step_filter_btn(
-            "sf-likely",
-            &format!("PA% ≥ {}", f.likely_min.unwrap_or(0)),
-            cx.listener(|this, _, _, cx| {
-                this.scout_ui.filter.likely_min = cycle_opt_u8(this.scout_ui.filter.likely_min, &[60, 75, 85]);
-                this.scout_ui.invalidate_cache();
-                cx.notify();
-            }),
-        ));
+        .child(num_filter(app, NumField::ProfMin, cx))
+        .child(num_filter(app, NumField::DetMin, cx))
+        .child(num_filter(app, NumField::ConsMin, cx))
+        .child(num_filter(app, NumField::InjMax, cx))
+        .child(num_filter(app, NumField::LikelyMin, cx));
 
     let g3 = collapsible_card(
         "sf-g3",
@@ -1313,50 +1178,13 @@ pub fn render_scouting(
     let mut attr_rows = div().v_flex().gap_1();
     for (i, row) in f.attrs.iter().enumerate() {
         let cur_attr = row.k.unwrap_or(Attr::Pac);
-        let cur_min = row.min.unwrap_or(14);
         attr_rows = attr_rows.child(
             div()
                 .h_flex()
                 .items_center()
                 .gap_1()
-                .child(
-                    Button::new(("sf-attr-k", i))
-                        .outline()
-                        .xsmall()
-                        .flex_1()
-                        .label(attr_name(cur_attr, lang))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(a) = this.scout_ui.filter.attrs.get_mut(i) {
-                                let next_idx = (a.k.unwrap_or(Attr::Pac).index() + 1) % Attr::COUNT;
-                                a.k = Attr::from_index(next_idx);
-                                this.scout_ui.page = 0;
-                                this.scout_ui.invalidate_cache();
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
-                    Button::new(("sf-attr-v", i))
-                        .outline()
-                        .xsmall()
-                        .label(format!("≥ {}", cur_min))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(a) = this.scout_ui.filter.attrs.get_mut(i) {
-                                let next = match a.min.unwrap_or(14) {
-                                    10 => 12,
-                                    12 => 14,
-                                    14 => 15,
-                                    15 => 16,
-                                    16 => 18,
-                                    _ => 10,
-                                };
-                                a.min = Some(next);
-                                this.scout_ui.page = 0;
-                                this.scout_ui.invalidate_cache();
-                                cx.notify();
-                            }
-                        })),
-                )
+                .child(div().flex_1().child(scout_filters::attr_key_filter(i, cur_attr, lang, cx)))
+                .child(num_filter(app, NumField::AttrMin(i), cx))
                 .child(
                     Button::new(("sf-attr-del", i))
                         .ghost()
@@ -1406,18 +1234,6 @@ pub fn render_scouting(
     );
 
     // Group 5: Role fit
-    let ip_roles: Vec<&'static str> = ROLES
-        .iter()
-        .filter(|r| r.phase == Phase::Ip)
-        .map(|r| r.id)
-        .collect();
-    let cur_role_lbl = f
-        .role
-        .as_deref()
-        .and_then(role_by_id)
-        .map(|r| format!("{} ({})", role_name(r, lang), r.ab))
-        .unwrap_or_else(|| lang.pick("— nenhum —", "— none —").to_string());
-    let ip_roles_clone = ip_roles.clone();
     let role_group_body = div()
         .v_flex()
         .gap_2()
@@ -1425,45 +1241,8 @@ pub fn render_scouting(
             div()
                 .h_flex()
                 .gap_1()
-                .child(
-                    Button::new("sf-role-cycle")
-                        .outline()
-                        .xsmall()
-                        .flex_1()
-                        .label(cur_role_lbl)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let next = match this.scout_ui.filter.role.as_deref() {
-                                None => ip_roles_clone.first().map(|s| s.to_string()),
-                                Some(cur) => {
-                                    let idx = ip_roles_clone.iter().position(|&r| r == cur);
-                                    match idx {
-                                        Some(i) if i + 1 < ip_roles_clone.len() => {
-                                            Some(ip_roles_clone[i + 1].to_string())
-                                        }
-                                        _ => None,
-                                    }
-                                }
-                            };
-                            this.scout_ui.filter.role = next;
-                            this.scout_ui.page = 0;
-                            this.scout_ui.invalidate_cache();
-                            cx.notify();
-                        })),
-                )
-                .when(f.role.is_some(), |d| {
-                    d.child(
-                        Button::new("sf-role-min")
-                            .outline()
-                            .xsmall()
-                            .label(format!("≥ {}", f.role_min.unwrap_or(65)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.scout_ui.filter.role_min =
-                                    cycle_opt_u8(this.scout_ui.filter.role_min, &[55, 65, 75, 82]);
-                                this.scout_ui.invalidate_cache();
-                                cx.notify();
-                            })),
-                    )
-                }),
+                .child(div().flex_1().min_w_0().child(scout_filters::role_filter(f, lang, cx)))
+                .when(f.role.is_some(), |d| d.child(num_filter(app, NumField::RoleMin, cx))),
         );
     let g5 = collapsible_card(
         "sf-g5",
@@ -1540,6 +1319,17 @@ pub fn render_scouting(
 
     let cur_sort = f.sort;
     let cur_dir = f.dir;
+    let show_join = shows_join(f, &ctx);
+    let join_head = show_join.then(|| {
+        div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn(
+            "th-join",
+            ScoutSort::Join,
+            lang.pick("Vir %", "Join %"),
+            cur_sort,
+            cur_dir,
+            cx,
+        ))
+    });
     let table_head = div()
         .h_flex()
         .items_center()
@@ -1554,6 +1344,7 @@ pub fn render_scouting(
         .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(lang.pick("Clube", "Club")))
         .child(div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn("th-ca", ScoutSort::Ca, "CA", cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn("th-pa", ScoutSort::Pa, "PA", cur_sort, cur_dir, cx)))
+        .children(join_head)
         .child(div().h_flex().w(px(COL_MONEY)).flex_shrink_0().overflow_hidden().child(sort_btn("th-val", ScoutSort::Value, lang.pick("Valor", "Value"), cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_MONEY)).flex_shrink_0().overflow_hidden().child(sort_btn("th-wage", ScoutSort::Wage, lang.pick("Sal.", "Wage"), cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_END)).flex_shrink_0().overflow_hidden().child(sort_btn("th-end", ScoutSort::End, lang.pick("Contr.", "End"), cur_sort, cur_dir, cx)));
@@ -1615,6 +1406,7 @@ pub fn render_scouting(
             let pid_open = p.id.clone();
             let entry_star = to_shortlist_entry(p);
             let pid_star = p.id.clone();
+            let join_cell = show_join.then(|| join_cell(p, m.join, &ctx, offset, lang));
 
             rows_box = rows_box.child(
                 div()
@@ -1669,6 +1461,7 @@ pub fn render_scouting(
                     .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(if p.club.is_empty() { lang.pick("livre", "free").to_string() } else { p.club.clone() }))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().font_semibold().child(p.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().child(p.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
+                    .children(join_cell)
                     .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.value.map(|v| v as f64))))
                     .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(p.wage.map(|v| v as f64))))
                     .child(div().w(px(COL_END)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).truncate().child(p.end.clone())),
@@ -1795,29 +1588,57 @@ const COL_NUM: f32 = 46.0;
 const COL_MONEY: f32 = 58.0;
 const COL_END: f32 = 72.0;
 
-fn step_filter_btn(
-    id: &'static str,
-    label: &str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    Button::new(id)
-        .outline()
-        .xsmall()
-        .label(label.to_string())
-        .on_click(on_click)
+/// "Interested in joining us" filter; disabled until the user's club is known.
+fn join_switch(on: bool, has_club: bool, lang: Lang, cx: &mut Context<ArchitectApp>) -> Switch {
+    let tip = if has_club {
+        lang.pick(
+            "Estimativa pela reputação dos clubes, fim de contrato e estatuto no plantel (o FM não expõe o interesse real).",
+            "Estimate from club reputation, contract end and squad status (FM does not expose real interest).",
+        )
+    } else {
+        lang.pick(
+            "Define o teu clube em Definições › O meu clube.",
+            "Set your club in Settings › My club.",
+        )
+    };
+    Switch::new("sf-join")
+        .checked(on)
+        .disabled(!has_club)
+        .label(lang.pick("Interessados em vir (estimativa)", "Interested in joining us (estimate)"))
+        .tooltip(tip)
+        .on_change(cx.listener(|this, v: &bool, _, cx| {
+            this.scout_ui.filter.join_min = v.then_some(JOIN_INTERESTED);
+            this.scout_ui.page = 0;
+            this.scout_ui.invalidate_cache();
+            cx.notify();
+        }))
 }
 
-fn cycle_opt_u8(cur: Option<u8>, steps: &[u8]) -> Option<u8> {
-    match cur {
-        None => steps.first().copied(),
-        Some(v) => {
-            let idx = steps.iter().position(|&x| x == v);
-            match idx {
-                Some(i) if i + 1 < steps.len() => Some(steps[i + 1]),
-                _ => None,
-            }
-        }
-    }
+/// Join chances exist only when the join filter or sort asked for them (see `scout_filter`).
+fn shows_join(f: &ScoutFilter, ctx: &ScoutContext<'_>) -> bool {
+    ctx.my_rep.is_some() && (f.join_min.is_some() || f.sort == ScoutSort::Join)
+}
+
+/// Results-table join chance, coloured by score, with the reasons as its tooltip.
+fn join_cell(
+    p: &ScoutPlayer,
+    join: Option<u8>,
+    ctx: &ScoutContext<'_>,
+    row: usize,
+    lang: Lang,
+) -> Stateful<Div> {
+    let cell = div().id(("sc-join", row)).w(px(COL_NUM)).flex_shrink_0().text_xs();
+    let Some(score) = join else {
+        return cell.child("—");
+    };
+    let why: SharedString = join_likelihood(p, ctx, lang)
+        .map(|j| j.why.join(" · "))
+        .unwrap_or_default()
+        .into();
+    cell.font_semibold()
+        .text_color(score_color(score))
+        .child(format!("{score}%"))
+        .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
 }
 
 /// FM-style player profile (shared `widgets::profile` layout): header band with CA/PA, facts
@@ -1877,6 +1698,7 @@ fn render_player_profile_modal(
                 this.scout_ui.open_player_id = None;
                 cx.notify();
             })),
+        lang,
     );
 
     let facts = profile_facts(
