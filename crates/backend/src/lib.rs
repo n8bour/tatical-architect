@@ -12,6 +12,7 @@ pub mod os;
 pub mod plugin;
 pub mod save;
 pub mod storage;
+mod tool_path;
 
 pub use bridge::{bridge_call, is_mutating_cmd, BridgeClient, BridgeClientError, BRIDGE_PORT};
 pub use os::{

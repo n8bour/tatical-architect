@@ -13,7 +13,7 @@ Native Rust + GPUI tactical analyser, generator, scouting tool and animated pitc
      ```
      winget install --id=astral-sh.uv -e
      ```
-     Restart the app after installing. On the first read, `uv` downloads [fmsave](https://github.com/rhiever/fmsave) and needs internet only that once.
+     The app looks tools up in your current `PATH` (the registry on Windows, read on every run, so no restart is needed; your login shell on macOS/Linux, read once per launch), even when its launcher passed it a stale one. On the first read, `uv` downloads [fmsave](https://github.com/rhiever/fmsave) and needs internet only that once.
      You can also drop a squad CSV from [fmsave online](https://rhiever.github.io/fmsave/app/) directly onto the app.
 2. **Tactic.** In **My team › Generate tactic** the app builds a complete tactic for your squad. You can also create your own in **Tactic › Analyse**. In **Tactic › Analyse**, click a player to change roles and instructions. **Animated pitch** shows the tactic in motion.
 3. **Opponent.** With FM open and the optional plugin installed, the app finds your **next match** and reads the opponent's squad from the save (**Next opponent from FM**). Without it, drag a CSV/HTML of their squad in. The report is in **My team › Opponent**. The game plan is applied to the tactic with one click.
