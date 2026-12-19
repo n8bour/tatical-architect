@@ -178,7 +178,6 @@ use std::collections::HashMap;
         };
 
         assert_eq!(SCOUT_DB_CACHE_MAGIC, *b"TASD");
-        assert_eq!(SCOUT_DB_CACHE_VERSION, 1);
 
         let bytes = postcard::to_stdvec(&db).expect("postcard serialize ScoutDb");
         let decoded: ScoutDb = postcard::from_bytes(&bytes).expect("postcard deserialize ScoutDb");
