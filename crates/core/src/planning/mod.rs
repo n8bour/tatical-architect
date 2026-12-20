@@ -28,7 +28,10 @@ pub use scouting::{
 };
 pub use scout_similar::{similar_players, Similar};
 pub use match_plan::TiSection;
-pub use opponent_variants::{opponent_tweaks, opponent_variants, OpponentTweak, OpponentVariant};
+pub use opponent_variants::{
+    opponent_formations, opponent_tweaks, opponent_variants, OpponentFormation, OpponentTweak,
+    OpponentVariant,
+};
 pub use sell_peak::{sell_signal, PeakKind, SellLevel, SellReason, SellSignal};
 pub use signings::{
     build_signings, parse_club_budget, Signing, SigningsPackage, SigningsRequest, SLOT_CAP,

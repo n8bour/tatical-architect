@@ -12,7 +12,10 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ta_core::data::{l, mentality_name};
-use ta_core::planning::{opponent_tweaks, opponent_variants, OpponentTweak, OpponentVariant};
+use ta_core::planning::{
+    opponent_formations, opponent_tweaks, opponent_variants, OpponentFormation, OpponentTweak,
+    OpponentVariant,
+};
 use ta_core::types::{Lang, OpponentReport};
 
 /// Opponent-targeted FM27 Tactical Tweaks card body: each non-clashing tweak tailored to this
@@ -385,6 +388,178 @@ fn variant_card(
                 .pt_1()
                 .child(apply_fm)
                 .child(preview_btn)
+                .children(use_btn)
+                .child(save_btn),
+        )
+}
+
+/// Recommended `(IP → OOP)` formation pairs matched to the opponent's 9 sectors and your squad's
+/// XI suitability, with honest familiarity guidance and one-click load or save.
+pub fn formations_panel(
+    app: &ArchitectApp,
+    rep: &OpponentReport,
+    cx: &mut Context<ArchitectApp>,
+) -> Div {
+    let lang = app.state.lang;
+    let forms = opponent_formations(
+        &app.state.tactic,
+        &app.state.squad,
+        rep,
+        app.state.fit_mode,
+        lang,
+    );
+    if forms.is_empty() {
+        return div().v_flex().child(note(
+            l(
+                lang,
+                "Sem recomendações de formação para este adversário.",
+                "No formation recommendations for this opponent.",
+            ),
+            cx,
+        ));
+    }
+    let mut row = div().h_flex().flex_wrap().items_stretch().gap_3();
+    for (idx, f) in forms.into_iter().enumerate() {
+        row = row.child(formation_card(idx, f, lang, cx));
+    }
+    div()
+        .v_flex()
+        .gap_2()
+        .child(note(
+            l(
+                lang,
+                "Formações (com bola → sem bola) classificadas pelas fragilidades do adversário e pela adequação do teu plantel. Mudar a forma para 1 jogo reduz familiaridade — guarda como alternativa ou usa apenas TIs no plano acima.",
+                "Formations (in possession → out of possession) ranked by opponent weaknesses and your squad's fit. Switching shape for 1 match costs familiarity — save as an alternative or apply TIs only in the plan above.",
+            ),
+            cx,
+        ))
+        .child(row)
+}
+
+fn formation_card(
+    idx: usize,
+    f: OpponentFormation,
+    lang: Lang,
+    cx: &mut Context<ArchitectApp>,
+) -> Div {
+    let (border, bg, fg, mfg) = {
+        let theme = cx.theme();
+        (theme.border, theme.background, theme.foreground, theme.muted_foreground)
+    };
+    let shape_title = if f.ip_form == f.oop_form {
+        f.ip_form.to_string()
+    } else {
+        format!("{} → {}", f.ip_form, f.oop_form)
+    };
+    let mut badges = div().h_flex().flex_wrap().gap_1().child(badge_pill(
+        format!("#{} · {}%", idx + 1, f.score),
+        if idx == 0 {
+            BadgeTone::Good
+        } else {
+            BadgeTone::Info
+        },
+        cx,
+    ));
+    if f.same_as_base {
+        badges = badges.child(badge_pill(
+            l(lang, "Forma atual", "Current shape"),
+            BadgeTone::Good,
+            cx,
+        ));
+    }
+    if let Some(sf) = f.squad_fit {
+        badges = badges.child(badge_pill(
+            format!("{} {sf}%", l(lang, "XI", "XI fit")),
+            BadgeTone::Muted,
+            cx,
+        ));
+    }
+
+    let mut reasons = div().v_flex().gap(px(2.0));
+    for r in &f.reasons {
+        reasons = reasons.child(
+            div()
+                .text_xs()
+                .text_color(fg)
+                .child(format!("• {r}")),
+        );
+    }
+
+    let use_tac = f.tactic.clone();
+    let save_tac = f.tactic;
+    let use_btn = (!f.same_as_base).then(|| {
+        Button::new(("opp-form-use", idx))
+            .outline()
+            .xsmall()
+            .label(l(lang, "Usar formação", "Use formation"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                apply_tactic_to_app(this, use_tac.clone(), true, cx);
+                this.state.set_toast(
+                    this.state.lang.pick(
+                        "Formação recomendada carregada em Tática › Analisar.",
+                        "Recommended formation loaded in Tactic › Analyse.",
+                    ),
+                    ToastKind::Success,
+                );
+            }))
+    });
+    let save_btn = Button::new(("opp-form-save", idx))
+        .ghost()
+        .xsmall()
+        .label(l(lang, "Guardar cópia", "Save copy"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let mut copy = save_tac.clone();
+            copy.saved_at = Some(this.state.opponent_source.clone());
+            this.state.saved_tactics.push(copy.clone());
+            this.state.persist();
+            this.state.set_toast(
+                format!(
+                    "{}: {}",
+                    this.state.lang.pick("Formação guardada", "Saved formation"),
+                    copy.name
+                ),
+                ToastKind::Success,
+            );
+            cx.notify();
+        }));
+
+    div()
+        .v_flex()
+        .flex_1()
+        .min_w(px(260.0))
+        .justify_between()
+        .gap_2()
+        .p_3()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .child(
+            div()
+                .v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(shape_title),
+                        )
+                        .child(badges),
+                )
+                .child(reasons)
+                .child(div().text_xs().text_color(mfg).child(f.familiarity_note)),
+        )
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .gap_1()
+                .pt_1()
                 .children(use_btn)
                 .child(save_btn),
         )

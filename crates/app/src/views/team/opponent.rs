@@ -1,5 +1,5 @@
 use super::match_plan::plan_panel;
-use super::opp_suggestions::{tweaks_panel, variants_panel};
+use super::opp_suggestions::{formations_panel, tweaks_panel, variants_panel};
 use super::*;
 use crate::widgets::common::{collapsible_card, page_title, pal, panel, panel_title, RADIUS};
 use crate::ArchitectApp;
@@ -328,6 +328,23 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
         cx,
     );
 
+    let formations_card = collapsible_card(
+        "opp-card-formations",
+        l(
+            lang,
+            "Formações recomendadas para este adversário",
+            "Recommended formations for this opponent",
+        ),
+        None,
+        app.state.is_panel_collapsed("opp-formations"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-formations");
+            cx.notify();
+        }),
+        formations_panel(app, &rep, cx),
+        cx,
+    );
+
     let variants_card = collapsible_card(
         "opp-card-variants",
         l(
@@ -409,6 +426,7 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
                 )
                 .child(div().flex_1().min_w(px(320.0)).child(plan_card)),
         )
+        .child(formations_card)
         .child(variants_card)
         .child(xi_card)
 }

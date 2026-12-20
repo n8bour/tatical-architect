@@ -5,17 +5,18 @@
 //! the next opponent's weaknesses (directly usable with Next Match / All Matches in FM).
 
 use crate::data::{
-    l, mentality_name, role_by_id, role_name, t, tactical_tweak, ti_by_key, ti_name, ti_opt_name,
-    ti_val, tweak_changes_tactic, tweak_ti_step, tweaks_clash,
+    formation_slots, l, mentality_name, role_by_id, role_name, slot_info, t, tactical_tweak,
+    ti_by_key, ti_name, ti_opt_name, ti_val, tweak_changes_tactic, tweak_ti_step, tweaks_clash,
 };
-use crate::engine::scoring::FitMode;
+use crate::engine::hungarian::{auto_pick_xi, retarget_tactic};
+use crate::engine::scoring::{slot_score, FitMode};
 use crate::planning::gameplans::game_plan;
-use crate::planning::generator::changed_familiarity_areas;
+use crate::planning::generator::{changed_familiarity_areas, formation_pairs, pair_cost};
 use crate::types::{
-    GameStateKind, Lang, Mentality, OpponentReport, OpponentSector, Player, Tactic,
+    GameStateKind, Lang, Mentality, OpponentReport, OpponentSector, Player, PosGroup, Tactic,
     TacticalTweakDef, TweakMove,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One FM27 Tactical Tweak suggested to exploit an opponent weakness or neutralise a threat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,6 +380,408 @@ fn build_variant(
     })
 }
 
+/// A recommended `(ip_form, oop_form)` formation pair for the loaded opponent, scored by
+/// matchup fit against the opponent's 9 sectors and (when loaded) the user's squad suitability.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpponentFormation {
+    pub ip_form: &'static str,
+    pub oop_form: &'static str,
+    /// True when this matches the user's current `(base.ip_form, base.oop_form)`.
+    pub same_as_base: bool,
+    /// Combined matchup + squad-fit score (0..=100).
+    pub score: u8,
+    /// Average XI suitability in this shape when the user's squad is loaded (0..=100).
+    pub squad_fit: Option<u8>,
+    /// Tactical reasons linking this shape to the opponent's weaknesses / threats.
+    pub reasons: Vec<String>,
+    /// Honest FM27 familiarity note (changing shape costs familiarity for a single match).
+    pub familiarity_note: String,
+    /// Ready-to-use tactic retargeted to this shape with the opponent's recommended TIs applied.
+    pub tactic: Tactic,
+}
+
+#[derive(Default)]
+struct ShapeCounts {
+    dc: usize,
+    dm: usize,
+    mc: usize,
+    amc: usize,
+    wide_att: usize, // AML/AMR
+    wide_mid: usize, // ML/MR
+    fb_wb: usize,    // DL/DR/WBL/WBR
+    st: usize,
+}
+
+fn shape_counts(form: &str) -> ShapeCounts {
+    let mut c = ShapeCounts::default();
+    let Some(slots) = formation_slots(form) else {
+        return c;
+    };
+    for s in slots {
+        let Some(meta) = slot_info(form, s.code) else {
+            continue;
+        };
+        match meta.group {
+            PosGroup::Dc => c.dc += 1,
+            PosGroup::Dm => c.dm += 1,
+            PosGroup::Mc => c.mc += 1,
+            PosGroup::Amc => c.amc += 1,
+            PosGroup::AmLr => c.wide_att += 1,
+            PosGroup::MLr => c.wide_mid += 1,
+            PosGroup::DLr | PosGroup::WbLr => c.fb_wb += 1,
+            PosGroup::St => c.st += 1,
+            PosGroup::Gk => {}
+        }
+    }
+    c
+}
+
+fn matchup_for_pair(
+    ip_form: &str,
+    oop_form: &str,
+    rep: &OpponentReport,
+    lang: Lang,
+) -> (f64, Vec<String>) {
+    let by_key: HashMap<&str, &OpponentSector> = rep.sectors.iter().map(|s| (s.key, s)).collect();
+    let them = |k: &str| by_key.get(k).and_then(|s| s.them_val);
+    let diff = |k: &str| by_key.get(k).and_then(|s| s.diff);
+    let avg_d = overall_diff(rep).unwrap_or(0.0);
+
+    let ip = shape_counts(ip_form);
+    let oop = shape_counts(oop_form);
+    let mut pts = 55.0f64;
+    let mut reasons: Vec<(f64, String)> = Vec::new();
+
+    // 1. Weak opponent full-backs -> attack with high wingers (AML/AMR) or wing-backs + wingers.
+    if them("fb_def").is_some_and(|v| v <= 11.8) || diff("fb_def").is_some_and(|d| d >= 1.2) {
+        if ip.wide_att >= 2 {
+            pts += 12.0;
+            reasons.push((
+                12.0,
+                l(
+                    lang,
+                    "Extremos altos (AML/AMR) exploram os laterais vulneráveis deles.",
+                    "High wingers (AML/AMR) isolate and exploit their vulnerable full-backs.",
+                )
+                .to_string(),
+            ));
+        } else if ip.wide_mid >= 2 {
+            pts += 6.0;
+            reasons.push((
+                6.0,
+                l(
+                    lang,
+                    "Largura natural nas alas para testar os laterais deles.",
+                    "Natural flank width to stretch their full-backs.",
+                )
+                .to_string(),
+            ));
+        }
+    } else if them("fb_def").is_some_and(|v| v >= 13.5) && ip.amc + ip.st >= 3 {
+        pts += 7.0;
+        reasons.push((
+            7.0,
+            l(
+                lang,
+                "Laterais fortes deles: concentra mais gente no corredor central.",
+                "Strong opponent full-backs: overload the central corridor instead.",
+            )
+            .to_string(),
+        ));
+    }
+
+    // 2. Vulnerable centre-backs (slow or weak in the air) -> 2 strikers or ST + AMC.
+    if them("cb_pace").is_some_and(|v| v <= 11.5)
+        || diff("cb_pace").is_some_and(|d| d >= 1.5)
+        || diff("cb_air").is_some_and(|d| d >= 1.5)
+    {
+        if ip.st >= 2 {
+            pts += 12.0;
+            reasons.push((
+                12.0,
+                l(
+                    lang,
+                    "Dois avançados para fixar e punir os centrais vulneráveis deles.",
+                    "Two strikers pin and punish their vulnerable centre-backs.",
+                )
+                .to_string(),
+            ));
+        } else if ip.st == 1 && ip.amc >= 1 {
+            pts += 8.0;
+            reasons.push((
+                8.0,
+                l(
+                    lang,
+                    "Avançado + médio ofensivo (AMC) atacam os espaços entre os centrais.",
+                    "Striker + attacking midfielder (AMC) attack the gaps around their centre-backs.",
+                )
+                .to_string(),
+            ));
+        }
+    }
+
+    // 3. Creative opponent midfield -> DM screen + 3-man central block out of possession.
+    if them("mid_create").is_some_and(|v| v >= 13.5) {
+        let oop_mid = oop.dm + oop.mc;
+        if oop.dm >= 1 && oop_mid >= 3 {
+            pts += 11.0;
+            reasons.push((
+                11.0,
+                l(
+                    lang,
+                    "Trinco (DM) e bloco central a 3 fecham o meio-campo criativo deles.",
+                    "Holding DM and 3-man central block shut down their creative midfield.",
+                )
+                .to_string(),
+            ));
+        } else if oop.dm >= 2 {
+            pts += 9.0;
+            reasons.push((
+                9.0,
+                l(
+                    lang,
+                    "Duplo pivô defensivo (2 DM) trava a criação interior deles.",
+                    "Double pivot (2 DMs) screens their central creators.",
+                )
+                .to_string(),
+            ));
+        }
+    }
+
+    // 4. Dangerous opponent wingers -> double up on the flanks out of possession.
+    if them("wing").is_some_and(|v| v >= 13.8) || diff("wing").is_some_and(|d| d <= -1.0) {
+        if oop.fb_wb >= 2 && oop.wide_mid >= 2 {
+            pts += 11.0;
+            reasons.push((
+                11.0,
+                l(
+                    lang,
+                    "Dobras defensivas nos flancos sem bola (lateral + médio ala) travam os extremos deles.",
+                    "Flank doubling out of possession (full-back + wide midfielder) contains their wingers.",
+                )
+                .to_string(),
+            ));
+        } else if oop.dc >= 3 && oop.fb_wb >= 2 {
+            pts += 9.0;
+            reasons.push((
+                9.0,
+                l(
+                    lang,
+                    "Linha de 5 sem bola dá cobertura imediata aos alas contra os extremos deles.",
+                    "Back-5 out of possession gives immediate cover against their dangerous wingers.",
+                )
+                .to_string(),
+            ));
+        }
+    }
+
+    // 5. Fast/dangerous opponent forwards or stronger opponent overall -> back-3/5 or double pivot.
+    if diff("fw_pace").is_some_and(|d| d <= -1.5)
+        || diff("air_att").is_some_and(|d| d <= -1.5)
+        || avg_d <= -1.0
+    {
+        if oop.dc >= 3 {
+            pts += 10.0;
+            reasons.push((
+                10.0,
+                l(
+                    lang,
+                    "Terceiro central sem bola protege a profundidade e a área contra o ataque deles.",
+                    "Extra centre-back out of possession protects space in behind and the box.",
+                )
+                .to_string(),
+            ));
+        } else if oop.dm >= 2 {
+            pts += 7.0;
+            reasons.push((
+                7.0,
+                l(
+                    lang,
+                    "Dois trincos protegem os centrais perante avançados fortes/rápidos.",
+                    "Two holding midfielders shield the centre-backs against dangerous forwards.",
+                )
+                .to_string(),
+            ));
+        }
+    }
+
+    // 6. Passive press / weaker opponent -> push extra attackers into the final third.
+    if them("press").is_some_and(|v| v <= 10.8) || avg_d >= 1.0 {
+        let att_lines = ip.st + ip.amc + ip.wide_att;
+        if att_lines >= 4 {
+            pts += 9.0;
+            reasons.push((
+                9.0,
+                l(
+                    lang,
+                    "Adversário passivo: mais unidades no último terço para desmontar o bloco.",
+                    "Passive opponent: extra bodies in the final third to break down their block.",
+                )
+                .to_string(),
+            ));
+        }
+    }
+
+    // Small penalty for very awkward IP->OOP transitions so realistic pairs win ties.
+    let pc = pair_cost(ip_form, oop_form);
+    pts -= (pc * 0.45).min(8.0);
+
+    reasons.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out_reasons: Vec<String> = reasons.into_iter().take(3).map(|(_, r)| r).collect();
+    if out_reasons.is_empty() {
+        out_reasons.push(
+            l(
+                lang,
+                "Equilíbrio sólido entre posse e organização defensiva para este confronto.",
+                "Balanced transition between possession and defensive solidity for this matchup.",
+            )
+            .to_string(),
+        );
+    }
+    (pts.clamp(35.0, 99.0), out_reasons)
+}
+
+fn eval_squad_fit(tactic: &Tactic, squad: &[Player], mode: FitMode) -> Option<u8> {
+    if squad.len() < 11 {
+        return None;
+    }
+    let pm: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut sum = 0u32;
+    let mut n = 0u32;
+    for s in &tactic.slots {
+        if let Some(&p) = s.pid.as_deref().and_then(|id| pm.get(id)) {
+            sum += u32::from(slot_score(p, tactic, s, mode));
+            n += 1;
+        }
+    }
+    (n > 0).then(|| ((sum as f32) / (n as f32)).round() as u8)
+}
+
+/// Recommends up to 3 `(IP → OOP)` formation pairs tailored to the opponent's weaknesses and
+/// the user's squad suitability (always evaluating the user's current shape too).
+pub fn opponent_formations(
+    base: &Tactic,
+    squad: &[Player],
+    rep: &OpponentReport,
+    mode: FitMode,
+    lang: Lang,
+) -> Vec<OpponentFormation> {
+    let mut pairs: Vec<(&'static str, &'static str)> = formation_pairs(3)
+        .into_iter()
+        .map(|fp| (fp.ip, fp.oop))
+        .collect();
+
+    // Ensure the user's current `(base.ip_form, base.oop_form)` is evaluated if catalogued.
+    let base_pair = crate::data::FORMATIONS
+        .iter()
+        .find(|f| f.name == base.ip_form)
+        .zip(
+            crate::data::FORMATIONS
+                .iter()
+                .find(|f| f.name == base.oop_form),
+        )
+        .map(|(ip, oop)| (ip.name, oop.name));
+    if let Some(bp) = base_pair {
+        if !pairs.contains(&bp) {
+            pairs.push(bp);
+        }
+    }
+
+    // First pass: rank all pairs by opponent matchup score, keep top 12 + current shape for exact XI fit.
+    let mut prelim: Vec<(&'static str, &'static str, f64, Vec<String>)> = pairs
+        .into_iter()
+        .map(|(ip, oop)| {
+            let (mscore, reasons) = matchup_for_pair(ip, oop, rep, lang);
+            (ip, oop, mscore, reasons)
+        })
+        .collect();
+    prelim.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| (a.0, a.1).cmp(&(b.0, b.1))));
+
+    let mut finalists: Vec<(&'static str, &'static str, f64, Vec<String>)> =
+        Vec::with_capacity(13);
+    for item in prelim.iter().take(12) {
+        finalists.push(item.clone());
+    }
+    if let Some(bp) = base_pair {
+        if !finalists.iter().any(|x| (x.0, x.1) == bp) {
+            if let Some(found) = prelim.into_iter().find(|x| (x.0, x.1) == bp) {
+                finalists.push(found);
+            }
+        }
+    }
+
+    let mut scored: Vec<(f64, OpponentFormation)> = finalists
+        .into_iter()
+        .map(|(ip, oop, mscore, reasons)| {
+            let same_as_base = base.ip_form == ip && base.oop_form == oop;
+            let mut tac = if same_as_base {
+                base.clone()
+            } else {
+                retarget_tactic(base, ip, oop, lang)
+            };
+            for item in &rep.plan {
+                set_ti(&mut tac, item.ti, item.value);
+            }
+            if squad.len() >= 11 {
+                auto_pick_xi(&mut tac, squad, mode);
+            }
+            tac.name = format!("{} ({ip})", base.name);
+            let squad_fit = eval_squad_fit(&tac, squad, mode);
+            // Weight matchup + squad fit (with a gentle +3 familiarity bonus for staying in the base shape).
+            let raw = match squad_fit {
+                Some(sf) => mscore * 0.55 + f64::from(sf) * 0.45,
+                None => mscore,
+            } + if same_as_base { 3.0 } else { 0.0 };
+            let familiarity_note = if same_as_base {
+                l(
+                    lang,
+                    "Mesma forma da tua tática base: zero perda de familiaridade.",
+                    "Matches your current shape: zero familiarity loss.",
+                )
+                .to_string()
+            } else {
+                l(
+                    lang,
+                    "Muda a forma (afeta a familiaridade tática): ideal se a preparares como versão alternativa.",
+                    "Changes shape (affects tactical familiarity): best saved or trained as an alternative tactic.",
+                )
+                .to_string()
+            };
+            (
+                raw,
+                OpponentFormation {
+                    ip_form: ip,
+                    oop_form: oop,
+                    same_as_base,
+                    score: raw.clamp(1.0, 99.0).round() as u8,
+                    squad_fit,
+                    reasons,
+                    familiarity_note,
+                    tactic: tac,
+                },
+            )
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| (a.1.ip_form, a.1.oop_form).cmp(&(b.1.ip_form, b.1.oop_form)))
+    });
+
+    // Pick top 3 with distinct IP formations so the user sees genuinely different structural options.
+    let mut seen_ip: HashSet<&str> = HashSet::new();
+    let mut out = Vec::with_capacity(3);
+    for (_, item) in scored {
+        if seen_ip.insert(item.ip_form) {
+            out.push(item);
+            if out.len() == 3 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Builds 1–3 tailored versions of `base` matched to the opponent's weaknesses and strength gap:
 /// 1) a TI-only "Exploit Weaknesses" version (ideal for FM's Next Match scope), plus
 /// 2) 1–2 matchup-calibrated full variants (`Dominate`, `Balanced Control`, or `Compact & Counter`).
@@ -593,5 +996,24 @@ mod tests {
         assert!(variants[0].ti_only);
         assert!(!variants[0].ti_diff.is_empty());
         assert!(variants.iter().any(|v| v.key == "dominate"));
+    }
+
+    #[test]
+    fn opponent_formations_recommends_three_distinct_shapes_with_squad_fit() {
+        let squad = sample_squad();
+        let mut opp = squad.clone();
+        for p in &mut opp {
+            for a in [Attr::Pac, Attr::Acc, Attr::Mar, Attr::Tck, Attr::Pos] {
+                p.a.insert(a, 8.0);
+            }
+        }
+        let mut base = tactic_from_template(&TEMPLATES[1]);
+        auto_pick_xi(&mut base, &squad, FitMode::Pure);
+        let rep = opponent_report(&base, &squad, &opp, FitMode::Pure, Lang::En);
+        let forms = opponent_formations(&base, &squad, &rep, FitMode::Pure, Lang::En);
+        assert_eq!(forms.len(), 3);
+        let ips: HashSet<&str> = forms.iter().map(|f| f.ip_form).collect();
+        assert_eq!(ips.len(), 3, "recommendations should offer distinct IP shapes");
+        assert!(forms.iter().all(|f| f.squad_fit.is_some() && !f.reasons.is_empty()));
     }
 }

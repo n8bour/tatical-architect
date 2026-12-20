@@ -1503,6 +1503,18 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
             check("opp:var:role", rc);
         }
     }
+    for f in ta_core::planning::opponent_formations(
+        &tac0,
+        &me,
+        &orep,
+        ta_core::types::FitMode::Pure,
+        Lang::En,
+    ) {
+        check("opp:form:fam", &f.familiarity_note);
+        for r in &f.reasons {
+            check("opp:form:why", r);
+        }
+    }
 
     // Generator + Game Plans
     let gen_res = generate_tactic(
