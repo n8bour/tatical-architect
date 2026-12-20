@@ -37,7 +37,7 @@ pub fn bridge_off_reason(st: &BridgeStatus, lang: Lang) -> &'static str {
 /// missing-piece tooltip, and a click opens Settings (where the plugin is installed / checked).
 pub fn fm_button(
     app: &ArchitectApp,
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: &str,
     desc: &str,
     running: bool,

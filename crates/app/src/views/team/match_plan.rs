@@ -101,7 +101,7 @@ fn section_name(s: TiSection, lang: Lang) -> &'static str {
     }
 }
 
-fn ti_label(key: &str, value: usize, lang: Lang) -> String {
+pub(super) fn ti_label(key: &str, value: usize, lang: Lang) -> String {
     ti_by_key(key)
         .map(|def| {
             let opt = def.opts.get(value).copied().unwrap_or("");
@@ -165,7 +165,7 @@ pub fn plan_panel(app: &ArchitectApp, rep: &OpponentReport, cx: &mut Context<Arc
     body
 }
 
-fn note(text: &str, cx: &App) -> Div {
+pub(super) fn note(text: &str, cx: &App) -> Div {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -363,7 +363,7 @@ fn collect_reset_keys(app: &ArchitectApp, rep: &OpponentReport) -> Vec<String> {
     keys.into_iter().collect()
 }
 
-fn apply_locally(
+pub(super) fn apply_locally(
     this: &mut ArchitectApp,
     ti: &BTreeMap<String, usize>,
     next_match: bool,
@@ -756,7 +756,7 @@ pub fn plan_banner(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> Option
 
 /// Applies `ti` directly to FM after toggling Team Instructions › Set For (`next_match`),
 /// off-thread, and updates local app state to match on success.
-fn spawn_apply_fm(
+pub(super) fn spawn_apply_fm(
     this: &mut ArchitectApp,
     ti: BTreeMap<String, usize>,
     next_match: bool,
