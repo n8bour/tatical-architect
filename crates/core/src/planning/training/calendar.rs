@@ -313,17 +313,22 @@ pub(super) fn spread_friendlies(
         2 => 2,
         _ => 3,
     };
-    // Earliest-first packing is optimal for "do `remaining` more days fit around `taken`?".
-    let fits = |taken: &[i64], remaining: usize| {
+    // Earliest-first packing is optimal: how many more days (up to `limit`) fit around `taken`.
+    let pack = |taken: &[i64], limit: usize| {
         let mut taken = taken.to_vec();
-        (0..remaining).all(|_| match (start..end).find(|&d| free(d, &taken)) {
-            Some(d) => {
-                taken.push(d);
-                true
-            }
-            None => false,
-        })
+        let mut n = 0;
+        while n < limit {
+            let Some(d) = (start..end).find(|&d| free(d, &taken)) else {
+                break;
+            };
+            taken.push(d);
+            n += 1;
+        }
+        n
     };
+    let fits = |taken: &[i64], remaining: usize| pack(taken, remaining) == remaining;
+    // Requesting more than the window holds places as many as fit instead of none.
+    let count = count.min(pack(&taken, count));
     let best = |lo: i64, hi: i64, taken: &[i64], remaining: usize| {
         (lo..hi)
             .filter(|&d| free(d, taken))

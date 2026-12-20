@@ -109,6 +109,8 @@ pub struct GeneratorConfig {
     pub use_synergy: bool,
     pub style: PlanStyle,
     pub fit_mode: FitMode,
+    /// Penalise wide players whose preferred foot doesn't suit the role's side (see `foot_factor`).
+    pub weak_foot_flanks: bool,
 }
 
 impl Default for GeneratorConfig {
@@ -122,6 +124,7 @@ impl Default for GeneratorConfig {
             use_synergy: true,
             style: PlanStyle::Auto,
             fit_mode: FitMode::Pure,
+            weak_foot_flanks: true,
         }
     }
 }

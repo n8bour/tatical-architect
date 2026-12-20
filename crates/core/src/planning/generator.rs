@@ -88,19 +88,40 @@ pub fn formation_pairs(per_ip: usize) -> Vec<FormationPair> {
     out
 }
 
+/// One evaluation of a candidate tactic by the generator objective.
+struct Eval {
+    /// Optimised value: weighted fit (+ pair synergy), synergy and balance, minus `pen`.
+    v: f64,
+    fit_avg: f64,
+    bal: f64,
+    syn: f64,
+    pen: f64,
+}
+
 /// Memoized player × role scorer for fast inner-loop coordinate descent.
 struct Scorer<'a> {
     players: &'a [Player],
     fit_mode: FitMode,
+    foot: bool,
     cache: Vec<f64>,
 }
 
 impl<'a> Scorer<'a> {
-    fn new(players: &'a [Player], fit_mode: FitMode) -> Self {
+    fn new(players: &'a [Player], fit_mode: FitMode, foot: bool) -> Self {
         Self {
             players,
             fit_mode,
+            foot,
             cache: vec![f64::NAN; players.len() * ROLES.len() * PosGroup::COUNT],
+        }
+    }
+
+    /// Preferred-foot multiplier, or 1.0 when the foot check is switched off.
+    fn ff(&self, pi: usize, a: &SlotMeta, ri: &Role) -> f64 {
+        if self.foot {
+            foot_factor(&self.players[pi], a, ri) as f64
+        } else {
+            1.0
         }
     }
 
@@ -133,8 +154,7 @@ impl<'a> Scorer<'a> {
         let p = &self.players[pi];
         let base = self.rs(pi, ri, a.group) * 0.55 + self.rs(pi, ro, b.group) * 0.45;
         let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
-        let ff = foot_factor(p, a, ri) as f64;
-        base * pf * ff
+        base * pf * self.ff(pi, a, ri)
     }
 }
 
@@ -328,6 +348,12 @@ pub fn generate_tactic(
     } else {
         (0.0f64, 0.60f64, 0.40f64)
     };
+    // Final ranking: 34% fit / 36% synergy / 30% balance; without synergy, the objective's 60/0/40.
+    let (rank_fit, rank_syn) = if cfg.use_synergy {
+        (0.34, 0.36)
+    } else {
+        (w_fit, 0.0)
+    };
     let must: HashSet<&str> = cfg.must.iter().map(String::as_str).collect();
     let youth: HashSet<&str> = cfg.youth.iter().map(String::as_str).collect();
     let star = cfg.star.as_deref().filter(|s| !s.is_empty());
@@ -344,7 +370,7 @@ pub fn generate_tactic(
         .to_string(),
     });
 
-    let mut scorer = Scorer::new(players, cfg.fit_mode);
+    let mut scorer = Scorer::new(players, cfg.fit_mode, cfg.weak_foot_flanks);
     let bonus = |p: &Player| -> f64 {
         if youth.contains(p.id.as_str()) {
             6.0
@@ -465,7 +491,7 @@ pub fn generate_tactic(
         }
     };
 
-    let objective = |t: &Tactic, scorer: &mut Scorer<'_>| -> (f64, f64, f64, f64) {
+    let objective = |t: &Tactic, scorer: &mut Scorer<'_>| -> Eval {
         let mut sum = 0.0f64;
         let mut pair_sum = 0.0f64;
         let mut wsum = 0.0f64;
@@ -503,14 +529,20 @@ pub fn generate_tactic(
         let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
         let pair_avg = if wsum > 0.0 { pair_sum / wsum } else { 0.0 };
         let v = (fit_avg + pair_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
-        (v, fit_avg, bal, syn)
+        Eval {
+            v,
+            fit_avg,
+            bal,
+            syn,
+            pen,
+        }
     };
 
     // Team-level local search: try the best bench candidates in each non-must slot (ranked by
     // best fit across all valid IP/OOP roles, optimizing roles jointly), then swap XI pairs
     // (including role swaps for matching IP position groups). Accepts only strict gains.
     let improve = |t: &mut Tactic, scorer: &mut Scorer<'_>| {
-        let (mut best, _, _, _) = objective(&*t, &mut *scorer);
+        let mut best = objective(&*t, &mut *scorer).v;
         for si in 0..t.slots.len() {
             let Some(cur) = t.slots[si].pid.clone() else {
                 continue;
@@ -534,7 +566,7 @@ pub fn generate_tactic(
                         let p = &players[pi];
                         let bi = ip_roles
                             .iter()
-                            .map(|r| scorer.rs(pi, r, a.group) * foot_factor(p, &a, r) as f64)
+                            .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, &a, r))
                             .fold(0.0f64, f64::max);
                         let bo = oop_roles
                             .iter()
@@ -557,7 +589,7 @@ pub fn generate_tactic(
                 let mut best_ip_v = f64::NEG_INFINITY;
                 for r in &ip_roles {
                     t.slots[si].ip = r.id.to_string();
-                    let (v, _, _, _) = objective(&*t, &mut *scorer);
+                    let v = objective(&*t, &mut *scorer).v;
                     if v > best_ip_v + 1e-9 {
                         best_ip_v = v;
                         best_ip = r.id.to_string();
@@ -569,7 +601,7 @@ pub fn generate_tactic(
                 let mut best_v = f64::NEG_INFINITY;
                 for r in &oop_roles {
                     t.slots[si].oop = r.id.to_string();
-                    let (v, _, _, _) = objective(&*t, &mut *scorer);
+                    let v = objective(&*t, &mut *scorer).v;
                     if v > best_v + 1e-9 {
                         best_v = v;
                         best_oop = r.id.to_string();
@@ -590,7 +622,7 @@ pub fn generate_tactic(
             for sj in si + 1..t.slots.len() {
                 let (lo, hi) = t.slots.split_at_mut(sj);
                 std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
-                let (v_pid, _, _, _) = objective(&*t, &mut *scorer);
+                let v_pid = objective(&*t, &mut *scorer).v;
 
                 let can_swap_roles = match (
                     slot_info(&t.ip_form, &t.slots[si].ip_code),
@@ -629,7 +661,7 @@ pub fn generate_tactic(
                     let (lo, hi) = t.slots.split_at_mut(sj);
                     std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
                     std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
-                    let (v_both, _, _, _) = objective(&*t, &mut *scorer);
+                    let v_both = objective(&*t, &mut *scorer).v;
                     if v_both > v_pid && v_both > best + 1e-9 {
                         best = v_both;
                     } else if v_pid > best + 1e-9 {
@@ -692,7 +724,7 @@ pub fn generate_tactic(
                 let mut best_v = f64::NEG_INFINITY;
                 for r in roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb) {
                     t.slots[si].ip = r.id.to_string();
-                    let (v, _, _, _) = objective(&t, &mut scorer);
+                    let v = objective(&t, &mut scorer).v;
                     if v > best_v + 1e-9 {
                         best_v = v;
                         best_ip = r.id.to_string();
@@ -705,7 +737,7 @@ pub fn generate_tactic(
                 let mut best_v = f64::NEG_INFINITY;
                 for r in roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb) {
                     t.slots[si].oop = r.id.to_string();
-                    let (v, _, _, _) = objective(&t, &mut scorer);
+                    let v = objective(&t, &mut scorer).v;
                     if v > best_v + 1e-9 {
                         best_v = v;
                         best_oop = r.id.to_string();
@@ -722,16 +754,16 @@ pub fn generate_tactic(
             }
         }
         improve(&mut t, &mut scorer);
-        let (score_v, fit_avg, bal, syn) = objective(&t, &mut scorer);
+        let e = objective(&t, &mut scorer);
         results.push(GeneratedCandidate {
             ip_form: pr.ip.to_string(),
             oop_form: pr.oop.to_string(),
             tactic: t,
-            fit_avg: fit_avg.round() as u8,
-            balance: bal.round() as u8,
-            syn: syn.round() as u8,
+            fit_avg: e.fit_avg.round() as u8,
+            balance: e.bal.round() as u8,
+            syn: e.syn.round() as u8,
             total: 0,
-            score_v,
+            score_v: e.v,
             reasons: BTreeMap::new(),
             ment_why: String::new(),
             audit: audit_tactic(&new_tactic(pr.ip, pr.oop, lang), &[], cfg.fit_mode, lang),
@@ -776,13 +808,13 @@ pub fn generate_tactic(
             };
             let orig_ip = r.tactic.slots[si].ip.clone();
             let mut best_ip = orig_ip.clone();
-            let (mut best_v, _, _, _) = objective(&r.tactic, &mut scorer);
+            let mut best_v = objective(&r.tactic, &mut scorer).v;
             for role in roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb) {
                 if role.id == orig_ip {
                     continue;
                 }
                 r.tactic.slots[si].ip = role.id.to_string();
-                let (v, _, _, _) = objective(&r.tactic, &mut scorer);
+                let v = objective(&r.tactic, &mut scorer).v;
                 if v > best_v + 1e-9 {
                     best_v = v;
                     best_ip = role.id.to_string();
@@ -795,13 +827,13 @@ pub fn generate_tactic(
 
             let orig_oop = r.tactic.slots[si].oop.clone();
             let mut best_oop = orig_oop.clone();
-            let (mut best_v, _, _, _) = objective(&r.tactic, &mut scorer);
+            let mut best_v = objective(&r.tactic, &mut scorer).v;
             for role in roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb) {
                 if role.id == orig_oop {
                     continue;
                 }
                 r.tactic.slots[si].oop = role.id.to_string();
-                let (v, _, _, _) = objective(&r.tactic, &mut scorer);
+                let v = objective(&r.tactic, &mut scorer).v;
                 if v > best_v + 1e-9 {
                     best_v = v;
                     best_oop = role.id.to_string();
@@ -824,17 +856,16 @@ pub fn generate_tactic(
 
         assign_limitation_pis(&mut r.tactic, players);
 
-        let (score_v, fit_avg, bal, _) = objective(&r.tactic, &mut scorer);
-        r.score_v = score_v;
-        r.fit_avg = fit_avg.round() as u8;
-        r.balance = bal.round() as u8;
+        let e = objective(&r.tactic, &mut scorer);
+        r.score_v = e.v;
+        r.fit_avg = e.fit_avg.round() as u8;
+        r.balance = e.bal.round() as u8;
         r.audit = audit_tactic(&r.tactic, players, cfg.fit_mode, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
-        r.total = (r.fit_avg as f64 * 0.34
-            + r.synergy.score as f64 * 0.36
-            + r.audit.overall as f64 * 0.30)
-            .round() as u8;
+        r.total = (e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen)
+            .round()
+            .clamp(0.0, 100.0) as u8;
     }
     results.sort_by(|a, b| {
         b.total
@@ -2186,11 +2217,11 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
                 "set_pieces",
                 "patience",
                 "support_runs",
-                "dribble",
-                "shooting",
+                "dribbling",
+                "long_shots",
                 "creative",
-                "pass_space",
-                "focus",
+                "reception",
+                "progress",
                 "width",
                 "cross_eng",
                 "tempo",

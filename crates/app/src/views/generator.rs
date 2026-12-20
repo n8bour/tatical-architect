@@ -27,7 +27,7 @@ use ta_core::types::{
 };
 
 /// View-local UI state for the Tactic Generator.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GeneratorViewState {
     pub config: GeneratorConfig,
     pub result: Option<GeneratorResult>,
@@ -35,7 +35,6 @@ pub struct GeneratorViewState {
     /// is measured against it, not against whatever "View on pitch" later applies.
     pub baseline: Option<Tactic>,
     pub pick: usize,
-    pub weak_foot_flanks: bool,
 }
 
 /// Whether `t` is a tactic the user set up or loaded, not the untouched starting template that
@@ -47,18 +46,6 @@ fn tactic_in_use(t: &Tactic, lang: Lang) -> bool {
         || t.ment != Mentality::Balanced
         || t.ip_form != start.ip_form
         || t.oop_form != start.oop_form
-}
-
-impl Default for GeneratorViewState {
-    fn default() -> Self {
-        Self {
-            config: GeneratorConfig::default(),
-            result: None,
-            baseline: None,
-            pick: 0,
-            weak_foot_flanks: true,
-        }
-    }
 }
 
 /// Runs `generate_tactic` off-thread with busy indicator and stores the result.
@@ -378,13 +365,13 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 )
                 .child(
                     Switch::new("gen-weak-foot")
-                        .checked(app.gen_ui.weak_foot_flanks)
+                        .checked(app.gen_ui.config.weak_foot_flanks)
                         .label(lang.pick(
                             "Considerar pé contrário nos flancos",
                             "Consider inverted foot on flanks",
                         ))
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.gen_ui.weak_foot_flanks = *v;
+                            this.gen_ui.config.weak_foot_flanks = *v;
                             cx.notify();
                         })),
                 )
