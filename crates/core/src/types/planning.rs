@@ -657,12 +657,15 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 3;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 4;
 
 /// The user's club's budgets in the latest month the save keeps for it, as stored (the game can
 /// display them in another currency). Weekly amounts are per week.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClubBudget {
+    /// Save `club_uid` of the managed club that owns this budget row.
+    #[serde(default)]
+    pub club_uid: Option<i64>,
     /// First day of the month the figures belong to (`YYYY-MM-DD`).
     pub month: String,
     /// What is left of the transfer budget; an overspent budget reads as 0.

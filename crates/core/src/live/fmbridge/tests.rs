@@ -4128,3 +4128,27 @@ fn next_match_tis_switch_set_for_first_and_write_only_the_plan() {
         "Set For › All Matches goes first: {first_send}"
     );
 }
+
+#[test]
+fn find_person_translates_missing_search_reference_ctor_to_actionable_state_error() {
+    for (lang, needle) in [
+        (Lang::En, "0.4.6"),
+        (Lang::Pt, "barra de pesquisa do FM27"),
+    ] {
+        let mock = MockTransport::new(|cmd, _| {
+            if cmd.starts_with("WRITE FM.UI.SearchReference") {
+                return Ok(
+                    "ERR System.MissingMethodException: Default constructor not found for type FM.UI.SearchReference"
+                        .into(),
+                );
+            }
+            Err(BridgeError::Protocol(format!("unhandled: {cmd}")))
+        });
+        let mut client = FmbClient::new(mock, lang);
+        let err = client.find_person("Kylian Mbappé", Some("123")).unwrap_err();
+        match err {
+            BridgeError::State(msg) => assert!(msg.contains(needle), "got: {msg}"),
+            other => panic!("expected BridgeError::State, got {other:?}"),
+        }
+    }
+}

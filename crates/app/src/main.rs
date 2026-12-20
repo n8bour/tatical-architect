@@ -1381,6 +1381,7 @@ mod tests {
                         let db = app.state.scout_db.as_mut().expect("scout db");
                         db.players.iter_mut().for_each(|p| p.attrs = [20; Attr::COUNT]);
                         db.club_budget = Some(ta_core::types::ClubBudget {
+                            club_uid: None,
                             month: "2027-01-01".into(),
                             transfer_remaining: Some(12_500_000),
                             wage_budget: Some(400_000),
