@@ -173,6 +173,18 @@ pub fn latest_save(custom_dir: Option<&str>) -> Option<SaveInfo> {
     latest_save_in_dirs(&dirs)
 }
 
+/// Whether the auto-poller should re-read `latest`: it is newer than the last save read, has not
+/// already been attempted (a failed read is not retried until the save changes again), and is
+/// unchanged since the previous poll (`prev`), i.e. FM has finished writing it.
+pub fn save_needs_reload(
+    latest: &SaveInfo,
+    prev: Option<&SaveInfo>,
+    last_read: u64,
+    last_attempt: u64,
+) -> bool {
+    latest.modified > last_read && latest.modified != last_attempt && prev == Some(latest)
+}
+
 /// Helper-tool command with the user's current `PATH` (see `tool_path`), windowless on Windows.
 fn hidden_command(exe: &str) -> Command {
     let mut cmd = Command::new(exe);

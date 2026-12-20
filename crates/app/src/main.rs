@@ -52,7 +52,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use ta_backend::{
     auto_update_fmsave_if_due, export_save, export_save_db, latest_save, plugin_install,
-    plugin_status, scout_db_cache_key, SaveDb, SaveExport,
+    plugin_status, save_needs_reload, scout_db_cache_key, SaveDb, SaveExport, SaveInfo,
 };
 use ta_core::live::sim_model::sim_model;
 use ta_core::engine::parsers::majority_club;
@@ -290,6 +290,67 @@ impl ArchitectApp {
             });
         })
         .detach();
+    }
+
+    /// While `auto_save_poll` is on, re-reads the newest `.fm` save (via `spawn_read_save_now`)
+    /// once it is newer than the last one read and has stopped changing. Scans every 5 s off-thread.
+    pub fn start_save_poll(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut prev: Option<SaveInfo> = None;
+            let mut attempted = 0u64;
+            loop {
+                let Ok(dir) = this.update(cx, |this, _| this.save_poll_dir()) else {
+                    break;
+                };
+                if let Some(dir) = dir {
+                    let latest = cx
+                        .background_executor()
+                        .spawn(async move { latest_save(dir.as_deref()) })
+                        .await;
+                    let started = this.update(cx, |this, cx| {
+                        this.read_save_if_due(latest.as_ref(), prev.as_ref(), attempted, cx)
+                    });
+                    match started {
+                        Ok(Some(modified)) => attempted = modified,
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                    prev = latest;
+                } else {
+                    (prev, attempted) = (None, 0);
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// Save folder to poll (`Some(None)` = the default folders), or `None` while auto-poll is off.
+    fn save_poll_dir(&self) -> Option<Option<String>> {
+        let st = &self.state;
+        st.auto_save_poll
+            .then(|| non_empty(&st.custom_save_dir).map(str::to_string))
+    }
+
+    /// Starts a save read when `latest` is due (see `save_needs_reload`) and nothing else is
+    /// running. Returns the mtime it started reading.
+    fn read_save_if_due(
+        &mut self,
+        latest: Option<&SaveInfo>,
+        prev: Option<&SaveInfo>,
+        attempted: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let st = &self.state;
+        let save = latest.filter(|_| st.auto_save_poll && st.busy.is_none())?;
+        if !save_needs_reload(save, prev, st.last_save_mtime, attempted) {
+            return None;
+        }
+        let modified = save.modified;
+        self.spawn_read_save_now(cx);
+        Some(modified)
     }
 
     /// Non-blocking 24h background check to keep the cached `uvx` `fmsave` runner up to date.
@@ -935,6 +996,7 @@ fn main() {
             cx.new(|cx| {
                 let mut app = ArchitectApp::with_state(initial_state, window, cx);
                 app.start_bridge_status_poll(cx);
+                app.start_save_poll(cx);
                 app.start_fmsave_update_check(cx);
                 app
             })
