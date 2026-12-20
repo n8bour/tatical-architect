@@ -290,6 +290,101 @@ fn percentile_i64(mut vals: Vec<i64>, q: f32) -> Option<i64> {
     Some(vals[idx])
 }
 
+/// Resolves the user's club name (as stored in `db.players`) and median `club_rep` in `db`:
+/// 1) exact match on `my_club`,
+/// 2) majority `club_uid` of the loaded `squad` matched by `uniq`/`uid` (handles short-name
+///    differences such as `"Vit. Guimarães"` vs `"Vitória Sport Club"`),
+/// 3) the save's managed `club_budget.club_uid` (works straight on Scouting without loading Squad).
+fn resolve_my_club_in_db<'a>(
+    db: &'a ScoutDb,
+    my_club: &'a str,
+    squad: &[ta_core::types::Player],
+) -> (Option<&'a str>, Option<i32>) {
+    let median_for = |iter: Box<dyn Iterator<Item = i32> + '_>| -> Option<i32> {
+        let mut reps: Vec<i32> = iter.collect();
+        if reps.is_empty() {
+            return None;
+        }
+        reps.sort_unstable();
+        Some(reps[reps.len() / 2])
+    };
+
+    let by_uid = |uid: &str| -> (Option<&'a str>, Option<i32>) {
+        let mut reps = Vec::new();
+        let mut club_name: Option<&'a str> = None;
+        for p in db.players.iter().filter(|p| p.club_uid == uid) {
+            if club_name.is_none() && !p.club.is_empty() {
+                club_name = Some(p.club.as_str());
+            }
+            if let Some(r) = p.club_rep {
+                reps.push(r);
+            }
+        }
+        if reps.is_empty() {
+            return (club_name, None);
+        }
+        reps.sort_unstable();
+        (club_name, Some(reps[reps.len() / 2]))
+    };
+
+    let my_club_trim = my_club.trim();
+    if !my_club_trim.is_empty() {
+        let my_club_low = my_club_trim.to_lowercase();
+        let rep = median_for(Box::new(
+            db.players
+                .iter()
+                .filter(move |p| p.club_lower == my_club_low)
+                .filter_map(|p| p.club_rep),
+        ));
+        if rep.is_some() {
+            return (Some(my_club_trim), rep);
+        }
+    }
+
+    if !squad.is_empty() {
+        let ids: HashSet<&str> = squad
+            .iter()
+            .flat_map(|p| [p.uniq.as_deref(), p.uid.as_deref(), p.meta.uid.as_deref()])
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !ids.is_empty() {
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for p in &db.players {
+                if !p.club_uid.is_empty() {
+                    let matched = [p.uniq.as_deref(), p.uid.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|id| ids.contains(id));
+                    if matched {
+                        *counts.entry(p.club_uid.as_str()).or_default() += 1;
+                    }
+                }
+            }
+            if let Some((uid, _)) = counts
+                .into_iter()
+                .max_by_key(|&(uid, n)| (n, std::cmp::Reverse(uid)))
+            {
+                let (club, rep) = by_uid(uid);
+                if rep.is_some() {
+                    return (club.or(non_empty(my_club)), rep);
+                }
+            }
+        }
+    }
+
+    if let Some(uid) = db.club_budget.as_ref().and_then(|b| b.club_uid) {
+        let uid_str = uid.to_string();
+        let (club, rep) = by_uid(&uid_str);
+        if rep.is_some() {
+            return (club.or(non_empty(my_club)), rep);
+        }
+    }
+
+    (non_empty(my_club), None)
+}
+
 /// Builds a `ScoutContext` from current app state and loaded `ScoutDb`.
 pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     let squad = &app.state.squad;
@@ -309,54 +404,39 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
         (xi_cas.iter().sum::<f32>() / xi_cas.len() as f32).round() as u16
     };
 
-    let (date, cheap_value, bargain_value, my_rep) = if let Some(db) = &app.state.scout_db {
-        let cheap = percentile_i64(
-            db.players
-                .iter()
-                .filter(|p| p.age.unwrap_or(99) <= 19 && p.pa.unwrap_or(0) >= 150)
-                .filter_map(|p| p.value)
-                .collect(),
-            0.35,
-        )
-        .or(Some(3_000_000));
+    let (date, cheap_value, bargain_value, my_club, my_rep) =
+        if let Some(db) = &app.state.scout_db {
+            let cheap = percentile_i64(
+                db.players
+                    .iter()
+                    .filter(|p| p.age.unwrap_or(99) <= 19 && p.pa.unwrap_or(0) >= 150)
+                    .filter_map(|p| p.value)
+                    .collect(),
+                0.35,
+            )
+            .or(Some(3_000_000));
 
-        let bargain = percentile_i64(
-            db.players
-                .iter()
-                .filter(|p| {
-                    let age = p.age.unwrap_or(0);
-                    (21..=29).contains(&age) && p.ca.unwrap_or(0) + 5 >= xi_ca
-                })
-                .filter_map(|p| p.value)
-                .collect(),
-            0.30,
-        );
+            let bargain = percentile_i64(
+                db.players
+                    .iter()
+                    .filter(|p| {
+                        let age = p.age.unwrap_or(0);
+                        (21..=29).contains(&age) && p.ca.unwrap_or(0) + 5 >= xi_ca
+                    })
+                    .filter_map(|p| p.value)
+                    .collect(),
+                0.30,
+            );
 
-        let my_club_low = app.state.my_club.trim().to_lowercase();
-        let rep = if my_club_low.is_empty() {
-            None
+            let (club, rep) = resolve_my_club_in_db(db, &app.state.my_club, squad);
+            (db.date.as_deref(), cheap, bargain, club, rep)
         } else {
-            let mut reps: Vec<i32> = db
-                .players
-                .iter()
-                .filter(|p| p.club_lower == my_club_low)
-                .filter_map(|p| p.club_rep)
-                .collect();
-            if reps.is_empty() {
-                None
-            } else {
-                reps.sort_unstable();
-                Some(reps[reps.len() / 2])
-            }
+            (None, Some(3_000_000), None, non_empty(&app.state.my_club), None)
         };
-        (db.date.as_deref(), cheap, bargain, rep)
-    } else {
-        (None, Some(3_000_000), None, None)
-    };
 
     ScoutContext {
         date,
-        my_club: non_empty(&app.state.my_club),
+        my_club,
         tactic: Some(&app.state.tactic),
         squad,
         xi_ca,

@@ -750,6 +750,34 @@
         assert!(!res.is_empty());
         assert!(res.iter().all(|m| m.join.unwrap_or(0) >= 70));
         assert!(res.windows(2).all(|w| w[0].join >= w[1].join));
+
+        // Neutral free agent within club rep meets JOIN_INTERESTED; snake_case fmsave fringe
+        // statuses (`fringe_player`, `squad_player`, `impact_sub`) boost score.
+        let mut neutral_free = base.clone();
+        neutral_free.club.clear();
+        neutral_free.club_rep = None;
+        neutral_free.end.clear();
+        neutral_free.status.clear();
+        neutral_free.pers[ScoutPers::Ambition as usize] = 10;
+        neutral_free.pers[ScoutPers::Loyalty as usize] = 10;
+        assert!(
+            join_likelihood(&neutral_free, &mk_ctx(Some(6000)), Lang::En)
+                .unwrap()
+                .score
+                >= JOIN_INTERESTED
+        );
+        let mut reg = base.clone();
+        reg.status = "regular_starter".into();
+        let mut fringe = base.clone();
+        fringe.status = "fringe_player".into();
+        assert!(
+            join_likelihood(&fringe, &mk_ctx(Some(6000)), Lang::En)
+                .unwrap()
+                .score
+                > join_likelihood(&reg, &mk_ctx(Some(6000)), Lang::En)
+                    .unwrap()
+                    .score
+        );
     }
 
     // Scouting › Nationality / Club country pickers: each filters its own id, and the chip
