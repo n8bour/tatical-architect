@@ -695,6 +695,28 @@ mod tests {
     }
 
     #[test]
+    fn save_needs_reload_waits_for_newer_settled_unattempted_save() {
+        let info = |modified, size| SaveInfo {
+            path: "a.fm".into(),
+            name: "a.fm".into(),
+            modified,
+            size,
+        };
+        let s = info(200, 10);
+        assert!(save_needs_reload(&s, Some(&s), 100, 0));
+        assert!(!save_needs_reload(&s, Some(&s), 200, 0), "unchanged mtime");
+        assert!(
+            !save_needs_reload(&s, Some(&s), 100, 200),
+            "already attempted"
+        );
+        assert!(!save_needs_reload(&s, None, 100, 0), "first sighting");
+        assert!(
+            !save_needs_reload(&s, Some(&info(200, 5)), 100, 0),
+            "still growing"
+        );
+    }
+
+    #[test]
     fn save_dirs_puts_custom_first_and_trims() {
         let dirs = save_dirs(Some("  /tmp/my_saves  "));
         assert_eq!(dirs[0], PathBuf::from("/tmp/my_saves"));
