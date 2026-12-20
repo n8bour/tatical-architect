@@ -5,6 +5,7 @@
 //! - Export JSON backup, Import JSON / legacy `.fm27tb.json` backup, Wipe local data with confirmation dialog
 
 use crate::state::{non_empty, ToastKind};
+use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{badge_pill, collapsible_card, page_title, BadgeTone, RADIUS};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -17,6 +18,7 @@ use gpui_kit::*;
 use ta_backend::{
     open_url, pick_folder, pick_open_file, pick_save_file, update_fmsave, PLUGIN_VERSION,
 };
+use ta_core::data::t;
 use ta_core::engine::FitMode;
 use ta_core::types::Lang;
 use ta_core::APP_VERSION;
@@ -89,6 +91,8 @@ impl SettingsInputs {
                 let val = entity.read(cx).value().to_string();
                 if this.state.my_club != val {
                     this.state.my_club = val;
+                    this.scout_ui.signings = None;
+                    this.scout_ui.invalidate_cache();
                     this.state.persist();
                     cx.notify();
                 }
@@ -177,7 +181,7 @@ fn spawn_update_fmsave(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
                         format!(
                             "{}: {}",
                             lang.pick("Falha ao atualizar fmsave", "Failed to update fmsave"),
-                            err
+                            t(lang, &err)
                         ),
                         ToastKind::Error,
                     );
@@ -920,6 +924,10 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                         this.state.apply_theme(Some(window), cx);
                                         this.settings_inputs.sync_from_state(this, window, cx);
                                         this.training_ui.live_te = None;
+                                        this.team_ui.clear_opponent_ui();
+                                        this.scout_ui.signings = None;
+                                        this.scout_ui.invalidate_cache();
+                                        sync_animated_pitch(this, cx);
                                         this.state.set_toast(msg, ToastKind::Success);
                                     }
                                     Err(err) => this.state.set_toast(err, ToastKind::Error),
@@ -954,6 +962,13 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                         let _ = weak.update(cx, |this, cx| {
                                             this.state.wipe_local_data();
                                             this.settings_inputs.sync_from_state(this, window, cx);
+                                            this.training_ui.live_te = None;
+                                            this.team_ui.clear_opponent_ui();
+                                            this.team_ui.sell_only = false;
+                                            this.scout_ui.loaded_key = None;
+                                            this.scout_ui.open_player_id = None;
+                                            this.scout_ui.db_changed(None);
+                                            sync_animated_pitch(this, cx);
                                             cx.notify();
                                         });
                                         true

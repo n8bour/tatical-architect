@@ -1,6 +1,6 @@
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ============================================================================
 // Tactic, Player, and Squad Types (Serde-compatible with `fm27tb.v1`)
@@ -81,6 +81,20 @@ pub struct Tactic {
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_at: Option<String>,
+}
+
+/// Changes to the base tactic for the next match only, made on the Opponent screen. FM's
+/// Team Instructions › Set For › Next Match puts the previous instructions back after the match;
+/// the app drops the plan when the opponent changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MatchPlan {
+    /// `opponent_source` the plan was made against.
+    pub opponent: String,
+    /// Team-instruction overrides: app key → option index.
+    pub ti: BTreeMap<String, usize>,
+    /// Opposition instructions ticked as set by hand in FM (`MatchPlan::oi_key`).
+    pub ois_done: BTreeSet<String>,
 }
 
 /// Extra metadata columns imported from FM View Exporter / fmsave.

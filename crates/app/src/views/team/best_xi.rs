@@ -251,7 +251,7 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
         tactic,
         squad,
         Some(&slot_scores),
-        PitchPhaseMode::Ip,
+        app.pitch_mode,
         app.selected_slot,
         lang,
         cx.listener(|this, mode: &PitchPhaseMode, _, cx| {

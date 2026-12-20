@@ -98,6 +98,7 @@ use std::collections::HashMap;
             loan_from: String::new(),
             value: Some(2_500_000),
             wage: Some(15_000),
+            release: None,
             end: "2028-06-30".into(),
             status: "First Team".into(),
             foot: Some(Foot::R),
@@ -150,6 +151,7 @@ use std::collections::HashMap;
             loan_from: String::new(),
             value: Some(1_000_000),
             wage: Some(10_000),
+            release: None,
             end: "2029-06-30".into(),
             status: "Important Player".into(),
             foot: Some(Foot::B),
@@ -165,6 +167,12 @@ use std::collections::HashMap;
         };
         let db = ScoutDb {
             players: vec![sp.clone()],
+            club_budget: Some(ClubBudget {
+                month: "2027-01-01".into(),
+                transfer_remaining: Some(5),
+                wage_budget: None,
+                wage_payroll: Some(3),
+            }),
             nations: HashMap::from([(10, "England".into())]),
             date: Some("2026-08-01".into()),
             date_guess: false,
@@ -176,12 +184,12 @@ use std::collections::HashMap;
         };
 
         assert_eq!(SCOUT_DB_CACHE_MAGIC, *b"TASD");
-        assert_eq!(SCOUT_DB_CACHE_VERSION, 1);
 
         let bytes = postcard::to_stdvec(&db).expect("postcard serialize ScoutDb");
         let decoded: ScoutDb = postcard::from_bytes(&bytes).expect("postcard deserialize ScoutDb");
         assert_eq!(decoded.players, db.players);
         assert_eq!(decoded.nations, db.nations);
+        assert_eq!(decoded.club_budget, db.club_budget);
         assert_eq!(decoded.save, db.save);
 
         let json = serde_json::to_string(&sp).expect("json serialize ScoutPlayer");

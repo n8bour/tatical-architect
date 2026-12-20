@@ -11,7 +11,9 @@ pub mod bridge;
 pub mod os;
 pub mod plugin;
 pub mod save;
+pub mod snapshots;
 pub mod storage;
+mod tool_path;
 
 pub use bridge::{bridge_call, is_mutating_cmd, BridgeClient, BridgeClientError, BRIDGE_PORT};
 pub use os::{
@@ -23,8 +25,11 @@ pub use plugin::{
 };
 pub use save::{
     auto_update_fmsave_if_due, export_save, export_save_db, fmsave_update_due, latest_save,
-    read_scout_db_bin_cache, save_dirs, scout_db_cache_key, update_fmsave,
+    read_scout_db_bin_cache, save_dirs, save_needs_reload, scout_db_cache_key, update_fmsave,
     write_scout_db_bin_cache, SaveDb, SaveExport, SaveInfo,
+};
+pub use snapshots::{
+    list_scout_snapshots, read_scout_snapshot, write_scout_snapshot, SNAPSHOTS_KEPT,
 };
 pub use storage::{
     app_data_dir, import_legacy_file, parse_legacy_backup, LegacyBackup, StateStore, StorageError,

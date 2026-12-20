@@ -8,7 +8,7 @@ use crate::views::tactic_sheet::spawn_print_sheet;
 use crate::views::team::{apply_tactic_to_app, sync_animated_pitch};
 use crate::widgets::common::{
     attr_color, badge_pill, page_title, pal, panel, panel_title, score_color,
-    score_ring, suitability_bar, with_alpha, BadgeTone, RADIUS,
+    score_ring, select_menu_on, suitability_bar, with_alpha, BadgeTone, RADIUS,
 };
 use crate::widgets::coverage_map::{coverage_legend, coverage_map};
 use crate::widgets::pitch_interactive::{interactive_pitch, PitchPhaseMode};
@@ -18,12 +18,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, Theme};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use ta_backend::{pick_open_file, pick_save_file};
 use ta_core::data::{
@@ -182,30 +180,8 @@ fn select_menu(
     entity: &Entity<ArchitectApp>,
     on_pick: impl Fn(usize, &mut ArchitectApp, &mut Context<ArchitectApp>) + 'static,
 ) -> impl IntoElement {
-    let items = Rc::new(items);
-    let on_pick = Rc::new(on_pick);
-    let entity = entity.clone();
-    Button::new(id)
-        .outline()
-        .small()
-        .w_full()
-        .justify_between()
-        .dropdown_caret(true)
-        .label(current)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.scrollable(true).max_h(px(420.0)).min_w(px(220.0));
-            for (ix, (label, checked)) in items.iter().enumerate() {
-                let entity = entity.clone();
-                let on_pick = on_pick.clone();
-                menu = menu.item(PopupMenuItem::new(label.clone()).checked(*checked).on_click(
-                    move |_, _, cx| {
-                        let on_pick = on_pick.clone();
-                        entity.update(cx, |this, cx| on_pick(ix, this, cx));
-                    },
-                ));
-            }
-            menu
-        })
+    let button = Button::new(id).outline().small().w_full().justify_between().label(current);
+    select_menu_on(button, items, entity, on_pick)
 }
 
 fn sev_icon(sev: Severity) -> impl IntoElement {
@@ -922,6 +898,7 @@ pub fn render_tactic_analyse(
         .w_full()
         .gap_4()
         .child(header)
+        .children(crate::views::team::plan_banner(app, cx))
         .children(done_notice)
         .child(form_panel)
         .child(

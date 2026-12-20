@@ -250,12 +250,20 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         );
                     } else {
                         let count = matched.len();
-                        this.state.opponent = matched;
-                        this.state.opponent_source = format!(
-                            "{}{}",
-                            nx.name,
-                            l(lang, " (próximo jogo, do FM)", " (next match, from FM)")
-                        );
+                        let key = match nx.fixture_key.as_deref() {
+                            Some(fk) if !fk.is_empty() => format!("fm:{}:{fk}", nx.team),
+                            _ => format!("fm:{}", nx.team),
+                        };
+                        let prev_key = this.state.opponent_key.clone();
+                        if this
+                            .state
+                            .set_opponent_with_key(matched, nx.name.clone(), Some(key))
+                        {
+                            sync_animated_pitch(this, cx);
+                        }
+                        if this.state.opponent_key != prev_key {
+                            this.team_ui.clear_opponent_ui();
+                        }
                         this.state.persist();
                         this.state.set_toast(
                             match lang {

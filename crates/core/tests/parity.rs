@@ -1030,6 +1030,7 @@ fn parity_22_24_25_join_likelihood_unknown_value_and_enrich() {
         loan_from: String::new(),
         value: Some(1_000_000),
         wage: Some(10_000),
+        release: None,
         end: "2027-06-30".into(),
         status: "Rotation".into(),
         foot: None,
@@ -1479,6 +1480,40 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     }
     for item in &orep.plan {
         check("opp:plan", &item.why);
+    }
+    for tw in ta_core::planning::opponent_tweaks(&tac0, &orep, Lang::En) {
+        check("opp:tweak:name", &tw.name);
+        check("opp:tweak:why", &tw.why);
+        check("opp:tweak:when", &tw.when);
+        for ef in &tw.effect {
+            check("opp:tweak:effect", ef);
+        }
+    }
+    for v in ta_core::planning::opponent_variants(
+        &tac0,
+        &me,
+        &them,
+        &orep,
+        ta_core::types::FitMode::Pure,
+        Lang::En,
+    ) {
+        check("opp:var:name", &v.name);
+        check("opp:var:summary", &v.summary);
+        for rc in &v.role_changes {
+            check("opp:var:role", rc);
+        }
+    }
+    for f in ta_core::planning::opponent_formations(
+        &tac0,
+        &me,
+        &orep,
+        ta_core::types::FitMode::Pure,
+        Lang::En,
+    ) {
+        check("opp:form:fam", &f.familiarity_note);
+        for r in &f.reasons {
+            check("opp:form:why", r);
+        }
     }
 
     // Generator + Game Plans

@@ -52,7 +52,7 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use ta_backend::{
     auto_update_fmsave_if_due, export_save, export_save_db, latest_save, plugin_install,
-    plugin_status, scout_db_cache_key, SaveDb, SaveExport,
+    plugin_status, save_needs_reload, scout_db_cache_key, SaveDb, SaveExport, SaveInfo,
 };
 use ta_core::live::sim_model::sim_model;
 use ta_core::engine::parsers::majority_club;
@@ -97,7 +97,7 @@ impl ArchitectApp {
             cx,
         );
         let lang = state.lang;
-        let initial_sim = sim_model(&state.tactic, lang);
+        let initial_sim = sim_model(&state.match_tactic(), lang);
         let initial_squad = state.squad.clone();
         let animated_pitch = cx.new(|_| {
             let mut v = AnimatedPitchView::new(lang);
@@ -140,7 +140,8 @@ impl ArchitectApp {
         if self.state.lang != lang {
             self.state.lang = lang;
             self.state.persist();
-            let updated_sim = sim_model(&self.state.tactic, lang);
+            self.scout_ui.signings = None;
+            let updated_sim = sim_model(&self.state.match_tactic(), lang);
             self.animated_pitch.update(cx, |v, cx| {
                 v.lang = lang;
                 v.set_model(Some(updated_sim));
@@ -247,6 +248,7 @@ impl ArchitectApp {
                             if matched > 0 && matched * 2 >= n {
                                 // Same club as the loaded (e.g. live) squad: keep its players and
                                 // fill in what only the save has.
+                                this.scout_ui.signings = None;
                                 sync_animated_pitch(this, cx);
                                 this.state.set_toast(
                                     match lang {
@@ -288,6 +290,67 @@ impl ArchitectApp {
             });
         })
         .detach();
+    }
+
+    /// While `auto_save_poll` is on, re-reads the newest `.fm` save (via `spawn_read_save_now`)
+    /// once it is newer than the last one read and has stopped changing. Scans every 5 s off-thread.
+    pub fn start_save_poll(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut prev: Option<SaveInfo> = None;
+            let mut attempted = 0u64;
+            loop {
+                let Ok(dir) = this.update(cx, |this, _| this.save_poll_dir()) else {
+                    break;
+                };
+                if let Some(dir) = dir {
+                    let latest = cx
+                        .background_executor()
+                        .spawn(async move { latest_save(dir.as_deref()) })
+                        .await;
+                    let started = this.update(cx, |this, cx| {
+                        this.read_save_if_due(latest.as_ref(), prev.as_ref(), attempted, cx)
+                    });
+                    match started {
+                        Ok(Some(modified)) => attempted = modified,
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                    prev = latest;
+                } else {
+                    (prev, attempted) = (None, 0);
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// Save folder to poll (`Some(None)` = the default folders), or `None` while auto-poll is off.
+    fn save_poll_dir(&self) -> Option<Option<String>> {
+        let st = &self.state;
+        st.auto_save_poll
+            .then(|| non_empty(&st.custom_save_dir).map(str::to_string))
+    }
+
+    /// Starts a save read when `latest` is due (see `save_needs_reload`) and nothing else is
+    /// running. Returns the mtime it started reading.
+    fn read_save_if_due(
+        &mut self,
+        latest: Option<&SaveInfo>,
+        prev: Option<&SaveInfo>,
+        attempted: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let st = &self.state;
+        let save = latest.filter(|_| st.auto_save_poll && st.busy.is_none())?;
+        if !save_needs_reload(save, prev, st.last_save_mtime, attempted) {
+            return None;
+        }
+        let modified = save.modified;
+        self.spawn_read_save_now(cx);
+        Some(modified)
     }
 
     /// Non-blocking 24h background check to keep the cached `uvx` `fmsave` runner up to date.
@@ -460,6 +523,10 @@ impl ArchitectApp {
                         self.state.apply_theme(Some(window), cx);
                         self.settings_inputs.sync_from_state(self, window, cx);
                         self.training_ui.live_te = None;
+                        self.team_ui.clear_opponent_ui();
+                        self.scout_ui.signings = None;
+                        self.scout_ui.invalidate_cache();
+                        sync_animated_pitch(self, cx);
                         self.state.set_toast(msg, ToastKind::Success);
                     }
                     Err(err) => self.state.set_toast(err, ToastKind::Error),
@@ -929,6 +996,7 @@ fn main() {
             cx.new(|cx| {
                 let mut app = ArchitectApp::with_state(initial_state, window, cx);
                 app.start_bridge_status_poll(cx);
+                app.start_save_poll(cx);
                 app.start_fmsave_update_check(cx);
                 app
             })
@@ -947,8 +1015,8 @@ mod tests {
     use ta_core::Lang;
     use super::views::scout_focus::{self, Load, Preset};
     use ta_core::types::{
-        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ScoutDb, ScoutHid, ScoutPers, ScoutPlayer,
-        ScoutPosKey,
+        Attr, BridgeFocusArea, BridgeFocusItem, PosGroup, ReleaseClauses, ScoutDb, ScoutHid,
+        ScoutPers, ScoutPlayer, ScoutPosKey,
     };
 
     fn sample_scout_db() -> ScoutDb {
@@ -975,6 +1043,7 @@ mod tests {
             loan_from: String::new(),
             value: Some(1_000_000),
             wage: Some(5_000),
+            release: None,
             end: "2029-06-30".into(),
             status: "First Team".into(),
             foot: None,
@@ -988,10 +1057,16 @@ mod tests {
             pers: [0; ScoutPers::COUNT],
             hid: [0; ScoutHid::COUNT],
         };
+        let mut with_clause = player(2, 24, 130, 140, 1);
+        with_clause.release = Some(Box::new(ReleaseClauses {
+            general: Some(2_000_000),
+            domestic: Some(800_000),
+            ..ReleaseClauses::default()
+        }));
         ScoutDb {
             players: vec![
                 player(1, 17, 80, 160, 1),
-                player(2, 24, 130, 140, 1),
+                with_clause,
                 player(3, 19, 90, 170, 99),
             ],
             nations: [(1, "England".to_string())].into_iter().collect(),
@@ -1054,6 +1129,89 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{lang:?} {section:?} {team_tab:?} {tactic_tab:?}: {e}"));
                 }
             }
+            // Squad › Ability and contract with the "Sell candidates" chip on: a sell-now player
+            // with a falling-fee neighbour, and the column sorted by signal.
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |app, _| {
+                    let mut db = sample_scout_db();
+                    db.date = Some("2026-07-01".into());
+                    app.state.scout_db = Some(db);
+                    for (p, end) in app.state.squad.iter_mut().zip(["2029-06-30", "2027-06-30"]) {
+                        (p.age, p.ca, p.pa, p.end) =
+                            (Some(33.0), Some(140.0), Some(142.0), Some(end.into()));
+                        p.pos = vec!["MC".into()];
+                    }
+                    let levels: Vec<_> = app.state.squad[..2]
+                        .iter()
+                        .map(|p| {
+                            ta_core::planning::sell_signal(p, Some("2026-07-01"), None).map(|s| s.level)
+                        })
+                        .collect();
+                    assert_eq!(
+                        levels,
+                        [
+                            Some(ta_core::planning::SellLevel::SellNow),
+                            Some(ta_core::planning::SellLevel::Watch)
+                        ]
+                    );
+                    app.section = NavSection::Team;
+                    app.team_tab = TeamTab::Squad;
+                    app.team_ui.squad_mode = crate::views::team::SquadTableMode::Ability;
+                    app.team_ui.sell_only = true;
+                    app.team_ui.squad_sort = crate::views::team::SquadSortCol::Sell;
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    app.team_ui.sell_only = false;
+                    app.team_ui.squad_sort = crate::views::team::SquadSortCol::None;
+                    app.team_ui.squad_mode = crate::views::team::SquadTableMode::Roles;
+                    app.state.scout_db = None;
+                });
+            })
+            .unwrap_or_else(|e| panic!("{lang:?} squad sell candidates: {e}"));
+            // Opponent › next-match plan with one planned instruction and one ticked OI, then the
+            // Analyse banner it raises.
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |app, _| {
+                    let mut opp = app.state.squad.clone();
+                    for v in opp.iter_mut().flat_map(|p| p.a.values_mut()) {
+                        *v = 20.0;
+                    }
+                    app.state.set_opponent(opp, "Sample FC".into());
+                    let rep = ta_core::engine::insights::opponent_report(
+                        &app.state.tactic,
+                        &app.state.squad,
+                        &app.state.opponent,
+                        app.state.fit_mode,
+                        lang,
+                    );
+                    let item = rep.plan.first().expect("a stronger opponent yields a plan");
+                    let danger = rep
+                        .dangers
+                        .first()
+                        .expect("a stronger opponent has threats");
+                    let oi = ta_core::types::MatchPlan::oi_key(&danger.player_id, danger.ois[0]);
+                    let plan = app.state.plan_mut();
+                    plan.ti.insert(item.ti.to_string(), item.value);
+                    plan.ois_done.insert(oi);
+                    app.section = NavSection::Team;
+                    app.team_tab = TeamTab::Opponent;
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    app.section = NavSection::Tactic;
+                    app.tactic_tab = TacticTab::Analyse;
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert!(
+                        app.state.set_opponent(Vec::new(), String::new()),
+                        "the plan ends with the opponent"
+                    );
+                    assert!(app.state.active_plan().is_none());
+                });
+            })
+            .unwrap_or_else(|e| panic!("{lang:?} next-match plan: {e}"));
             // Apply-in-FM popup phases (state set directly: no bridge connection is opened).
             for phase in 0..3 {
                 cx.update_window(handle, |_, window, cx| {
@@ -1091,8 +1249,29 @@ mod tests {
                     if app.state.squad.is_empty() {
                         load_sample_squad(app, cx);
                     }
-                    app.state.scout_db = Some(sample_scout_db());
+                    let db = sample_scout_db();
+                    let date = db.date.clone();
+                    app.state.scout_db = Some(db);
                     app.section = NavSection::Scouting;
+                    app.scout_ui.db_changed(date.as_deref());
+                });
+                window.draw(cx).clear(cx);
+                // Release clause: filter on (my club known) and the profile of a player with one.
+                app.update(cx, |app, _| {
+                    app.state.my_club = "Club A".into();
+                    app.scout_ui.filter.exclude_mine = false;
+                    app.scout_ui.filter.clause_within_value = true;
+                    app.scout_ui.filter.age_min = Some(18);
+                    app.scout_ui.filter.pa_max = Some(180);
+                    app.scout_ui.filter.height_min = Some(175);
+                    app.scout_ui.open_player_id = Some("db2".into());
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    app.state.my_club.clear();
+                    app.scout_ui.filter = Default::default();
+                    app.scout_ui.open_player_id = None;
                     app.scout_ui.invalidate_cache();
                 });
                 window.draw(cx).clear(cx);
@@ -1139,6 +1318,162 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
                 app.update(cx, |app, _| app.scout_ui.focus_modal = None);
+                // Nation picked, club-country search typed, join chances shown in the table.
+                app.update(cx, |app, cx| {
+                    app.state.my_club = "Club A".into();
+                    app.scout_ui.filter = ta_core::types::ScoutFilter {
+                        nation: Some(1),
+                        exclude_mine: false,
+                        sort: ta_core::types::ScoutSort::Join,
+                        ..Default::default()
+                    };
+                    app.scout_ui.invalidate_cache();
+                    let inp = app.scout_ui.inputs.as_ref().expect("scouting inputs");
+                    inp.club_nation_q.update(cx, |s, cx| s.set_value("eng", window, cx));
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = &app.scout_ui.cached_matches;
+                    assert!(!m.is_empty() && m.iter().all(|m| m.join.is_some()));
+                });
+                // "Changes since": an older reading shows the ΔCA column (next to Join %),
+                // sorted by growth; clearing it drops the column and the sort.
+                app.update(cx, |app, _| {
+                    let mut old = app.state.scout_db.clone().expect("scout db");
+                    old.date = Some("2027-01-15".into());
+                    old.players.pop();
+                    for p in &mut old.players {
+                        p.ca = p.ca.map(|c| c - 5);
+                    }
+                    let snap = ta_core::planning::ScoutSnapshot::from_db(&old).expect("dated");
+                    app.scout_ui.snaps.dates = vec!["2027-01-15".into()];
+                    app.scout_ui.snaps.baseline = Some(ta_core::planning::ScoutBaseline::new(snap));
+                    app.scout_ui.filter = ta_core::types::ScoutFilter {
+                        exclude_mine: false,
+                        join_min: Some(1),
+                        sort: ta_core::types::ScoutSort::Growth,
+                        ..Default::default()
+                    };
+                    app.scout_ui.invalidate_cache();
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let m = &app.scout_ui.cached_matches;
+                    assert_eq!(m.iter().filter(|m| m.growth.is_none()).count(), 1);
+                    assert!(m.iter().filter_map(|m| m.growth).all(|g| g.ca == Some(5)));
+                    assert!(m[..m.len() - 1].iter().all(|m| m.growth.is_some()));
+                });
+                app.update(cx, |app, cx| crate::views::scout_snapshots::select(app, None, cx));
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert!(app.scout_ui.snaps.baseline.is_none());
+                    assert_ne!(app.scout_ui.filter.sort, ta_core::types::ScoutSort::Growth);
+                    assert!(app.scout_ui.cached_matches.iter().all(|m| m.growth.is_none()));
+                });
+                // Signings package: pre-filled from the save, built, nothing fitting, a typo,
+                // and a save without a budget.
+                {
+                    use crate::views::scout_signings;
+                    let saved = app.read(cx).state.scout_db.clone();
+                    app.update(cx, |app, cx| {
+                        app.state.my_club.clear();
+                        app.scout_ui.filter = Default::default();
+                        let db = app.state.scout_db.as_mut().expect("scout db");
+                        db.players.iter_mut().for_each(|p| p.attrs = [20; Attr::COUNT]);
+                        db.club_budget = Some(ta_core::types::ClubBudget {
+                            month: "2027-01-01".into(),
+                            transfer_remaining: Some(12_500_000),
+                            wage_budget: Some(400_000),
+                            wage_payroll: Some(350_000),
+                        });
+                        app.scout_ui.invalidate_cache();
+                        scout_signings::open(app, window, cx);
+                    });
+                    window.draw(cx).clear(cx);
+                    app.update(cx, scout_signings::build);
+                    window.draw(cx).clear(cx);
+                    app.update(cx, |app, _| {
+                        let (pkg, err) = scout_signings::outcome(app);
+                        let pkg = pkg.expect("package built from the prefilled budgets");
+                        assert!(err.is_none() && !pkg.signings.is_empty());
+                        assert!(pkg.total_cost() <= 12_500_000 && pkg.total_wage() <= 50_000);
+                    });
+                    let set = |app: &Entity<ArchitectApp>, text: &'static str, window: &mut Window, cx: &mut App| {
+                        app.update(cx, |app, cx| {
+                            let m = app.scout_ui.signings.as_ref().expect("modal");
+                            m.transfer.update(cx, |s, cx| s.set_value(text, window, cx));
+                            scout_signings::build(app, cx);
+                        });
+                    };
+                    set(&app, "0", window, cx);
+                    window.draw(cx).clear(cx);
+                    app.update(cx, |app, _| {
+                        let pkg = scout_signings::outcome(app).0.expect("built");
+                        assert!(pkg.signings.is_empty(), "players cost money, the budget is 0");
+                    });
+                    set(&app, "lots", window, cx);
+                    window.draw(cx).clear(cx);
+                    app.update(cx, |app, _| {
+                        let (pkg, err) = scout_signings::outcome(app);
+                        assert!(pkg.is_none() && err.is_some());
+                    });
+                    app.update(cx, |app, cx| {
+                        app.scout_ui.signings = None;
+                        app.state.scout_db.as_mut().expect("scout db").club_budget = None;
+                        scout_signings::open(app, window, cx);
+                    });
+                    window.draw(cx).clear(cx);
+                    app.update(cx, |app, _| {
+                        app.scout_ui.signings = None;
+                        app.state.scout_db = saved;
+                        app.scout_ui.invalidate_cache();
+                    });
+                    window.draw(cx).clear(cx);
+                }
+                // Numeric filter dropdown open: an out-of-range own value is refused with a
+                // message, a valid one applies and closes the dropdown.
+                use crate::views::scout_filters::{apply_custom, NumField};
+                use gpui_kit::{App, Entity, Window};
+                let type_own = |app: &Entity<ArchitectApp>, text: &'static str, window: &mut Window, cx: &mut App| {
+                    app.update(cx, |app, cx| {
+                        app.scout_ui.num_open = Some(NumField::AgeMax);
+                        let inp = app.scout_ui.inputs.as_ref().expect("scouting inputs");
+                        inp.custom_q.update(cx, |s, cx| s.set_value(text, window, cx));
+                        apply_custom(app, cx);
+                    });
+                };
+                type_own(&app, "200", window, cx);
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert!(app.scout_ui.num_err.is_some());
+                    assert_eq!(app.scout_ui.filter.age_max, None);
+                });
+                type_own(&app, "24", window, cx);
+                app.update(cx, |app, _| {
+                    assert_eq!(app.scout_ui.filter.age_max, Some(24));
+                    assert_eq!(app.scout_ui.num_open, None);
+                });
+                window.draw(cx).clear(cx);
+                // Player profile overlay (header with the copy-name button).
+                app.update(cx, |app, _| {
+                    if let Some(db) = app.state.scout_db.as_mut() {
+                        db.players[2].value = Some(500_000);
+                    }
+                    app.scout_ui.open_player_id = Some("db1".into());
+                });
+                window.draw(cx).clear(cx);
+                // The profile's similar players: both other strikers, the cheaper one flagged.
+                app.update(cx, |app, _| {
+                    let (key, rows) = app.scout_ui.similar.as_ref().expect("similar cached");
+                    assert_eq!(key, "db1");
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(rows.iter().filter(|s| s.cheaper).count(), 1);
+                    app.scout_ui.open_player_id = Some("db2".into());
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    assert_eq!(app.scout_ui.similar.as_ref().map(|(k, _)| k.as_str()), Some("db2"));
+                });
             })
             .unwrap_or_else(|e| panic!("{lang:?} scout focus modal: {e}"));
         }

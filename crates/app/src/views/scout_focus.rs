@@ -4,6 +4,7 @@
 //! the "My focuses" list run off-thread and report their steps and errors inside the modal.
 
 use crate::state::{BackendBridgeTransport, ToastKind};
+use crate::views::scout_nations::nation_label;
 use crate::views::scouting::build_scout_ctx;
 use crate::widgets::common::{
     head_font, modal_overlay, pal, truncate_graphemes, with_alpha, ToggleStyle, RADIUS,
@@ -22,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ta_core::engine::slot_score;
 use ta_core::live::fmbridge::FmbIds;
-use ta_core::planning::{scout_presets, weak_spots};
+use ta_core::planning::{id_counts, scout_presets, weak_spots};
 use ta_core::types::{
     BridgeFocusArea, BridgeFocusItem, BridgeFocusRequest, Lang, Player, PosGroup, ScoutDb,
     Tactic,
@@ -124,13 +125,6 @@ pub fn pitch_codes(t: &Tactic, only: Option<&[String]>, oop: bool) -> Vec<&'stat
 
 fn has_xi(app: &ArchitectApp) -> bool {
     !app.state.squad.is_empty() && app.state.tactic.slots.iter().any(|s| s.pid.is_some())
-}
-
-fn nation_label(nations: &HashMap<i32, String>, nid: i32, lang: Lang) -> String {
-    nations
-        .get(&nid)
-        .cloned()
-        .unwrap_or_else(|| format!("{} #{nid}", lang.pick("Nação", "Nation")))
 }
 
 fn clip_name(s: &str) -> String {
@@ -540,15 +534,8 @@ pub(crate) fn build_modal(
 ) -> Option<(u64, Vec<i32>)> {
     let db = app.state.scout_db.as_ref()?;
     let lang = app.state.lang;
-    let mut counts: HashMap<i32, usize> = HashMap::new();
-    for p in &db.players {
-        if let Some(n) = p.nat {
-            *counts.entry(n).or_insert(0) += 1;
-        }
-    }
-    let missing: Vec<i32> = counts.keys().copied().filter(|n| !db.nations.contains_key(n)).collect();
-    let mut db_nations: Vec<(i32, usize)> = counts.into_iter().collect();
-    db_nations.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let db_nations = id_counts(db.players.iter().filter_map(|p| p.nat));
+    let missing: Vec<i32> = db_nations.iter().map(|&(n, _)| n).filter(|n| !db.nations.contains_key(n)).collect();
     let results_nations = top_nations(db, &app.scout_ui.cached_matches);
 
     let nation_q = cx.new(|cx| {
@@ -599,14 +586,7 @@ pub(crate) fn build_modal(
 
 /// Top 10 nationalities among the matches, by fmsave `nation_id`, with counts.
 fn top_nations(db: &ScoutDb, matches: &[ta_core::types::ScoutMatch]) -> Vec<(i32, usize)> {
-    let mut counts: HashMap<i32, usize> = HashMap::new();
-    for m in matches {
-        if let Some(nat) = db.players.get(m.index).and_then(|p| p.nat) {
-            *counts.entry(nat).or_insert(0) += 1;
-        }
-    }
-    let mut top: Vec<(i32, usize)> = counts.into_iter().collect();
-    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut top = id_counts(matches.iter().filter_map(|m| db.players.get(m.index).and_then(|p| p.nat)));
     top.truncate(10);
     top
 }
@@ -1578,6 +1558,7 @@ pub fn render_focus_modal(
         );
 
     Some(modal_overlay(
+        "focus-modal",
         viewport,
         900.0,
         header,

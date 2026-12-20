@@ -138,6 +138,15 @@ impl BridgeClient {
                 {
                     return Err(RoundtripErr::Timeout);
                 }
+                // Windows reports a peer that closed with our command unread as a reset, not EOF.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    return Err(RoundtripErr::Closed);
+                }
                 Err(e) => return Err(RoundtripErr::Io(e.to_string())),
             };
             if n == 0 {
@@ -157,8 +166,9 @@ impl BridgeClient {
     }
 
     /// Sends one command line and returns the response line (without trailing `\r\n`).
-    /// Reconnects once only when safe: on a stale socket before sending, or on EOF for
-    /// read-only commands. Never retries timed-out commands (avoids double in-game writes).
+    /// Reconnects once only when safe: on a stale socket before sending, or on EOF (or a reset
+    /// by the peer) for read-only commands. Never retries timed-out commands (avoids double
+    /// in-game writes).
     pub fn call(&self, cmd: &str, timeout_ms: u64) -> Result<String, BridgeClientError> {
         validate_cmd(cmd)?;
         let mutating = is_mutating_cmd(cmd);
@@ -233,6 +243,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
 
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
             // Connection 1: answer 1 request, then close to simulate dropped socket.
             let (mut s1, _) = listener.accept().unwrap();
@@ -243,6 +254,7 @@ mod tests {
             s1.write_all(b"{\"ok\":true,\"pong\":1}\r\n").unwrap();
             drop(r1);
             drop(s1);
+            closed_tx.send(()).unwrap();
 
             // Connection 2: client auto-reconnects seamlessly.
             let (mut s2, _) = listener.accept().unwrap();
@@ -257,8 +269,8 @@ mod tests {
         let r1 = client.call("PING", 2000).unwrap();
         assert_eq!(r1, r#"{"ok":true,"pong":1}"#);
 
-        // Give the server a moment to drop s1 before second call exercises reconnect.
-        thread::sleep(Duration::from_millis(20));
+        // The second call must find s1 already closed and reconnect.
+        closed_rx.recv().unwrap();
         let r2 = client.call("VERSION", 2000).unwrap();
         assert_eq!(r2, r#"{"version":"0.4.2"}"#);
 

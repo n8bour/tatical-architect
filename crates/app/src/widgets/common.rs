@@ -3,10 +3,12 @@
 
 use crate::state::{BusyState, ToastKind, ToastState};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::rc::Rc;
 
 /// Fixed palette colors that the theme (`assets/themes/fm27.json`) has no slot for.
 /// Theme-dependent colors come from `cx.theme()`: `primary` (accent red), `secondary` (panel),
@@ -159,10 +161,36 @@ impl ToggleStyle for Button {
     }
 }
 
+/// Opens a menu of `items` (label, checked) from `button`; `on_pick(index)` runs on `entity`.
+pub fn select_menu_on<T: 'static>(
+    button: Button,
+    items: Vec<(SharedString, bool)>,
+    entity: &Entity<T>,
+    on_pick: impl Fn(usize, &mut T, &mut Context<T>) + 'static,
+) -> impl IntoElement {
+    let items = Rc::new(items);
+    let on_pick = Rc::new(on_pick);
+    let entity = entity.clone();
+    button.dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        menu = menu.scrollable(true).max_h(px(420.0)).min_w(px(220.0));
+        for (ix, (label, checked)) in items.iter().enumerate() {
+            let entity = entity.clone();
+            let on_pick = on_pick.clone();
+            menu = menu.item(PopupMenuItem::new(label.clone()).checked(*checked).on_click(
+                move |_, _, cx| {
+                    entity.update(cx, |this, cx| on_pick(ix, this, cx));
+                },
+            ));
+        }
+        menu
+    })
+}
+
 /// Window-level modal: dimmed backdrop (click calls `on_backdrop`) and a card up to `max_w`
 /// wide, capped to the viewport so it fits a 1000×680 window. `header` stays fixed; `body`
 /// scrolls when the card is taller than the window.
 pub fn modal_overlay(
+    id: &'static str,
     viewport: Size<Pixels>,
     max_w: f32,
     header: impl IntoElement,
@@ -174,7 +202,7 @@ pub fn modal_overlay(
     let card_w = (f32::from(viewport.width) - 32.0).clamp(320.0_f32.min(max_w), max_w);
     let card_h = (f32::from(viewport.height) - 32.0).max(240.0);
     let card = div()
-        .id("modal-card")
+        .id((id, 1usize))
         .v_flex()
         .w(px(card_w))
         .max_h(px(card_h))
@@ -186,11 +214,11 @@ pub fn modal_overlay(
         .shadow_lg()
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(header)
-        .child(div().id("modal-body").flex_1().min_h_0().overflow_y_scroll().child(body));
+        .child(div().id((id, 2usize)).flex_1().min_h_0().overflow_y_scroll().child(body));
     deferred(
         anchored().position(point(px(0.0), px(0.0))).child(
             div()
-                .id("modal-backdrop")
+                .id((id, 0usize))
                 .occlude()
                 .w(viewport.width)
                 .h(viewport.height)
@@ -1010,6 +1038,7 @@ where
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_xs()
                 .text_color(theme.foreground)
                 .child(toast.message.clone()),

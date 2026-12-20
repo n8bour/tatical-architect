@@ -2,7 +2,8 @@
 //! facts strip, attribute sheet, personality/hidden columns, position map, and score bars.
 
 use crate::widgets::common::{attr_color, head_font, modal_overlay, pal, with_alpha, RADIUS};
-use gpui_kit::component::{ActiveTheme, StyledExt};
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ta_core::data::attr_name;
@@ -29,13 +30,15 @@ pub const HID_ROWS: [(ScoutHid, &str, &str, bool); 5] = [
     (ScoutHid::Dirt, "Jogo sujo", "Dirtiness", true),
 ];
 
-/// Header band in the app bar color: name, two info lines, big number tiles, close button.
+/// Header band in the app bar color: name with a copy button, two info lines, big number
+/// tiles, close button.
 pub fn profile_header(
     name: String,
     line1: String,
     line2: String,
     stats: Vec<(&'static str, String, Option<String>)>,
     close: impl IntoElement,
+    lang: Lang,
 ) -> Div {
     let ink: Hsla = rgb(pal::BAR_INK).into();
     let ink_soft = with_alpha(ink, 0.75);
@@ -54,13 +57,26 @@ pub fn profile_header(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .font_family(head_font())
-                        .text_size(px(28.0))
-                        .line_height(px(30.0))
-                        .font_bold()
-                        .text_color(ink)
-                        .truncate()
-                        .child(name),
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_family(head_font())
+                                .text_size(px(28.0))
+                                .line_height(px(30.0))
+                                .font_bold()
+                                .text_color(ink)
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                        .child(
+                            Clipboard::new(SharedString::from(format!("profile-copy-name:{name}")))
+                                .small()
+                                .value(name)
+                                .tooltip(lang.pick("Copiar nome", "Copy name")),
+                        ),
                 )
                 .child(div().text_sm().font_semibold().text_color(ink).truncate().child(line1))
                 .child(div().text_xs().text_color(ink_soft).truncate().child(line2)),
@@ -458,6 +474,7 @@ pub fn profile_overlay(
     cx: &App,
 ) -> Deferred {
     modal_overlay(
+        "profile-modal",
         viewport,
         980.0,
         div().v_flex().child(header).child(facts),

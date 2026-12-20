@@ -1,24 +1,19 @@
+use super::match_plan::plan_panel;
+use super::opp_suggestions::{formations_panel, tweaks_panel, variants_panel};
 use super::*;
-use crate::state::{NavSection, TacticTab, ToastKind};
-use crate::widgets::common::{
-    badge_pill, collapsible_card, page_title,
-    pal, panel, panel_title,
-    BadgeTone, RADIUS,
-};
+use crate::widgets::common::{collapsible_card, page_title, pal, panel, panel_title, RADIUS};
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
-use ta_core::data::{
-    l, pt_terms, t, ti_by_key, ti_name, ti_opt_name, ti_val,
-};
+use ta_core::data::{l, t};
 use ta_core::engine::insights::opponent_report;
 use ta_core::types::Lang;
 
 
 pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
     let lang = app.state.lang;
-    let theme = cx.theme();
+    let theme = cx.theme().clone();
     let opp = &app.state.opponent;
     let squad = &app.state.squad;
     let tactic = &app.state.tactic;
@@ -191,8 +186,10 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
                         .small()
                         .label(l(lang, "Limpar adversário", "Clear opponent"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.opponent.clear();
-                            this.state.opponent_source.clear();
+                            if this.state.set_opponent(Vec::new(), String::new()) {
+                                sync_animated_pitch(this, cx);
+                            }
+                            this.team_ui.clear_opponent_ui();
                             this.state.persist();
                             cx.notify();
                         })),
@@ -304,235 +301,64 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
     // ------------------------------------------------------------------------
     // Right column: Adjustment Plan + Top 3 Dangers
     // ------------------------------------------------------------------------
-    let plan_items = rep.plan.clone();
-    let mut plan_body = div().v_flex().gap_2();
-    if !plan_items.is_empty() {
-        let all_plan = plan_items.clone();
-        plan_body = plan_body.child(
-            div()
-                .h_flex()
-                .flex_wrap()
-                .gap_2()
-                .pb_1()
-                .child(
-                    Button::new("opp-apply-all")
-                        .primary()
-                        .small()
-                        .label(l(lang, "Aplicar plano completo", "Apply full plan"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            for item in &all_plan {
-                                if let Some(def) = ti_by_key(item.ti) {
-                                    if item.value == def.def {
-                                        this.state.tactic.ti.remove(item.ti);
-                                    } else {
-                                        this.state.tactic.ti.insert(item.ti.to_string(), item.value);
-                                    }
-                                }
-                            }
-                            sync_animated_pitch(this, cx);
-                            this.state.persist();
-                            this.state.set_toast(
-                                this.state.lang.pick(
-                                    "Plano de jogo aplicado à tática.",
-                                    "Adjustment plan applied to tactic.",
-                                ),
-                                ToastKind::Success,
-                            );
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("opp-open-sim")
-                        .outline()
-                        .small()
-                        .label(l(lang, "▶ Ver em campo", "▶ View on pitch"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.section = NavSection::Tactic;
-                            this.tactic_tab = TacticTab::AnimatedPitch;
-                            cx.notify();
-                        })),
-                ),
-        );
-
-        for (pi, item) in plan_items.iter().enumerate() {
-            let applied = ti_val(tactic, item.ti) == item.value;
-            let ti_title = ti_by_key(item.ti)
-                .map(|def| {
-                    let opt = def.opts.get(item.value).copied().unwrap_or("");
-                    format!("{} → {}", ti_name(def, lang), ti_opt_name(opt, lang))
-                })
-                .unwrap_or_else(|| item.ti.to_string());
-            let ti_key = item.ti;
-            let ti_val_target = item.value;
-            let toast_title = ti_title.clone();
-
-            plan_body = plan_body.child(
-                div()
-                    .h_flex()
-                    .items_start()
-                    .gap_2()
-                    .p_2()
-                    .rounded(px(RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .child(badge_pill(
-                        if applied {
-                            "✓".to_string()
-                        } else {
-                            format!("{}", pi + 1)
-                        },
-                        if applied {
-                            BadgeTone::Good
-                        } else {
-                            BadgeTone::Info
-                        },
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(theme.foreground)
-                                    .child(ti_title),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(item.why.clone()),
-                            ),
-                    )
-                    .when(!applied, |d| {
-                        d.child(
-                            Button::new(("opp-apply-one", pi))
-                                .outline()
-                                .xsmall()
-                                .label(l(lang, "Aplicar", "Apply"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(def) = ti_by_key(ti_key) {
-                                        if ti_val_target == def.def {
-                                            this.state.tactic.ti.remove(ti_key);
-                                        } else {
-                                            this.state
-                                                .tactic
-                                                .ti
-                                                .insert(ti_key.to_string(), ti_val_target);
-                                        }
-                                    }
-                                    sync_animated_pitch(this, cx);
-                                    this.state.persist();
-                                    this.state.set_toast(toast_title.clone(), ToastKind::Success);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
-        }
-    } else {
-        plan_body = plan_body.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(l(
-                    lang,
-                    "Sem diferenças marcadas entre as equipas: mantenha o seu plano.",
-                    "No major gaps between the two squads: stick to your base plan.",
-                )),
-        );
-    }
-
-    // Top 3 Dangerous Players + OIs
-    let mut dangers_body = div().v_flex().gap_2();
-    for d in &rep.dangers {
-        let mut oi_row = div().h_flex().flex_wrap().gap_1();
-        for oi in &d.ois {
-            let lbl = match lang {
-                Lang::Pt => pt_terms(oi),
-                Lang::En => (*oi).to_string(),
-            };
-            oi_row = oi_row.child(badge_pill(lbl, BadgeTone::Warn, cx));
-        }
-        dangers_body = dangers_body.child(
-            div()
-                .h_flex()
-                .items_start()
-                .gap_2()
-                .p_2()
-                .rounded(px(RADIUS))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(badge_pill("!", BadgeTone::Crit, cx))
-                .child(
-                    div()
-                        .v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .text_color(theme.foreground)
-                                        .child(d.player_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(d.code.clone()),
-                                ),
-                        )
-                        .child(oi_row),
-                ),
-        );
-    }
-
+    let plan_body = plan_panel(app, &rep, cx);
     let plan_card = collapsible_card(
         "opp-card-plan",
-        l(lang, "Plano de jogo & ameaças", "Game plan & top threats"),
+        l(lang, "Plano do próximo jogo", "Next-match plan"),
         None,
         app.state.is_panel_collapsed("opp-plan"),
         cx.listener(|this, _, _, cx| {
             this.state.toggle_panel("opp-plan");
             cx.notify();
         }),
-        div()
-            .v_flex()
-            .gap_3()
-            .child(plan_body)
-            .child(
-                div()
-                    .v_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .child(l(
-                                lang,
-                                "Jogadores mais perigosos (OIs)",
-                                "Most dangerous players (OIs)",
-                            )),
-                    )
-                    .child(dangers_body),
-            ),
+        plan_body,
+        cx,
+    );
+
+    let tweaks_card = collapsible_card(
+        "opp-card-tweaks",
+        l(lang, "Ajustes táticos sugeridos", "Suggested tactical tweaks"),
+        None,
+        app.state.is_panel_collapsed("opp-tweaks"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-tweaks");
+            cx.notify();
+        }),
+        tweaks_panel(app, &rep, cx),
+        cx,
+    );
+
+    let formations_card = collapsible_card(
+        "opp-card-formations",
+        l(
+            lang,
+            "Formações recomendadas para este adversário",
+            "Recommended formations for this opponent",
+        ),
+        None,
+        app.state.is_panel_collapsed("opp-formations"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-formations");
+            cx.notify();
+        }),
+        formations_panel(app, &rep, cx),
+        cx,
+    );
+
+    let variants_card = collapsible_card(
+        "opp-card-variants",
+        l(
+            lang,
+            "Versões da tática para este adversário",
+            "Tactic versions for this opponent",
+        ),
+        None,
+        app.state.is_panel_collapsed("opp-variants"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-variants");
+            cx.notify();
+        }),
+        variants_panel(app, &rep, cx),
         cx,
     );
 
@@ -589,9 +415,19 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
                 .flex_wrap()
                 .items_start()
                 .gap_4()
-                .child(div().flex_1().min_w(px(320.0)).child(sectors_card))
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w(px(320.0))
+                        .gap_4()
+                        .child(sectors_card)
+                        .child(tweaks_card),
+                )
                 .child(div().flex_1().min_w(px(320.0)).child(plan_card)),
         )
+        .child(formations_card)
+        .child(variants_card)
         .child(xi_card)
 }
 

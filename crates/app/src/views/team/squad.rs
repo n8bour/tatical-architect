@@ -1,3 +1,4 @@
+use super::sell_peak::{sell_cell, sell_chip, Signals, SELL_COL_W};
 use super::*;
 use crate::widgets::common::{
     attr_color, empty_state_card, fmt_money, page_title, panel, score_pill, sort_header, with_alpha, RADIUS,
@@ -248,6 +249,9 @@ pub fn render_team_squad(
                                     s.pid = None;
                                 }
                                 this.team_ui.selected_player_id = None;
+                                this.team_ui.sell_only = false;
+                                this.scout_ui.signings = None;
+                                this.scout_ui.invalidate_cache();
                                 sync_animated_pitch(this, cx);
                                 this.state.persist();
                                 cx.notify();
@@ -334,6 +338,8 @@ pub fn render_team_squad(
         );
     }
 
+    pos_row = pos_row.child(sell_chip(ui.sell_only, lang, cx));
+
     let mode_row = div()
         .h_flex()
         .gap_1()
@@ -388,9 +394,13 @@ pub fn render_team_squad(
     // Filter + Sort Players
     // ------------------------------------------------------------------------
     let q = ui.search_query.trim().to_lowercase();
+    let signals = Signals::new(app);
     let mut filtered: Vec<&Player> = squad
         .iter()
         .filter(|p| {
+            if ui.sell_only && signals.get(p).is_none() {
+                return false;
+            }
             if let Some(g) = ui.pos_filter {
                 if !p.pos.iter().any(|tok| tok == g.code()) {
                     return false;
@@ -409,20 +419,25 @@ pub fn render_team_squad(
     let sort_col = ui.squad_sort;
     let sort_asc = ui.squad_sort_asc;
     if sort_col != SquadSortCol::None {
-        filtered.sort_by(|a, b| {
-            let ord = match sort_col {
-                SquadSortCol::None => std::cmp::Ordering::Equal,
-                SquadSortCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SquadSortCol::Age => cmp_opt(a.age, b.age),
-                SquadSortCol::Ca => cmp_opt(a.ca, b.ca),
-                SquadSortCol::Pa => cmp_opt(a.pa, b.pa),
-                SquadSortCol::Value => cmp_opt(a.value, b.value),
-                SquadSortCol::Wage => cmp_opt(a.wage, b.wage),
-                SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref()),
-                SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k)),
-                SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k)),
-            };
-            if sort_asc { ord } else { ord.reverse() }
+        filtered.sort_by(|a, b| match sort_col {
+            SquadSortCol::None => std::cmp::Ordering::Equal,
+            SquadSortCol::Sell => cmp_opt(signals.level(a), signals.level(b), sort_asc),
+            SquadSortCol::Name => {
+                let o = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+                if sort_asc {
+                    o
+                } else {
+                    o.reverse()
+                }
+            }
+            SquadSortCol::Age => cmp_opt(a.age, b.age, sort_asc),
+            SquadSortCol::Ca => cmp_opt(a.ca, b.ca, sort_asc),
+            SquadSortCol::Pa => cmp_opt(a.pa, b.pa, sort_asc),
+            SquadSortCol::Value => cmp_opt(a.value, b.value, sort_asc),
+            SquadSortCol::Wage => cmp_opt(a.wage, b.wage, sort_asc),
+            SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref(), sort_asc),
+            SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k), sort_asc),
+            SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k), sort_asc),
         });
     }
 
@@ -520,6 +535,12 @@ pub fn render_team_squad(
                     ("sq-h-end", 14),
                     l(lang, "Contrato", "Contract").into(),
                     SquadSortCol::ContractEnd,
+                    cx,
+                )))
+                .child(div().w(px(SELL_COL_W)).flex_shrink_0().child(sort_btn(
+                    ("sq-h-sell", 15),
+                    l(lang, "Venda", "Sell").into(),
+                    SquadSortCol::Sell,
                     cx,
                 )))
                 .child(
@@ -709,6 +730,7 @@ pub fn render_team_squad(
                             .text_color(theme.muted_foreground)
                             .child(p.end.clone().unwrap_or_else(|| "—".to_string())),
                     )
+                    .child(sell_cell(signals.get(p), &signals, ri, lang, cx))
                     .child(
                         div()
                             .flex_1()
@@ -893,6 +915,7 @@ pub(super) fn render_player_profile(
                 this.team_ui.selected_player_id = None;
                 cx.notify();
             })),
+        lang,
     );
 
     let facts = profile_facts(
@@ -980,11 +1003,13 @@ pub(super) fn render_player_profile(
     )
 }
 
-/// Orders present values before missing ones (incomparable values, e.g. NaN, count as equal).
-pub(super) fn cmp_opt<T: PartialOrd>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering {
+/// Orders present values ascending or descending, always before missing ones (incomparable
+/// values, e.g. NaN, count as equal).
+pub(super) fn cmp_opt<T: PartialOrd>(a: Option<T>, b: Option<T>, asc: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
-        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Some(x), Some(y)) if asc => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(Ordering::Equal),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,

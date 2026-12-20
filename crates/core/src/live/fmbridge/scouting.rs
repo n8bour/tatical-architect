@@ -267,10 +267,12 @@ impl<T: BridgeTransport> FmbClient<T> {
                 uniqs.push(u);
             }
         }
+        let fixture_key = fx.and_then(Self::ref_pairs_string);
         Ok(Some(BridgeNextOpponent {
             team: opp,
             name,
             uniqs,
+            fixture_key,
         }))
     }
 

@@ -1,8 +1,9 @@
 //! Full-save scouting database parser, derived heuristics, 30+ filter predicates,
-//! 11 presets, and squad enrichment.
+//! 13 presets, and squad enrichment.
 //! Ported 1:1 from `src/core/scouting.js` with a compact memory layout for 100k+ players.
 
 use crate::data::{attr_from_norm_header, l, norm_header, role_by_id, roles_for, slot_info};
+use super::release_clause::{clause_within_value, my_club_nation};
 use crate::engine::scoring::{pos_factor, role_score, slot_score, FitMode};
 use crate::types::{
     Attr, AttrLookup, BestGain, Foot, JoinLikelihood, Lang, LoanFilter, Phase, Player, PosGroup,
@@ -10,6 +11,7 @@ use crate::types::{
     ScoutPers, ScoutPlayer, ScoutPosKey, ScoutPreset, ScoutSort, Side, SortDir, Tactic,
     SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
+use super::snapshots::growth;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -601,6 +603,7 @@ impl RowReader {
                 .unwrap_or_default(),
             value: self.value.and_then(|c| Self::parse_i64(get(c))),
             wage: self.wage.and_then(|c| Self::parse_i64(get(c))),
+            release: None,
             end,
             status: self
                 .squad_status
@@ -712,6 +715,7 @@ pub fn parse_scout_db(
 
     Ok(ScoutDb {
         players,
+        club_budget: None,
         nations: HashMap::new(),
         date: None,
         date_guess: false,
@@ -1007,6 +1011,20 @@ fn is_fringe_status(status: &str) -> bool {
     .any(|kw| low.contains(kw))
 }
 
+/// `join_likelihood` score from which a player counts as interested in joining the user's club.
+pub const JOIN_INTERESTED: u8 = 70;
+
+/// How many times each id occurs (e.g. players per nation), most common first, ties by id.
+pub fn id_counts(ids: impl IntoIterator<Item = i32>) -> Vec<(i32, usize)> {
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for id in ids {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    let mut out: Vec<(i32, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
+}
+
 /// Estimated likelihood (0..=100) that a player would join the user's club.
 pub fn join_likelihood(
     p: &ScoutPlayer,
@@ -1212,6 +1230,10 @@ pub fn scout_filter(
     let q = f.q.trim().to_lowercase();
     let club_q = f.club.trim().to_lowercase();
     let mine = ctx.my_club.map(|s| s.to_lowercase());
+    let my_nat = f
+        .clause_within_value
+        .then(|| ctx.my_club.and_then(|c| my_club_nation(db, c)))
+        .flatten();
     let active_attrs: Vec<(Attr, u8)> = f
         .attrs
         .iter()
@@ -1286,6 +1308,9 @@ pub fn scout_filter(
             continue;
         }
         if f.free && !p.club.is_empty() {
+            continue;
+        }
+        if f.clause_within_value && !clause_within_value(p, my_nat, ctx.my_rep) {
             continue;
         }
         if let Some(max_rep) = f.club_rep_max {
@@ -1387,6 +1412,7 @@ pub fn scout_filter(
             role_score: None,
             gain: None,
             gain_slot: None,
+            growth: None,
         });
     }
 
@@ -1406,6 +1432,12 @@ pub fn scout_filter(
         }
         if let Some(min_jn) = f.join_min {
             matches.retain(|m| m.join.unwrap_or(0) >= min_jn);
+        }
+    }
+
+    if let Some(baseline) = ctx.baseline {
+        for m in &mut matches {
+            m.growth = growth(&db.players[m.index], baseline);
         }
     }
 
@@ -1498,6 +1530,11 @@ pub fn scout_filter(
             ScoutSort::Role => cmp_opt(x.role_score.map(i64::from), y.role_score.map(i64::from)),
             ScoutSort::Gain => cmp_opt(x.gain.map(i64::from), y.gain.map(i64::from)),
             ScoutSort::Join => cmp_opt(x.join.map(i64::from), y.join.map(i64::from)),
+            ScoutSort::Growth => {
+                let ca = |m: &ScoutMatch| m.growth.and_then(|g| g.ca).map(i64::from);
+                let pa = |m: &ScoutMatch| m.growth.and_then(|g| g.pa).map(i64::from);
+                cmp_opt(ca(x), ca(y)).then_with(|| cmp_opt(pa(x), pa(y)))
+            }
             ScoutSort::Name => cmp_str(&px.name, &py.name),
             ScoutSort::End => cmp_str(&px.end, &py.end),
         }
@@ -1507,7 +1544,7 @@ pub fn scout_filter(
 }
 
 // ============================================================================
-// 12 Predefined Scouting Presets
+// 13 Predefined Scouting Presets
 // ============================================================================
 
 pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
@@ -1605,7 +1642,7 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             )
             .to_string(),
             filter: ScoutFilter {
-                join_min: Some(70),
+                join_min: Some(JOIN_INTERESTED),
                 ca_min: Some(xi_ca.saturating_sub(10).max(60)),
                 sort: ScoutSort::Join,
                 ..d()
@@ -1760,6 +1797,26 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
                 det_min: Some(15),
                 pa_min: Some(120),
                 sort: ScoutSort::Pa,
+                ..d()
+            },
+            need_squad: false,
+            need_my_club: false,
+            weak_spot: false,
+        },
+        ScoutPreset {
+            key: "clause",
+            icon: "🔓",
+            name: l(lang, "Cláusula ≤ valor", "Release clause ≤ value").to_string(),
+            desc: l(
+                lang,
+                "Cláusula de rescisão igual ou inferior ao valor de mercado e CA perto do teu XI: pagas a cláusula e levas o jogador.",
+                "Release clause at most the market value and CA close to your XI: pay the clause and the player is yours.",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                clause_within_value: true,
+                ca_min: Some(xi_ca.saturating_sub(10).max(60)),
+                sort: ScoutSort::Ca,
                 ..d()
             },
             need_squad: false,

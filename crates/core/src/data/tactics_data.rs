@@ -563,12 +563,14 @@ pub fn ti_by_key(key: &str) -> Option<&'static TeamInstructionDef> {
     TEAM_INSTRUCTIONS.iter().find(|t| t.key == key)
 }
 
+/// Option index of team instruction `key` on `tactic` (its default when unset), clamped to the
+/// instruction's options so out-of-range persisted values can't index past them.
 pub fn ti_val(tactic: &Tactic, key: &str) -> usize {
-    tactic
-        .ti
-        .get(key)
-        .copied()
-        .unwrap_or_else(|| ti_by_key(key).map(|d| d.def).unwrap_or(0))
+    let set = tactic.ti.get(key).copied();
+    match ti_by_key(key) {
+        Some(d) => set.unwrap_or(d.def).min(d.opts.len() - 1),
+        None => set.unwrap_or(0),
+    }
 }
 
 pub fn ti_label(key: &str, val: usize) -> Option<&'static str> {

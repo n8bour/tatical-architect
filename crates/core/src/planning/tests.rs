@@ -6,10 +6,10 @@
     use crate::engine::synergy::synergy_report;
     use crate::types::{
         Attr, AttrLookup, Expectation, GameStateKind, GeneratorConfig, Lang, Mentality, Phase,
-        PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutFilter, ScoutHid, ScoutPers,
-        ScoutPlayer, ScoutPosKey, ScoutSort, Severity, SynergyPhase,
+        PosGroup, PosLevel, ScoutAttrFilter, ScoutContext, ScoutFilter, ScoutHid, ScoutMatch,
+        ScoutPers, ScoutPlayer, ScoutPosKey, ScoutSort, Severity, SynergyPhase,
     };
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -539,6 +539,7 @@
             bargain_value: None,
             my_rep: None,
             fit_mode: FitMode::Pure,
+            baseline: None,
         };
         for pr in scout_presets(&ctx, Lang::En) {
             let res = scout_filter(&db, &pr.filter, &ctx, Lang::En);
@@ -749,6 +750,99 @@
         assert!(!res.is_empty());
         assert!(res.iter().all(|m| m.join.unwrap_or(0) >= 70));
         assert!(res.windows(2).all(|w| w[0].join >= w[1].join));
+    }
+
+    // Scouting › Nationality / Club country pickers: each filters its own id, and the chip
+    // count (`id_counts`) equals the number of results the pick returns.
+    #[test]
+    fn nation_and_club_country_filters_match_their_counts() {
+        let mut db = parse_scout_db(&gen_scout_db_csv(300, 7), Lang::En, |_, _| {}).unwrap();
+        for (i, p) in db.players.iter_mut().enumerate() {
+            p.nat = Some(i as i32 % 3 + 1);
+            p.club_nat = Some(i as i32 % 5 + 10);
+        }
+        let ctx = ScoutContext::default();
+        type Key = fn(&ScoutPlayer) -> Option<i32>;
+        let nat: Key = |p| p.nat;
+        let club_nat: Key = |p| p.club_nat;
+        let cases = [
+            (ScoutFilter { nation: Some(2), ..ScoutFilter::default() }, nat, 2),
+            (ScoutFilter { league: Some(12), ..ScoutFilter::default() }, club_nat, 12),
+        ];
+        for (f, key, id) in cases {
+            let res = scout_filter(&db, &f, &ctx, Lang::En);
+            assert!(res.iter().all(|m| key(&db.players[m.index]) == Some(id)));
+            let counts = id_counts(db.players.iter().filter_map(key));
+            assert_eq!(counts.iter().find(|c| c.0 == id).map(|c| c.1), Some(res.len()));
+        }
+    }
+
+    // "Changes since": growth is matched by stable id (not row order or `id`), players missing
+    // from the baseline have none, and the Growth sort orders by ΔCA then ΔPA.
+    #[test]
+    fn growth_matches_by_stable_id_and_sorts_by_delta() {
+        let db = parse_scout_db(&gen_scout_db_csv(60, 5), Lang::En, |_, _| {}).unwrap();
+        let ids: HashSet<&str> = db.players.iter().map(stable_id).collect();
+        assert_eq!(ids.len(), db.players.len());
+
+        let mut old = db.clone();
+        old.date = Some("2027-01-15".into());
+        old.players.truncate(45);
+        for (i, p) in old.players.iter_mut().enumerate() {
+            p.id = format!("renumbered{i}");
+            p.ca = p.ca.map(|c| c.saturating_sub((i % 7) as u16));
+            p.pa = p.pa.map(|c| c.saturating_sub((i % 3) as u16));
+        }
+        old.players.reverse();
+        let base = ScoutBaseline::new(ScoutSnapshot::from_db(&old).unwrap());
+        assert_eq!(base.date, "2027-01-15");
+
+        let before: HashMap<&str, &ScoutPlayer> =
+            old.players.iter().map(|p| (stable_id(p), p)).collect();
+        for p in &db.players {
+            let g = growth(p, &base);
+            match before.get(stable_id(p)) {
+                Some(o) => {
+                    let g = g.expect("in baseline");
+                    assert_eq!(g.ca, Some(i32::from(p.ca.unwrap()) - i32::from(o.ca.unwrap())));
+                    assert_eq!(g.pa, Some(i32::from(p.pa.unwrap()) - i32::from(o.pa.unwrap())));
+                }
+                None => assert!(g.is_none()),
+            }
+        }
+
+        let ctx = ScoutContext { baseline: Some(&base), ..ScoutContext::default() };
+        let f = ScoutFilter { sort: ScoutSort::Growth, ..ScoutFilter::default() };
+        let res = scout_filter(&db, &f, &ctx, Lang::En);
+        assert_eq!(res.len(), db.players.len());
+        let key = |m: &ScoutMatch| m.growth.map(|g| (g.ca.unwrap(), g.pa.unwrap()));
+        let known = res.iter().take_while(|m| m.growth.is_some()).count();
+        assert_eq!(known, 45);
+        assert!(res[known..].iter().all(|m| m.growth.is_none()));
+        assert!(res[..known].windows(2).all(|w| key(&w[0]) >= key(&w[1])));
+        assert!(res[..known].iter().any(|m| key(m).unwrap().0 > 0));
+
+        let none = scout_filter(&db, &f, &ScoutContext::default(), Lang::En);
+        assert!(none.iter().all(|m| m.growth.is_none()));
+    }
+
+    // Snapshot payloads round-trip; foreign, truncated, and other-version bytes are rejected.
+    #[test]
+    fn snapshot_bytes_roundtrip_and_rejection() {
+        let mut db = parse_scout_db(&gen_scout_db_csv(10, 3), Lang::En, |_, _| {}).unwrap();
+        assert!(ScoutSnapshot::from_db(&db).is_none(), "no game date, no snapshot");
+        db.date = Some("2027-08-01".into());
+        let snap = ScoutSnapshot::from_db(&db).unwrap();
+        let bytes = snap.to_bytes().unwrap();
+        assert_eq!(ScoutSnapshot::from_bytes(&bytes).unwrap(), snap);
+        assert!(ScoutSnapshot::from_bytes(&bytes[..bytes.len() - 3]).is_err());
+        assert!(ScoutSnapshot::from_bytes(&bytes[..5]).is_err());
+        let mut bad = bytes.clone();
+        bad[0] ^= 0xff;
+        assert!(ScoutSnapshot::from_bytes(&bad).is_err());
+        let mut newer = bytes;
+        newer[4] = newer[4].wrapping_add(1);
+        assert!(ScoutSnapshot::from_bytes(&newer).is_err());
     }
 
     // Parity #25: enrich_from_scout enriches fmsave squads and leaves F9 CSVs untouched
@@ -1054,4 +1148,79 @@
         assert_eq!(sp1.pa, Some(155));
 
         assert_eq!(db.players[2], p2_before);
+    }
+
+    fn similar_db(specs: &[(PosGroup, u8, Option<i64>)]) -> crate::types::ScoutDb {
+        let mut db = parse_scout_db(&gen_scout_db_csv(1, 7), Lang::En, |_, _| {}).unwrap();
+        let tpl = db.players[0].clone();
+        db.players = specs
+            .iter()
+            .enumerate()
+            .map(|(i, &(group, level, value))| ScoutPlayer {
+                id: format!("p{i}"),
+                attrs: [level; Attr::COUNT],
+                pos_mask: group.bit(),
+                nat_pos_mask: group.bit() as u16,
+                value,
+                ..tpl.clone()
+            })
+            .collect();
+        db
+    }
+
+    #[test]
+    fn similar_players_ranks_identical_first_and_flags_cheaper() {
+        let db = similar_db(&[
+            (PosGroup::St, 12, Some(5_000_000)),
+            (PosGroup::St, 8, Some(1_000_000)),
+            (PosGroup::St, 12, Some(9_000_000)),
+            (PosGroup::St, 11, Some(2_000_000)),
+            (PosGroup::St, 11, None),
+        ]);
+        let sim = similar_players(&db, 0, 3);
+        let order: Vec<usize> = sim.iter().map(|s| s.index).collect();
+        assert_eq!(order, [2, 3, 4]);
+        assert_eq!(sim[0].score, 100);
+        assert!(sim[0].score > sim[1].score && sim[1].score >= sim[2].score);
+        assert_eq!(
+            sim.iter().map(|s| s.cheaper).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+    }
+
+    #[test]
+    fn similar_players_respects_position_groups_and_skips_self() {
+        let db = similar_db(&[
+            (PosGroup::Gk, 10, None),
+            (PosGroup::St, 10, None),
+            (PosGroup::Gk, 6, None),
+        ]);
+        let sim = similar_players(&db, 0, 10);
+        assert_eq!(sim.iter().map(|s| s.index).collect::<Vec<_>>(), [2]);
+        assert!(similar_players(&db, 1, 10).is_empty());
+        assert!(similar_players(&db, 0, 0).is_empty());
+        assert!(similar_players(&db, 99, 5).is_empty());
+    }
+
+    #[test]
+    fn similar_players_skips_candidates_with_unknown_attributes() {
+        let mut db = similar_db(&[
+            (PosGroup::Mc, 10, None),
+            (PosGroup::Mc, 10, None),
+            (PosGroup::Mc, 10, None),
+        ]);
+        db.players[1].attrs = [0; Attr::COUNT];
+        let sim = similar_players(&db, 0, 5);
+        assert_eq!(sim.iter().map(|s| s.index).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn similar_players_100k_is_fast() {
+        let db = parse_scout_db(&gen_scout_db_csv(100_000, 42), Lang::En, |_, _| {}).unwrap();
+        let t = Instant::now();
+        let sim = similar_players(&db, 1234, 5);
+        let ms = t.elapsed().as_millis();
+        assert_eq!(sim.len(), 5);
+        assert!(sim.windows(2).all(|w| w[0].score >= w[1].score));
+        assert!(ms < 1_000, "100k similar_players took {ms} ms");
     }

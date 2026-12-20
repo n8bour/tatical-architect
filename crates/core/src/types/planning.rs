@@ -1,4 +1,5 @@
 use super::*;
+use crate::planning::{Growth, ScoutBaseline};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -108,6 +109,8 @@ pub struct GeneratorConfig {
     pub use_synergy: bool,
     pub style: PlanStyle,
     pub fit_mode: FitMode,
+    /// Penalise wide players whose preferred foot doesn't suit the role's side (see `foot_factor`).
+    pub weak_foot_flanks: bool,
 }
 
 impl Default for GeneratorConfig {
@@ -121,6 +124,7 @@ impl Default for GeneratorConfig {
             use_synergy: true,
             style: PlanStyle::Auto,
             fit_mode: FitMode::Pure,
+            weak_foot_flanks: true,
         }
     }
 }
@@ -440,6 +444,16 @@ mod serde_attr_array {
     }
 }
 
+/// Minimum-fee release clauses of a player's contract, by who may trigger them.
+/// Relegation / non-promotion releases are conditional and not stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseClauses {
+    pub general: Option<i64>,
+    pub domestic: Option<i64>,
+    pub domestic_higher: Option<i64>,
+    pub foreign: Option<i64>,
+}
+
 /// Compact player record for full-save scouting databases (100k+ rows).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScoutPlayer {
@@ -465,6 +479,8 @@ pub struct ScoutPlayer {
     pub loan_from: String,
     pub value: Option<i64>,
     pub wage: Option<i64>,
+    /// Boxed: most players carry no release clause, so `None` stays one pointer wide.
+    pub release: Option<Box<ReleaseClauses>>,
     pub end: String,
     pub status: String,
     pub foot: Option<Foot>,
@@ -641,11 +657,34 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 1;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 3;
+
+/// The user's club's budgets in the latest month the save keeps for it, as stored (the game can
+/// display them in another currency). Weekly amounts are per week.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubBudget {
+    /// First day of the month the figures belong to (`YYYY-MM-DD`).
+    pub month: String,
+    /// What is left of the transfer budget; an overspent budget reads as 0.
+    pub transfer_remaining: Option<i64>,
+    /// The wage budget per week; `None` when the save holds no positive one.
+    pub wage_budget: Option<i64>,
+    /// The wages being paid per week.
+    pub wage_payroll: Option<i64>,
+}
+
+impl ClubBudget {
+    /// Weekly wage room left: the budget less the payroll (never negative).
+    pub fn wage_headroom(&self) -> Option<i64> {
+        Some(self.wage_budget?.saturating_sub(self.wage_payroll?).max(0))
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutDb {
     pub players: Vec<ScoutPlayer>,
+    /// `None` when the save export has no budget for the user's club.
+    pub club_budget: Option<ClubBudget>,
     pub nations: HashMap<i32, String>,
     pub date: Option<String>,
     pub date_guess: bool,
@@ -688,6 +727,8 @@ pub enum ScoutSort {
     Join,
     Name,
     End,
+    /// ΔCA (ties ΔPA) against the baseline reading in `ScoutContext::baseline`.
+    Growth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -723,6 +764,8 @@ pub struct ScoutFilter {
     pub value_max: Option<i64>,
     pub wage_max: Option<i64>,
     pub end_months: Option<u16>,
+    /// Only players whose release clause for my club is at most their value.
+    pub clause_within_value: bool,
     pub free: bool,
     pub exclude_mine: bool,
     pub loan: LoanFilter,
@@ -762,6 +805,7 @@ impl Default for ScoutFilter {
             value_max: None,
             wage_max: None,
             end_months: None,
+            clause_within_value: false,
             free: false,
             exclude_mine: true,
             loan: LoanFilter::Any,
@@ -795,6 +839,8 @@ pub struct ScoutContext<'a> {
     pub bargain_value: Option<i64>,
     pub my_rep: Option<i32>,
     pub fit_mode: FitMode,
+    /// Older reading of the same save to compare against ("Changes since").
+    pub baseline: Option<&'a ScoutBaseline>,
 }
 
 impl Default for ScoutContext<'_> {
@@ -809,6 +855,7 @@ impl Default for ScoutContext<'_> {
             bargain_value: None,
             my_rep: None,
             fit_mode: FitMode::Pure,
+            baseline: None,
         }
     }
 }
@@ -837,6 +884,8 @@ pub struct ScoutMatch {
     pub role_score: Option<u8>,
     pub gain: Option<i16>,
     pub gain_slot: Option<String>,
+    /// Change since `ScoutContext::baseline`; `None` without a baseline or for new players.
+    pub growth: Option<Growth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -868,5 +917,13 @@ pub struct ShortlistEntry {
     pub end: String,
     pub pos: Vec<String>,
     pub nat_pos: Vec<String>,
+}
+
+impl ShortlistEntry {
+    /// FM unique id for the shortlist set: a non-blank `uniq`, else a numeric `id`.
+    pub fn fm_uid(&self) -> Option<i64> {
+        let uniq = self.uniq.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        uniq.unwrap_or(&self.id).parse().ok()
+    }
 }
 
