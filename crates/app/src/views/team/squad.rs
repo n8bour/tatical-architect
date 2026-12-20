@@ -419,31 +419,25 @@ pub fn render_team_squad(
     let sort_col = ui.squad_sort;
     let sort_asc = ui.squad_sort_asc;
     if sort_col != SquadSortCol::None {
-        filtered.sort_by(|a, b| {
-            if sort_col == SquadSortCol::Sell {
-                return match (signals.level(a), signals.level(b)) {
-                    (Some(x), Some(y)) => {
-                        let o = x.cmp(&y);
-                        if sort_asc { o } else { o.reverse() }
-                    }
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                };
+        filtered.sort_by(|a, b| match sort_col {
+            SquadSortCol::None => std::cmp::Ordering::Equal,
+            SquadSortCol::Sell => cmp_opt(signals.level(a), signals.level(b), sort_asc),
+            SquadSortCol::Name => {
+                let o = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+                if sort_asc {
+                    o
+                } else {
+                    o.reverse()
+                }
             }
-            let ord = match sort_col {
-                SquadSortCol::None | SquadSortCol::Sell => std::cmp::Ordering::Equal,
-                SquadSortCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SquadSortCol::Age => cmp_opt(a.age, b.age),
-                SquadSortCol::Ca => cmp_opt(a.ca, b.ca),
-                SquadSortCol::Pa => cmp_opt(a.pa, b.pa),
-                SquadSortCol::Value => cmp_opt(a.value, b.value),
-                SquadSortCol::Wage => cmp_opt(a.wage, b.wage),
-                SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref()),
-                SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k)),
-                SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k)),
-            };
-            if sort_asc { ord } else { ord.reverse() }
+            SquadSortCol::Age => cmp_opt(a.age, b.age, sort_asc),
+            SquadSortCol::Ca => cmp_opt(a.ca, b.ca, sort_asc),
+            SquadSortCol::Pa => cmp_opt(a.pa, b.pa, sort_asc),
+            SquadSortCol::Value => cmp_opt(a.value, b.value, sort_asc),
+            SquadSortCol::Wage => cmp_opt(a.wage, b.wage, sort_asc),
+            SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref(), sort_asc),
+            SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k), sort_asc),
+            SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k), sort_asc),
         });
     }
 
@@ -1009,11 +1003,13 @@ pub(super) fn render_player_profile(
     )
 }
 
-/// Orders present values before missing ones (incomparable values, e.g. NaN, count as equal).
-pub(super) fn cmp_opt<T: PartialOrd>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering {
+/// Orders present values ascending or descending, always before missing ones (incomparable
+/// values, e.g. NaN, count as equal).
+pub(super) fn cmp_opt<T: PartialOrd>(a: Option<T>, b: Option<T>, asc: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
-        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Some(x), Some(y)) if asc => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(Ordering::Equal),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,

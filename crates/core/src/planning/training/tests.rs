@@ -884,11 +884,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             weekday_mon0(y, m, d) == 5
         }));
 
-        let (_, missing) = suggest_friendly_days(&scan, 8, 10);
-        assert!(
-            missing > 0,
-            "eight friendlies 10 days apart cannot fit before the league"
-        );
+        // Eight friendlies 10 days apart cannot fit before the league: place the two that do.
+        let (days, missing) = suggest_friendly_days(&scan, 8, 10);
+        assert_eq!((days.len(), missing), (2, 6), "{days:?}");
 
         // An imminent competitive match (within LEAD_DAYS) means the season has started: do not
         // skip past it and suggest friendlies between later fixtures.

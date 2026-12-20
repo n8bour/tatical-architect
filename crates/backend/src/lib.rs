@@ -25,7 +25,7 @@ pub use plugin::{
 };
 pub use save::{
     auto_update_fmsave_if_due, export_save, export_save_db, fmsave_update_due, latest_save,
-    read_scout_db_bin_cache, save_dirs, scout_db_cache_key, update_fmsave,
+    read_scout_db_bin_cache, save_dirs, save_needs_reload, scout_db_cache_key, update_fmsave,
     write_scout_db_bin_cache, SaveDb, SaveExport, SaveInfo,
 };
 pub use snapshots::{

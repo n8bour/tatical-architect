@@ -109,6 +109,8 @@ pub struct GeneratorConfig {
     pub use_synergy: bool,
     pub style: PlanStyle,
     pub fit_mode: FitMode,
+    /// Penalise wide players whose preferred foot doesn't suit the role's side (see `foot_factor`).
+    pub weak_foot_flanks: bool,
 }
 
 impl Default for GeneratorConfig {
@@ -122,6 +124,7 @@ impl Default for GeneratorConfig {
             use_synergy: true,
             style: PlanStyle::Auto,
             fit_mode: FitMode::Pure,
+            weak_foot_flanks: true,
         }
     }
 }
@@ -914,5 +917,13 @@ pub struct ShortlistEntry {
     pub end: String,
     pub pos: Vec<String>,
     pub nat_pos: Vec<String>,
+}
+
+impl ShortlistEntry {
+    /// FM unique id for the shortlist set: a non-blank `uniq`, else a numeric `id`.
+    pub fn fm_uid(&self) -> Option<i64> {
+        let uniq = self.uniq.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        uniq.unwrap_or(&self.id).parse().ok()
+    }
 }
 

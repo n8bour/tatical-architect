@@ -750,7 +750,7 @@ pub fn parse_squad(text: &str, lang: Lang) -> ParsedSquad {
                 HeaderKey::Age => p.age = parse_attr_value(v),
                 HeaderKey::Attr(attr) => {
                     if let Some(n) = parse_attr_value(v) {
-                        p.a.insert(*attr, n);
+                        p.a.insert(*attr, n.clamp(1.0, 20.0));
                     }
                 }
             }

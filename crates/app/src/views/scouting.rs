@@ -3,7 +3,7 @@
 //! Results vs Shortlist tabs, sortable paginated table, CSV export, Player Profile
 //! overlay modal, Shortlist -> FM push, and the Scout in FM entry point (`scout_focus`).
 
-use crate::state::{non_empty, BackendBridgeTransport, ToastKind};
+use crate::state::{non_empty, AppState, BackendBridgeTransport, ToastKind};
 use crate::widgets::common::{
     collapsible_card, empty_state_card, fmt_money, head_font, page_title, pal,
     panel, score_color, sort_header, truncate_graphemes,
@@ -366,6 +366,18 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
         fit_mode: app.state.fit_mode,
         baseline: app.scout_ui.snaps.baseline.as_ref(),
     }
+}
+
+/// Removes the entry with `id` from the shortlist, with its FM unique id. Returns whether it was there.
+fn unstar(state: &mut AppState, id: &str) -> bool {
+    let Some(pos) = state.shortlist_entries.iter().position(|x| x.id == id) else {
+        return false;
+    };
+    let e = state.shortlist_entries.remove(pos);
+    if let Some(uid) = e.fm_uid() {
+        state.shortlist.remove(&uid);
+    }
+    true
 }
 
 fn to_shortlist_entry(p: &ScoutPlayer) -> ShortlistEntry {
@@ -1496,10 +1508,7 @@ pub fn render_scouting(
                                 .xsmall()
                                 .label("★")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.shortlist_entries.retain(|x| x.id != pid_star);
-                                    if let Ok(uid) = pid_star.parse::<i64>() {
-                                        this.state.shortlist.remove(&uid);
-                                    }
+                                    unstar(&mut this.state, &pid_star);
                                     this.state.persist();
                                     cx.notify();
                                 })),
@@ -1553,23 +1562,8 @@ pub fn render_scouting(
                                 .xsmall()
                                 .label(if starred { "★" } else { "☆" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(pos) = this
-                                        .state
-                                        .shortlist_entries
-                                        .iter()
-                                        .position(|x| x.id == pid_star)
-                                    {
-                                        this.state.shortlist_entries.remove(pos);
-                                        if let Ok(uid) = pid_star.parse::<i64>() {
-                                            this.state.shortlist.remove(&uid);
-                                        }
-                                    } else {
-                                        if let Ok(uid) = entry_star
-                                            .uniq
-                                            .as_deref()
-                                            .unwrap_or(&entry_star.id)
-                                            .parse::<i64>()
-                                        {
+                                    if !unstar(&mut this.state, &pid_star) {
+                                        if let Some(uid) = entry_star.fm_uid() {
                                             this.state.shortlist.insert(uid);
                                         }
                                         this.state.shortlist_entries.push(entry_star.clone());

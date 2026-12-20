@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 /// O(n^2 * m) Hungarian algorithm for minimum-cost rectangular assignment.
 ///
 /// Pads virtual columns with `1e12` when `n > cols` or when rows have differing
-/// lengths so it never panics or loops; unmatched rows receive column indices
+/// lengths, and treats NaN as `1e12` and clamps costs to `±1e12`, so it never
+/// panics or loops; unmatched rows receive column indices
 /// `>= original_cols`. Returns an empty `Vec` when `cost` is empty or has no
 /// columns (`cols == 0`), otherwise returns a vector of length `n` where `res[i]`
 /// is the column assigned to row `i`.
@@ -45,7 +46,10 @@ pub fn hungarian(cost: &[Vec<f64>]) -> Vec<usize> {
 
             for j in 1..=m {
                 if !used[j] {
-                    let cell = cost[i0 - 1].get(j - 1).copied().unwrap_or(VIRTUAL_COST);
+                    let cell = match cost[i0 - 1].get(j - 1) {
+                        Some(&c) if !c.is_nan() => c.clamp(-VIRTUAL_COST, VIRTUAL_COST),
+                        _ => VIRTUAL_COST,
+                    };
                     let cur = cell - u[i0] - v[j];
                     if cur < minv[j] {
                         minv[j] = cur;
@@ -312,6 +316,19 @@ mod tests {
         assert_eq!(rasg[0], 0);
         assert_eq!(rasg[1], 1);
         assert!(rasg[2] >= 2);
+    }
+
+    #[test]
+    fn hungarian_terminates_on_non_finite_costs() {
+        let cost = vec![
+            vec![f64::NAN, 1.0],
+            vec![f64::INFINITY, f64::NAN],
+            vec![2.0, 5.0],
+        ];
+        let asg = hungarian(&cost);
+        assert_eq!(asg[0], 1);
+        assert_eq!(asg[2], 0);
+        assert!(asg[1] >= 2);
     }
 
     #[test]
