@@ -28,6 +28,7 @@ use ta_core::types::{
 mod best_xi;
 mod ingest;
 mod match_plan;
+mod opp_suggestions;
 mod opponent;
 mod sell_peak;
 mod squad;

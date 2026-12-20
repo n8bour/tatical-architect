@@ -1,4 +1,5 @@
 use super::match_plan::plan_panel;
+use super::opp_suggestions::{formations_panel, tweaks_panel, variants_panel};
 use super::*;
 use crate::widgets::common::{collapsible_card, page_title, pal, panel, panel_title, RADIUS};
 use crate::ArchitectApp;
@@ -314,6 +315,53 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
         cx,
     );
 
+    let tweaks_card = collapsible_card(
+        "opp-card-tweaks",
+        l(lang, "Ajustes táticos sugeridos", "Suggested tactical tweaks"),
+        None,
+        app.state.is_panel_collapsed("opp-tweaks"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-tweaks");
+            cx.notify();
+        }),
+        tweaks_panel(app, &rep, cx),
+        cx,
+    );
+
+    let formations_card = collapsible_card(
+        "opp-card-formations",
+        l(
+            lang,
+            "Formações recomendadas para este adversário",
+            "Recommended formations for this opponent",
+        ),
+        None,
+        app.state.is_panel_collapsed("opp-formations"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-formations");
+            cx.notify();
+        }),
+        formations_panel(app, &rep, cx),
+        cx,
+    );
+
+    let variants_card = collapsible_card(
+        "opp-card-variants",
+        l(
+            lang,
+            "Versões da tática para este adversário",
+            "Tactic versions for this opponent",
+        ),
+        None,
+        app.state.is_panel_collapsed("opp-variants"),
+        cx.listener(|this, _, _, cx| {
+            this.state.toggle_panel("opp-variants");
+            cx.notify();
+        }),
+        variants_panel(app, &rep, cx),
+        cx,
+    );
+
     // Probable XI strip
     let mut xi_chips = div().h_flex().flex_wrap().gap_2();
     for m in &rep.them {
@@ -367,9 +415,19 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
                 .flex_wrap()
                 .items_start()
                 .gap_4()
-                .child(div().flex_1().min_w(px(320.0)).child(sectors_card))
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w(px(320.0))
+                        .gap_4()
+                        .child(sectors_card)
+                        .child(tweaks_card),
+                )
                 .child(div().flex_1().min_w(px(320.0)).child(plan_card)),
         )
+        .child(formations_card)
+        .child(variants_card)
         .child(xi_card)
 }
 
