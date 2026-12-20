@@ -996,12 +996,17 @@ fn reach_likelihood_core(
 }
 
 fn is_fringe_status(status: &str) -> bool {
-    let low = status.to_lowercase();
+    let low = status.to_lowercase().replace('_', " ");
     [
         "backup",
         "not needed",
         "surplus",
         "rotation",
+        "fringe",
+        "squad player",
+        "impact sub",
+        "cup goalkeeper",
+        "b team",
         "youngster",
         "emergency",
         "reserve",
@@ -1035,11 +1040,15 @@ pub fn join_likelihood(
     let mut s = 50.0f64;
     let mut why = Vec::new();
     if p.club.is_empty() {
-        s += 18.0;
+        s += 22.0;
         why.push(l(lang, "sem clube", "no club").to_string());
     } else if let Some(cr) = p.club_rep {
         let d = (my_rep - cr as f64) / 1000.0;
-        s += (d * 9.0).clamp(-30.0, 22.0);
+        s += if d >= 0.0 {
+            (d * 12.0).min(26.0)
+        } else {
+            (d * 10.0).max(-35.0)
+        };
         if d >= 0.5 {
             why.push(
                 l(
@@ -1064,7 +1073,7 @@ pub fn join_likelihood(
     }
     if let Some(rep) = p.rep {
         if (rep as f64) > my_rep {
-            s -= ((rep as f64 - my_rep) / 1000.0 * 10.0).min(30.0);
+            s -= ((rep as f64 - my_rep) / 1000.0 * 12.0).min(35.0);
             why.push(
                 l(
                     lang,
@@ -1529,7 +1538,8 @@ pub fn scout_filter(
             ScoutSort::Likely => cmp_opt(x.likely.map(i64::from), y.likely.map(i64::from)),
             ScoutSort::Role => cmp_opt(x.role_score.map(i64::from), y.role_score.map(i64::from)),
             ScoutSort::Gain => cmp_opt(x.gain.map(i64::from), y.gain.map(i64::from)),
-            ScoutSort::Join => cmp_opt(x.join.map(i64::from), y.join.map(i64::from)),
+            ScoutSort::Join => cmp_opt(x.join.map(i64::from), y.join.map(i64::from))
+                .then_with(|| py.ca.unwrap_or(0).cmp(&px.ca.unwrap_or(0))),
             ScoutSort::Growth => {
                 let ca = |m: &ScoutMatch| m.growth.and_then(|g| g.ca).map(i64::from);
                 let pa = |m: &ScoutMatch| m.growth.and_then(|g| g.pa).map(i64::from);

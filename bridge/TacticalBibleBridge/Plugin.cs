@@ -54,7 +54,7 @@ namespace TacticalBibleBridge
     public partial class Plugin : BasePlugin
     {
         public const string Guid = "fm27.tacticalbible.bridge";
-        public const string Version = "0.4.5";
+        public const string Version = "0.4.6";
         public const int Port = 27029;
         const uint KeySession = 1198877028;
 
@@ -303,7 +303,12 @@ namespace TacticalBibleBridge
                 Il2CppSystem.Type t = null;
                 try { var mt = System.Type.GetType(type + ", FM.UI"); if (mt != null) t = Il2CppType.From(mt); } catch { }
                 t ??= Il2CppSystem.Type.GetType(type + ", FM.UI") ?? throw new Exception("type not found: " + type);
-                r = Il2CppSystem.Activator.CreateInstance(t).Cast<InteropReference>();
+                // Some FM.UI references (e.g. SearchReference) have a private parameterless .ctor;
+                // fall back to GetUninitializedObject if no default .ctor is available at all.
+                Il2CppSystem.Object inst;
+                try { inst = Il2CppSystem.Activator.CreateInstance(t, true); }
+                catch { inst = Il2CppSystem.Runtime.Serialization.FormatterServices.GetUninitializedObject(t); }
+                r = inst.Cast<InteropReference>();
             }
             // id hash computed by the game's own constructor, copied into the object of the right type
             var tmp = new InteropReference(list);

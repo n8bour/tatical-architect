@@ -168,6 +168,7 @@ use std::collections::HashMap;
         let db = ScoutDb {
             players: vec![sp.clone()],
             club_budget: Some(ClubBudget {
+                club_uid: Some(7),
                 month: "2027-01-01".into(),
                 transfer_remaining: Some(5),
                 wage_budget: None,

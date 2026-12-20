@@ -604,6 +604,7 @@ pub fn parse_club_budget(text: &str) -> Option<ClubBudget> {
     }
     let money = |name: &str| cell(name)?.parse::<i64>().ok();
     Some(ClubBudget {
+        club_uid: money("club_uid"),
         month: month.to_string(),
         transfer_remaining: money("transfer_budget_remaining").map(|v| v.max(0)),
         wage_budget: money("wage_budget_weekly").filter(|&v| v > 0),
