@@ -97,7 +97,7 @@ impl ArchitectApp {
             cx,
         );
         let lang = state.lang;
-        let initial_sim = sim_model(&state.tactic, lang);
+        let initial_sim = sim_model(&state.match_tactic(), lang);
         let initial_squad = state.squad.clone();
         let animated_pitch = cx.new(|_| {
             let mut v = AnimatedPitchView::new(lang);
@@ -140,7 +140,8 @@ impl ArchitectApp {
         if self.state.lang != lang {
             self.state.lang = lang;
             self.state.persist();
-            let updated_sim = sim_model(&self.state.tactic, lang);
+            self.scout_ui.signings = None;
+            let updated_sim = sim_model(&self.state.match_tactic(), lang);
             self.animated_pitch.update(cx, |v, cx| {
                 v.lang = lang;
                 v.set_model(Some(updated_sim));
@@ -247,6 +248,7 @@ impl ArchitectApp {
                             if matched > 0 && matched * 2 >= n {
                                 // Same club as the loaded (e.g. live) squad: keep its players and
                                 // fill in what only the save has.
+                                this.scout_ui.signings = None;
                                 sync_animated_pitch(this, cx);
                                 this.state.set_toast(
                                     match lang {
@@ -460,6 +462,10 @@ impl ArchitectApp {
                         self.state.apply_theme(Some(window), cx);
                         self.settings_inputs.sync_from_state(self, window, cx);
                         self.training_ui.live_te = None;
+                        self.team_ui.clear_opponent_ui();
+                        self.scout_ui.signings = None;
+                        self.scout_ui.invalidate_cache();
+                        sync_animated_pitch(self, cx);
                         self.state.set_toast(msg, ToastKind::Success);
                     }
                     Err(err) => self.state.set_toast(err, ToastKind::Error),
@@ -1181,9 +1187,11 @@ mod tests {
                     if app.state.squad.is_empty() {
                         load_sample_squad(app, cx);
                     }
-                    app.state.scout_db = Some(sample_scout_db());
+                    let db = sample_scout_db();
+                    let date = db.date.clone();
+                    app.state.scout_db = Some(db);
                     app.section = NavSection::Scouting;
-                    app.scout_ui.db_changed();
+                    app.scout_ui.db_changed(date.as_deref());
                 });
                 window.draw(cx).clear(cx);
                 // Release clause: filter on (my club known) and the profile of a player with one.

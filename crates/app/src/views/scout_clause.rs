@@ -32,8 +32,12 @@ pub fn clause_fact(
     ctx: &ScoutContext<'_>,
     lang: Lang,
 ) -> (&'static str, String) {
-    let my_nat = ctx.my_club.and_then(|club| my_club_nation(db, club));
-    let fee = applicable_clause(p, my_nat, ctx.my_rep);
+    let fee = if p.release.is_some() {
+        let my_nat = ctx.my_club.and_then(|club| my_club_nation(db, club));
+        applicable_clause(p, my_nat, ctx.my_rep)
+    } else {
+        None
+    };
     (
         lang.pick("Cláusula", "Release clause"),
         fmt_money(fee.map(|v| v as f64)),

@@ -1558,6 +1558,7 @@ pub fn render_focus_modal(
         );
 
     Some(modal_overlay(
+        "focus-modal",
         viewport,
         900.0,
         header,

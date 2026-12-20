@@ -6,7 +6,7 @@ use crate::views::fm_bridge_ui::bridge_ready;
 use crate::views::scouting::ScoutingInputs;
 use crate::widgets::common::ToggleStyle;
 use crate::ArchitectApp;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -115,6 +115,7 @@ pub fn prepare(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
         return;
     }
     ui.names_tried = true;
+    ui.names_err = false;
     let mut unnamed: Vec<i32> = counts.unnamed(&db.nations).collect();
     if unnamed.is_empty() {
         return;
@@ -122,6 +123,8 @@ pub fn prepare(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     unnamed.sort_unstable();
     unnamed.dedup();
     ui.names_loading = true;
+    ui.names_gen = ui.names_gen.wrapping_add(1);
+    let gen = ui.names_gen;
     let lang = app.state.lang;
     cx.spawn(async move |this, cx| {
         let names = cx
@@ -129,9 +132,19 @@ pub fn prepare(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
             .spawn(async move { BackendBridgeTransport::client(lang).nation_names(&unnamed) })
             .await;
         let _ = this.update(cx, |this, cx| {
+            if this.scout_ui.names_gen != gen {
+                return;
+            }
             this.scout_ui.names_loading = false;
-            if let (Ok(names), Some(db)) = (names, &mut this.state.scout_db) {
-                db.nations.extend(names);
+            match (names, &mut this.state.scout_db) {
+                (Ok(names), Some(db)) => {
+                    db.nations.extend(names);
+                    this.scout_ui.names_err = false;
+                }
+                (Err(_), _) => {
+                    this.scout_ui.names_err = true;
+                }
+                _ => {}
             }
             cx.notify();
         });
@@ -210,30 +223,63 @@ pub fn nation_picker(
         })
 }
 
-/// Why some nations show as "Nation #id": names are being read, or FM is not connected.
-pub fn names_hint(app: &ArchitectApp, cx: &App) -> Option<Div> {
+/// Why some nations show as "Nation #id": names are being read, a fetch failed, or FM is not connected.
+pub fn names_hint(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> Option<Div> {
     let lang = app.state.lang;
-    let text = if app.scout_ui.names_loading {
-        lang.pick(
-            "A ler nomes de nações do FM…",
-            "Reading nation names from FM…",
-        )
-    } else {
-        let db = app.state.scout_db.as_ref()?;
-        let counts = app.scout_ui.nation_counts.as_ref()?;
-        if bridge_ready(&app.state.bridge_status) || counts.unnamed(&db.nations).next().is_none() {
-            return None;
-        }
-        lang.pick(
-            "Abre o FM com o plugin Bridge para ver os nomes das nações.",
-            "Open FM with the Bridge plugin to see nation names.",
-        )
-    };
+    if app.scout_ui.names_loading {
+        return Some(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(lang.pick(
+                    "A ler nomes de nações do FM…",
+                    "Reading nation names from FM…",
+                )),
+        );
+    }
+    let db = app.state.scout_db.as_ref()?;
+    let counts = app.scout_ui.nation_counts.as_ref()?;
+    counts.unnamed(&db.nations).next()?;
+    if app.scout_ui.names_err && bridge_ready(&app.state.bridge_status) {
+        return Some(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(lang.pick(
+                            "Falha ao ler nomes das nações do FM.",
+                            "Failed to read nation names from FM.",
+                        )),
+                )
+                .child(
+                    Button::new("sf-nat-retry")
+                        .ghost()
+                        .xsmall()
+                        .label(lang.pick("Tentar novamente", "Retry"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scout_ui.names_tried = false;
+                            this.scout_ui.names_err = false;
+                            prepare(this, cx);
+                            cx.notify();
+                        })),
+                ),
+        );
+    }
+    if bridge_ready(&app.state.bridge_status) {
+        return None;
+    }
     Some(
         div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(text),
+            .child(lang.pick(
+                "Abre o FM com o plugin Bridge para ver os nomes das nações.",
+                "Open FM with the Bridge plugin to see nation names.",
+            )),
     )
 }
 
@@ -244,6 +290,7 @@ fn pick(
     cx: &mut Context<ArchitectApp>,
 ) {
     *field.slot(&mut app.scout_ui.filter) = nid;
+    app.scout_ui.preset.clear();
     app.scout_ui.page = 0;
     app.scout_ui.invalidate_cache();
     cx.notify();

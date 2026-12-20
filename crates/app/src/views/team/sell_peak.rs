@@ -70,16 +70,18 @@ fn peak_note(kind: PeakKind, lang: Lang) -> &'static str {
     }
 }
 
-fn money_delta(delta: i64) -> String {
-    let (sign, abs) = if delta < 0 {
-        ('-', -delta)
-    } else {
-        ('+', delta)
-    };
+fn money_delta(delta: i64, lang: Lang) -> String {
+    if delta == 0 {
+        return l(lang, "sem alteração", "unchanged").to_string();
+    }
+    let sign = if delta < 0 { "−" } else { "+" };
+    let abs = delta.unsigned_abs();
     if abs >= 1_000_000 {
-        format!("{sign}{:.1}M", abs as f64 / 1_000_000.0)
+        format!("{sign}€{:.1}M", abs as f64 / 1_000_000.0)
+    } else if abs >= 1_000 {
+        format!("{sign}€{}K", (abs + 500) / 1_000)
     } else {
-        format!("{sign}{}K", abs / 1_000)
+        format!("{sign}€{abs}")
     }
 }
 
@@ -100,17 +102,25 @@ fn reason_text(reason: &SellReason, lang: Lang) -> String {
             Lang::Pt => format!("PA − CA = {gap}: pouca margem de evolução"),
             Lang::En => format!("PA − CA = {gap}: little room to improve"),
         },
-        SellReason::FeeHolds { months } => match lang {
-            Lang::Pt => format!("{months} meses de contrato: ainda há valor de transferência"),
-            Lang::En => format!("{months} months of contract left: a fee is still possible"),
+        SellReason::FeeHolds { months } => match (lang, *months) {
+            (Lang::Pt, 1) => "1 mês de contrato: ainda há valor de transferência".into(),
+            (Lang::Pt, m) => format!("{m} meses de contrato: ainda há valor de transferência"),
+            (Lang::En, 1) => "1 month of contract left: a fee is still possible".into(),
+            (Lang::En, m) => format!("{m} months of contract left: a fee is still possible"),
         },
-        SellReason::FeeFalling { months } => match lang {
-            Lang::Pt => format!("{months} meses de contrato: o valor de transferência está a cair"),
-            Lang::En => format!("{months} months of contract left: the fee is falling"),
+        SellReason::FeeFalling { months } => match (lang, *months) {
+            (Lang::Pt, m) if m <= 0 => {
+                "contrato expirado / mensal: o valor de transferência está a cair".into()
+            }
+            (Lang::Pt, 1) => "1 mês de contrato: o valor de transferência está a cair".into(),
+            (Lang::Pt, m) => format!("{m} meses de contrato: o valor de transferência está a cair"),
+            (Lang::En, m) if m <= 0 => "contract expired / rolling: the fee is falling".into(),
+            (Lang::En, 1) => "1 month of contract left: the fee is falling".into(),
+            (Lang::En, m) => format!("{m} months of contract left: the fee is falling"),
         },
         SellReason::ValueTrend { delta, since } => match lang {
-            Lang::Pt => format!("valor {} desde {since}", money_delta(*delta)),
-            Lang::En => format!("value {} since {since}", money_delta(*delta)),
+            Lang::Pt => format!("valor {} desde {since}", money_delta(*delta, lang)),
+            Lang::En => format!("value {} since {since}", money_delta(*delta, lang)),
         },
     }
 }
@@ -127,7 +137,11 @@ fn tooltip_text(signal: &SellSignal, date_guess: bool, lang: Lang) -> String {
             .iter()
             .map(|r| format!("• {}", reason_text(r, lang))),
     );
-    if date_guess {
+    let has_contract_reason = signal
+        .reasons
+        .iter()
+        .any(|r| matches!(r, SellReason::FeeHolds { .. } | SellReason::FeeFalling { .. }));
+    if date_guess && has_contract_reason {
         lines.push(
             l(
                 lang,
@@ -165,7 +179,8 @@ pub(super) fn sell_cell(
         .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
-/// "Sell candidates" chip: keeps only players with a signal.
+/// "Sell candidates" chip: keeps only players with a signal and switches to Ability mode so
+/// the Sell column is visible.
 pub(super) fn sell_chip(on: bool, lang: Lang, cx: &mut Context<ArchitectApp>) -> Button {
     Button::new("sq-sell-only")
         .xsmall()
@@ -173,6 +188,9 @@ pub(super) fn sell_chip(on: bool, lang: Lang, cx: &mut Context<ArchitectApp>) ->
         .label(l(lang, "Candidatos a venda", "Sell candidates"))
         .on_click(cx.listener(|this, _, _, cx| {
             this.team_ui.sell_only = !this.team_ui.sell_only;
+            if this.team_ui.sell_only {
+                this.team_ui.squad_mode = super::SquadTableMode::Ability;
+            }
             cx.notify();
         }))
 }

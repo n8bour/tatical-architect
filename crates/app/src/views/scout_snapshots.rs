@@ -13,8 +13,8 @@ use ta_backend::{list_scout_snapshots, read_scout_snapshot, write_scout_snapshot
 use ta_core::planning::{Growth, ScoutBaseline, ScoutSnapshot};
 use ta_core::types::{Lang, ScoutDb, ScoutSort};
 
-/// Width of the ΔCA column; same as the other numeric columns of the results table.
-pub const COL_GROWTH: f32 = 46.0;
+/// Width of the ΔCA column; sized so all 12 scouting columns fit a 1000×680 window.
+pub const COL_GROWTH: f32 = 40.0;
 
 /// Baseline state of the Scouting view; reset when the loaded save changes.
 #[derive(Default)]
@@ -26,16 +26,27 @@ pub struct SnapshotState {
     pub baseline: Option<ScoutBaseline>,
     /// Date being decoded off-thread.
     loading: Option<String>,
+    /// Monotonic request id so completions from a previous save/pick cannot clobber the active one.
+    load_seq: u64,
 }
 
 impl SnapshotState {
     /// The DB was replaced; `loaded_key` is its cache key (`None` for CSV imports). A baseline
-    /// stays only for the same save, whose reading list is re-read (a snapshot was just added).
-    pub fn db_changed(&mut self, loaded_key: Option<&str>) {
+    /// stays only for the same save when it is still strictly older than `current_date`.
+    pub fn db_changed(&mut self, loaded_key: Option<&str>, current_date: Option<&str>) {
         let series = loaded_key.map(save_path);
         if self.series.as_deref() != series {
             self.baseline = None;
             self.loading = None;
+            self.load_seq = self.load_seq.wrapping_add(1);
+        } else if let Some(cur) = current_date {
+            if self.baseline.as_ref().is_some_and(|b| b.date.as_str() >= cur) {
+                self.baseline = None;
+            }
+            if self.loading.as_deref().is_some_and(|d| d >= cur) {
+                self.loading = None;
+                self.load_seq = self.load_seq.wrapping_add(1);
+            }
         }
         self.dates = series.map(list_scout_snapshots).unwrap_or_default();
         self.series = series.map(str::to_string);
@@ -67,6 +78,8 @@ pub fn record(key: &str, db: &ScoutDb, fresh: bool) {
 /// Picks (`Some(date)`) or clears (`None`) the baseline. Decoding runs off-thread.
 pub fn select(app: &mut ArchitectApp, date: Option<String>, cx: &mut Context<ArchitectApp>) {
     let snaps = &mut app.scout_ui.snaps;
+    snaps.load_seq = snaps.load_seq.wrapping_add(1);
+    let seq = snaps.load_seq;
     let (Some(date), Some(series)) = (date, snaps.series.clone()) else {
         snaps.baseline = None;
         snaps.loading = None;
@@ -87,7 +100,7 @@ pub fn select(app: &mut ArchitectApp, date: Option<String>, cx: &mut Context<Arc
             })
             .await;
         let _ = this.update(cx, |this, cx| {
-            if this.scout_ui.snaps.loading.as_deref() != Some(wanted.as_str()) {
+            if this.scout_ui.snaps.load_seq != seq {
                 return; // superseded by a newer pick or a save change
             }
             let snaps = &mut this.scout_ui.snaps;
@@ -134,7 +147,7 @@ pub fn since_filter(
     let dates: Vec<String> = snaps
         .dates
         .iter()
-        .filter(|d| Some(d.as_str()) != current)
+        .filter(|d| current.is_none_or(|cur| d.as_str() < cur))
         .cloned()
         .collect();
     let chosen = snaps
@@ -158,7 +171,7 @@ pub fn since_filter(
     let button = Button::new("sf-since")
         .outline()
         .xsmall()
-        .disabled(dates.is_empty())
+        .disabled(dates.is_empty() && chosen.is_none())
         .label(label)
         .tooltip(lang.pick(
             "Compara com uma leitura anterior do save: quem cresceu em CA, PA e valor. Cada leitura do save fica guardada (as 12 mais recentes).",
@@ -182,6 +195,9 @@ fn signed(v: i64) -> String {
 }
 
 fn signed_money(v: i64) -> String {
+    if v == 0 {
+        return "€0".into();
+    }
     let sign = if v < 0 { "−" } else { "+" };
     format!("{sign}{}", fmt_money(Some(v.unsigned_abs() as f64)))
 }

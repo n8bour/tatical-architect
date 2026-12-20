@@ -33,7 +33,7 @@ use ta_backend::{
     export_save_db, latest_save, pick_open_file, pick_save_file, read_scout_db_bin_cache,
     scout_db_cache_key, write_scout_db_bin_cache,
 };
-use ta_core::data::role_name;
+use ta_core::data::{role_name, t};
 use ta_core::planning::{
     apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
     join_likelihood,
@@ -63,8 +63,13 @@ pub struct ScoutingInputs {
 
 impl ScoutingInputs {
     pub fn new(lang: Lang, window: &mut Window, cx: &mut Context<ArchitectApp>) -> Self {
-        let search_q = cx.new(|cx| InputState::new(window, cx).placeholder("Search player name…"));
-        let club_q = cx.new(|cx| InputState::new(window, cx).placeholder("Club name…"));
+        let search_q = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(lang.pick("Procurar nome do jogador…", "Search player name…"))
+        });
+        let club_q = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick("Nome do clube…", "Club name…"))
+        });
         let nation_search = lang.pick("Procurar nação…", "Search nation…");
         let nation_q = cx.new(|cx| InputState::new(window, cx).placeholder(nation_search));
         let club_nation_q = cx.new(|cx| InputState::new(window, cx).placeholder(nation_search));
@@ -131,6 +136,29 @@ impl ScoutingInputs {
         }
     }
 
+    pub fn sync_placeholders(&self, lang: Lang, window: &mut Window, cx: &mut App) {
+        let nation_search = lang.pick("Procurar nação…", "Search nation…");
+        self.search_q.update(cx, |st, cx| {
+            st.set_placeholder(
+                lang.pick("Procurar nome do jogador…", "Search player name…"),
+                window,
+                cx,
+            );
+        });
+        self.club_q.update(cx, |st, cx| {
+            st.set_placeholder(lang.pick("Nome do clube…", "Club name…"), window, cx);
+        });
+        self.nation_q.update(cx, |st, cx| {
+            st.set_placeholder(nation_search, window, cx);
+        });
+        self.club_nation_q.update(cx, |st, cx| {
+            st.set_placeholder(nation_search, window, cx);
+        });
+        self.custom_q.update(cx, |st, cx| {
+            st.set_placeholder(lang.pick("Outro valor…", "Own value…"), window, cx);
+        });
+    }
+
     pub fn sync_filter(&self, f: &ScoutFilter, window: &mut Window, cx: &mut App) {
         let q = f.q.clone();
         let club = f.club.clone();
@@ -144,6 +172,20 @@ impl ScoutingInputs {
                 st.set_value(club, window, cx);
             }
         });
+        if f.nation.is_none() {
+            self.nation_q.update(cx, |st, cx| {
+                if !st.value().is_empty() {
+                    st.set_value("", window, cx);
+                }
+            });
+        }
+        if f.league.is_none() {
+            self.club_nation_q.update(cx, |st, cx| {
+                if !st.value().is_empty() {
+                    st.set_value("", window, cx);
+                }
+            });
+        }
     }
 }
 
@@ -165,6 +207,7 @@ pub struct ScoutingViewState {
     /// Opening Scouting already tried the binary cache this session.
     pub auto_load_tried: bool,
     pub inputs: Option<ScoutingInputs>,
+    pub inputs_lang: Option<Lang>,
     pub cached_matches: Vec<ScoutMatch>,
     pub cache_dirty: bool,
     /// Players per nation in `state.scout_db`; rebuilt after `db_changed`.
@@ -172,6 +215,8 @@ pub struct ScoutingViewState {
     /// The missing nation names were already requested from FM for this DB.
     pub names_tried: bool,
     pub names_loading: bool,
+    pub names_err: bool,
+    pub names_gen: u64,
     /// Numeric filter whose dropdown is open, and the error for its own value.
     pub num_open: Option<NumField>,
     pub num_err: Option<String>,
@@ -196,11 +241,14 @@ impl Default for ScoutingViewState {
             loaded_key: None,
             auto_load_tried: false,
             inputs: None,
+            inputs_lang: None,
             cached_matches: Vec::new(),
             cache_dirty: true,
             nation_counts: None,
             names_tried: false,
             names_loading: false,
+            names_err: false,
+            names_gen: 0,
             num_open: None,
             num_err: None,
             similar: None,
@@ -215,13 +263,18 @@ impl ScoutingViewState {
     }
 
     /// `state.scout_db` was replaced: drop everything derived from it.
-    pub fn db_changed(&mut self) {
+    pub fn db_changed(&mut self, current_date: Option<&str>) {
         self.cache_dirty = true;
         self.signings = None;
         self.nation_counts = None;
         self.names_tried = false;
+        self.names_loading = false;
+        self.names_err = false;
+        self.names_gen = self.names_gen.wrapping_add(1);
+        self.num_open = None;
+        self.num_err = None;
         self.similar = None;
-        self.snaps.db_changed(self.loaded_key.as_deref());
+        self.snaps.db_changed(self.loaded_key.as_deref(), current_date);
         if self.snaps.baseline.is_none() && self.filter.sort == ScoutSort::Growth {
             self.filter.sort = ScoutSort::Ca;
         }
@@ -407,10 +460,11 @@ pub fn spawn_parse_exported_scout_db(
             match res {
                 Ok((db, key)) => {
                     let count = db.players.len();
+                    let date = db.date.clone();
                     this.state.scout_db = Some(db);
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
-                    this.scout_ui.db_changed();
+                    this.scout_ui.db_changed(date.as_deref());
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -511,10 +565,11 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
             match res {
                 Ok(Some((db, key))) => {
                     let count = db.players.len();
+                    let date = db.date.clone();
                     this.state.scout_db = Some(db);
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
-                    this.scout_ui.db_changed();
+                    this.scout_ui.db_changed(date.as_deref());
                     if mode != ScoutLoad::CacheOnly {
                         this.state.set_toast(
                             format!(
@@ -597,10 +652,11 @@ pub fn spawn_ingest_scout_path(
             match res {
                 Ok(db) => {
                     let count = db.players.len();
+                    let date = db.date.clone();
                     this.state.scout_db = Some(db);
                     this.scout_ui.loaded_key = None;
                     this.scout_ui.page = 0;
-                    this.scout_ui.db_changed();
+                    this.scout_ui.db_changed(date.as_deref());
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -688,6 +744,9 @@ fn spawn_live_refresh_scout_players(app: &mut ArchitectApp, cx: &mut Context<Arc
                         0
                     };
                     this.state.bridge_person_ids.extend(r.person_ids);
+                    if updated > 0 {
+                        this.scout_ui.similar = None;
+                    }
                     this.scout_ui.invalidate_cache();
                     let missing = r.missing.len();
                     let kind = if updated > 0 {
@@ -804,6 +863,12 @@ pub fn render_scouting(
 ) -> impl IntoElement {
     if app.scout_ui.inputs.is_none() {
         app.scout_ui.inputs = Some(ScoutingInputs::new(app.state.lang, window, cx));
+        app.scout_ui.inputs_lang = Some(app.state.lang);
+    } else if app.scout_ui.inputs_lang != Some(app.state.lang) {
+        if let Some(inp) = &app.scout_ui.inputs {
+            inp.sync_placeholders(app.state.lang, window, cx);
+        }
+        app.scout_ui.inputs_lang = Some(app.state.lang);
     }
     refresh_scout_cache_if_needed(app);
     scout_nations::prepare(app, cx);
@@ -854,7 +919,7 @@ pub fn render_scouting(
                     .text_xs()
                     .text_color(theme.warning)
                     .text_center()
-                    .child(err.clone()),
+                    .child(t(lang, err)),
             );
         }
         return div()
@@ -1057,6 +1122,8 @@ pub fn render_scouting(
                     this.scout_ui.filter = filt.clone();
                     this.scout_ui.page = 0;
                     this.scout_ui.show_shortlist = false;
+                    this.scout_ui.num_open = None;
+                    this.scout_ui.num_err = None;
                     if let Some(inp) = &this.scout_ui.inputs {
                         inp.sync_filter(&this.scout_ui.filter, window, cx);
                     }
@@ -1220,7 +1287,7 @@ pub fn render_scouting(
                 .h_flex()
                 .items_center()
                 .gap_1()
-                .child(div().flex_1().child(scout_filters::attr_key_filter(i, cur_attr, lang, cx)))
+                .child(div().flex_1().min_w_0().child(scout_filters::attr_key_filter(i, cur_attr, lang, cx)))
                 .child(num_filter(app, NumField::AttrMin(i), cx))
                 .child(
                     Button::new(("sf-attr-del", i))
@@ -1230,6 +1297,9 @@ pub fn render_scouting(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if i < this.scout_ui.filter.attrs.len() {
                                 this.scout_ui.filter.attrs.remove(i);
+                                this.scout_ui.num_open = None;
+                                this.scout_ui.num_err = None;
+                                this.scout_ui.preset.clear();
                                 this.scout_ui.page = 0;
                                 this.scout_ui.invalidate_cache();
                                 cx.notify();
@@ -1277,8 +1347,10 @@ pub fn render_scouting(
         .child(
             div()
                 .h_flex()
+                .flex_wrap()
+                .items_center()
                 .gap_1()
-                .child(div().flex_1().min_w_0().child(scout_filters::role_filter(f, lang, cx)))
+                .child(div().flex_1().min_w(px(120.0)).child(scout_filters::role_filter(f, lang, cx)))
                 .when(f.role.is_some(), |d| d.child(num_filter(app, NumField::RoleMin, cx))),
         );
     let g5 = collapsible_card(
@@ -1321,6 +1393,8 @@ pub fn render_scouting(
                             this.scout_ui.filter = ScoutFilter::default();
                             this.scout_ui.preset.clear();
                             this.scout_ui.page = 0;
+                            this.scout_ui.num_open = None;
+                            this.scout_ui.num_err = None;
                             if let Some(inp) = &this.scout_ui.inputs {
                                 inp.sync_filter(&this.scout_ui.filter, window, cx);
                             }
@@ -1356,7 +1430,7 @@ pub fn render_scouting(
 
     let cur_sort = f.sort;
     let cur_dir = f.dir;
-    let show_growth = ctx.baseline.is_some();
+    let show_growth = !app.scout_ui.show_shortlist && ctx.baseline.is_some();
     let growth_head = show_growth.then(|| {
         div()
             .h_flex()
@@ -1365,7 +1439,7 @@ pub fn render_scouting(
             .overflow_hidden()
             .child(sort_btn("th-growth", ScoutSort::Growth, "ΔCA", cur_sort, cur_dir, cx))
     });
-    let show_join = shows_join(f, &ctx);
+    let show_join = !app.scout_ui.show_shortlist && shows_join(f, &ctx);
     let join_head = show_join.then(|| {
         div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn(
             "th-join",
@@ -1379,15 +1453,15 @@ pub fn render_scouting(
     let table_head = div()
         .h_flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(COL_GAP))
         .pb_1()
         .border_b_1()
         .border_color(theme.border)
         .child(div().w(px(COL_STAR)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("☆"))
-        .child(div().h_flex().flex_1().min_w(px(110.0)).overflow_hidden().child(sort_btn("th-name", ScoutSort::Name, lang.pick("Nome", "Name"), cur_sort, cur_dir, cx)))
+        .child(div().h_flex().flex_1().min_w(px(COL_NAME_MIN)).overflow_hidden().child(sort_btn("th-name", ScoutSort::Name, lang.pick("Nome", "Name"), cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_AGE)).flex_shrink_0().overflow_hidden().child(sort_btn("th-age", ScoutSort::Age, lang.pick("Id.", "Age"), cur_sort, cur_dir, cx)))
         .child(div().w(px(COL_POS)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("Pos"))
-        .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(lang.pick("Clube", "Club")))
+        .child(div().flex_1().min_w(px(COL_CLUB_MIN)).text_xs().text_color(theme.muted_foreground).truncate().child(lang.pick("Clube", "Club")))
         .child(div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn("th-ca", ScoutSort::Ca, "CA", cur_sort, cur_dir, cx)))
         .child(div().h_flex().w(px(COL_NUM)).flex_shrink_0().overflow_hidden().child(sort_btn("th-pa", ScoutSort::Pa, "PA", cur_sort, cur_dir, cx)))
         .children(growth_head)
@@ -1406,7 +1480,7 @@ pub fn render_scouting(
                     .id(("sl-row", row_i))
                     .h_flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(COL_GAP))
                     .py_1()
                     .border_b_1()
                     .border_color(theme.border)
@@ -1431,10 +1505,10 @@ pub fn render_scouting(
                                 })),
                         ),
                     )
-                    .child(div().flex_1().min_w(px(110.0)).text_xs().font_semibold().truncate().child(entry.name.clone()))
+                    .child(div().flex_1().min_w(px(COL_NAME_MIN)).text_xs().font_semibold().truncate().child(entry.name.clone()))
                     .child(div().w(px(COL_AGE)).flex_shrink_0().text_xs().child(entry.age.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_POS)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).truncate().child(entry.pos_raw.clone()))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(if entry.club.is_empty() { lang.pick("livre", "free").to_string() } else { entry.club.clone() }))
+                    .child(div().flex_1().min_w(px(COL_CLUB_MIN)).text_xs().text_color(theme.muted_foreground).truncate().child(if entry.club.is_empty() { lang.pick("livre", "free").to_string() } else { entry.club.clone() }))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().font_semibold().child(entry.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().child(entry.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_MONEY)).flex_shrink_0().text_xs().child(fmt_money(entry.value.map(|v| v as f64))))
@@ -1463,7 +1537,7 @@ pub fn render_scouting(
                     .id(("sc-row", offset))
                     .h_flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(COL_GAP))
                     .py_1()
                     .border_b_1()
                     .border_color(theme.border)
@@ -1505,10 +1579,10 @@ pub fn render_scouting(
                                 })),
                         ),
                     )
-                    .child(div().flex_1().min_w(px(110.0)).text_xs().font_semibold().truncate().child(p.name.clone()))
+                    .child(div().flex_1().min_w(px(COL_NAME_MIN)).text_xs().font_semibold().truncate().child(p.name.clone()))
                     .child(div().w(px(COL_AGE)).flex_shrink_0().text_xs().child(p.age.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_POS)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).truncate().child(p.pos_raw.clone()))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(if p.club.is_empty() { lang.pick("livre", "free").to_string() } else { p.club.clone() }))
+                    .child(div().flex_1().min_w(px(COL_CLUB_MIN)).text_xs().text_color(theme.muted_foreground).truncate().child(if p.club.is_empty() { lang.pick("livre", "free").to_string() } else { p.club.clone() }))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().font_semibold().child(p.ca.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .child(div().w(px(COL_NUM)).flex_shrink_0().text_xs().child(p.pa.map(|v| v.to_string()).unwrap_or_else(|| "—".into())))
                     .children(growth_cell)
@@ -1635,15 +1709,19 @@ pub fn render_scouting(
         .when_some(focus_modal_el, |d, m| d.child(m))
 }
 
-// Scouting table column widths (sum fits next to the 260px filter column at 1000px).
-const COL_STAR: f32 = 24.0;
-const COL_AGE: f32 = 38.0;
-const COL_POS: f32 = 56.0;
-const COL_NUM: f32 = 46.0;
-const COL_MONEY: f32 = 58.0;
-const COL_END: f32 = 72.0;
+// Scouting table column widths (all 12 columns incl. ΔCA + Join % fit next to the 260px filter column at 1000px).
+const COL_GAP: f32 = 4.0;
+const COL_STAR: f32 = 22.0;
+const COL_NAME_MIN: f32 = 96.0;
+const COL_AGE: f32 = 32.0;
+const COL_POS: f32 = 48.0;
+const COL_CLUB_MIN: f32 = 50.0;
+const COL_NUM: f32 = 40.0;
+const COL_MONEY: f32 = 52.0;
+const COL_END: f32 = 62.0;
 
-/// "Interested in joining us" filter; disabled until the user's club is known.
+/// "Interested in joining us" filter; disabled until the user's club is known (unless still on,
+/// so the user can always turn it back off).
 fn join_switch(on: bool, has_club: bool, lang: Lang, cx: &mut Context<ArchitectApp>) -> Switch {
     let tip = if has_club {
         lang.pick(
@@ -1658,11 +1736,12 @@ fn join_switch(on: bool, has_club: bool, lang: Lang, cx: &mut Context<ArchitectA
     };
     Switch::new("sf-join")
         .checked(on)
-        .disabled(!has_club)
+        .disabled(!has_club && !on)
         .label(lang.pick("Interessados em vir (estimativa)", "Interested in joining us (estimate)"))
         .tooltip(tip)
         .on_change(cx.listener(|this, v: &bool, _, cx| {
             this.scout_ui.filter.join_min = v.then_some(JOIN_INTERESTED);
+            this.scout_ui.preset.clear();
             this.scout_ui.page = 0;
             this.scout_ui.invalidate_cache();
             cx.notify();
@@ -1686,14 +1765,19 @@ fn join_cell(
     let Some(score) = join else {
         return cell.child("—");
     };
-    let why: SharedString = join_likelihood(p, ctx, lang)
+    let why_text = join_likelihood(p, ctx, lang)
         .map(|j| j.why.join(" · "))
-        .unwrap_or_default()
-        .into();
-    cell.font_semibold()
+        .unwrap_or_default();
+    let cell = cell
+        .font_semibold()
         .text_color(score_color(score))
-        .child(format!("{score}%"))
-        .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+        .child(format!("{score}%"));
+    if why_text.is_empty() {
+        cell
+    } else {
+        let why: SharedString = why_text.into();
+        cell.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+    }
 }
 
 /// FM-style player profile (shared `widgets::profile` layout): header band with CA/PA, facts
@@ -1719,9 +1803,8 @@ fn render_player_profile_modal(
     let lk = reach_likelihood(p);
     let nat_name = p
         .nat
-        .and_then(|id| db.nations.get(&id))
-        .map(String::as_str)
-        .unwrap_or("—");
+        .map(|id| scout_nations::nation_label(&db.nations, id, lang))
+        .unwrap_or_else(|| "—".to_string());
     let opt_num = |v: Option<u16>| v.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
 
     let mut meta: Vec<String> = Vec::new();
