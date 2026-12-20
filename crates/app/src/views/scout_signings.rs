@@ -238,8 +238,16 @@ fn field(label: &str, input: &Entity<InputState>, c: Col) -> Div {
         .child(Input::new(input))
 }
 
+fn money_or_zero(v: i64) -> String {
+    if v <= 0 {
+        "€0".into()
+    } else {
+        fmt_money(Some(v as f64))
+    }
+}
+
 fn weekly(v: i64, lang: Lang) -> String {
-    format!("{}{}", fmt_money(Some(v as f64)), lang.pick("/sem.", "/wk"))
+    format!("{}{}", money_or_zero(v), lang.pick("/sem.", "/wk"))
 }
 
 /// Where the pre-filled budgets came from and what to doubt about them.
@@ -259,9 +267,9 @@ fn source_note(budget: Option<&ClubBudget>, lang: Lang) -> String {
                 "Margem salarial = orçamento semanal",
                 "Wage room = weekly budget"
             ),
-            fmt_money(Some(budget as f64)),
+            money_or_zero(budget),
             lang.pick("folha salarial", "payroll"),
-            fmt_money(Some(payroll as f64)),
+            money_or_zero(payroll),
         ),
         _ => String::new(),
     };
@@ -452,11 +460,12 @@ fn totals_row(p: &SigningsPackage, lang: Lang, c: Col) -> Div {
                 .text_color(c.fg)
                 .child("Σ"),
         )
-        .child(div().flex_1().text_xs().text_color(c.mfg).child(format!(
-            "{} {}",
-            p.signings.len(),
-            lang.pick("contratações", "signings")
-        )))
+        .child(div().flex_1().text_xs().text_color(c.mfg).child(match (lang, p.signings.len()) {
+            (Lang::Pt, 1) => "1 contratação".to_string(),
+            (Lang::Pt, n) => format!("{n} contratações"),
+            (Lang::En, 1) => "1 signing".to_string(),
+            (Lang::En, n) => format!("{n} signings"),
+        }))
         .child(
             div()
                 .w(px(48.0))
@@ -478,33 +487,43 @@ fn totals_row(p: &SigningsPackage, lang: Lang, c: Col) -> Div {
                 .w(px(88.0))
                 .text_xs()
                 .text_color(c.mfg)
-                .child(weekly(p.total_wage(), lang)),
+                .child({
+                    let known = p.signings.iter().filter(|s| s.wage.is_some()).count();
+                    if known == 0 {
+                        "—".to_string()
+                    } else if known < p.signings.len() {
+                        format!("{}+", weekly(p.total_wage(), lang))
+                    } else {
+                        weekly(p.total_wage(), lang)
+                    }
+                }),
         )
 }
 
 /// How many candidates were searched or skipped, and whether the search was capped.
 fn candidates_notes(b: &Built, lang: Lang, c: Col) -> Div {
     let p = &b.package;
+    let cand_str = match (lang, b.candidates) {
+        (Lang::Pt, 1) => "1 candidato passa os filtros atuais.".to_string(),
+        (Lang::Pt, n) => format!("{n} candidatos passam os filtros atuais."),
+        (Lang::En, 1) => "1 candidate passes the current filters.".to_string(),
+        (Lang::En, n) => format!("{n} candidates pass the current filters."),
+    };
     div()
         .v_flex()
         .gap_1()
         .child(note(
             format!(
-                "{} {} {}",
-                b.candidates,
-                lang.pick(
-                    "candidatos passam os filtros atuais.",
-                    "candidates pass the current filters."
-                ),
+                "{cand_str}{}",
                 if p.skipped > 0 {
                     format!(
-                    "{} {}",
-                    p.skipped,
-                    lang.pick(
-                        "ignorados por preço (ou salário, com orçamento salarial) desconhecido.",
-                        "skipped: unknown price (or wage, with a wage budget).",
+                        " {} {}",
+                        p.skipped,
+                        lang.pick(
+                            "ignorados por preço (ou salário, com orçamento salarial) desconhecido.",
+                            "skipped: unknown price (or wage, with a wage budget).",
+                        )
                     )
-                )
                 } else {
                     String::new()
                 }
@@ -550,6 +569,7 @@ pub fn render(
         .when_some(m.err.clone(), |d, e| d.child(note(e, c.warning)))
         .child(div().v_flex().rounded(px(4.0)).bg(c.muted).px_3().py_2().child(results(app, m, c, cx)));
     Some(modal_overlay(
+        "signings-modal",
         viewport,
         760.0,
         header(lang, c, cx),

@@ -44,6 +44,7 @@ pub fn applicable_clause(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i3
     [r.general, nation_fee, higher_fee]
         .into_iter()
         .flatten()
+        .filter(|&v| v > 0)
         .min()
 }
 
@@ -52,7 +53,7 @@ pub fn applicable_clause(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i3
 pub fn clause_within_value(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i32>) -> bool {
     matches!(
         (applicable_clause(p, my_nat, my_rep), p.value),
-        (Some(clause), Some(value)) if clause <= value
+        (Some(clause), Some(value)) if clause > 0 && value > 0 && clause <= value
     )
 }
 
@@ -75,13 +76,21 @@ pub fn apply_release_clauses(db: &mut ScoutDb, text: &str) -> usize {
     let fee_cols = ["general", "domestic", "domestic_higher", "foreign"].map(col);
 
     let mut by_uid: HashMap<String, ReleaseClauses> = HashMap::new();
+    let parse_fee = |s: &str| -> Option<i64> {
+        let s = s.trim();
+        let v = s
+            .parse::<i64>()
+            .ok()
+            .or_else(|| s.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f.round() as i64))?;
+        (v > 0).then_some(v)
+    };
+    let min_opt = |a: Option<i64>, b: Option<i64>| match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    };
     for line in lines {
         let row = split_csv_line(line.trim_end_matches('\r'), ',');
-        let fee = |i: usize| {
-            fee_cols[i]
-                .and_then(|c| row.get(c))
-                .and_then(|s| s.trim().parse::<i64>().ok())
-        };
+        let fee = |i: usize| fee_cols[i].and_then(|c| row.get(c)).and_then(|s| parse_fee(s));
         let clauses = ReleaseClauses {
             general: fee(0),
             domestic: fee(1),
@@ -89,8 +98,16 @@ pub fn apply_release_clauses(db: &mut ScoutDb, text: &str) -> usize {
             foreign: fee(3),
         };
         if clauses != ReleaseClauses::default() {
-            if let Some(uid) = row.get(uid_col) {
-                by_uid.insert(uid.trim().to_string(), clauses);
+            if let Some(uid) = row.get(uid_col).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                by_uid
+                    .entry(uid.to_string())
+                    .and_modify(|cur| {
+                        cur.general = min_opt(cur.general, clauses.general);
+                        cur.domestic = min_opt(cur.domestic, clauses.domestic);
+                        cur.domestic_higher = min_opt(cur.domestic_higher, clauses.domestic_higher);
+                        cur.foreign = min_opt(cur.foreign, clauses.foreign);
+                    })
+                    .or_insert(clauses);
             }
         }
     }
@@ -228,5 +245,20 @@ uid,general,domestic,domestic_higher,foreign
             ..ScoutFilter::default()
         };
         assert_eq!(matched(&db, &f, &ScoutContext::default()), ["4", "8"]);
+    }
+
+    #[test]
+    fn zero_or_negative_clauses_are_ignored_and_duplicates_merge_minimum() {
+        let mut db = parse_scout_db(PLAYERS, Lang::En, |_, _| {}).unwrap();
+        let csv = "\
+uid,general,domestic,domestic_higher,foreign
+1,0,9000000.0,,
+1,-500,8000000,,
+2,0,,,
+";
+        assert_eq!(apply_release_clauses(&mut db, csv), 1);
+        assert_eq!(applicable_clause(&db.players[0], Some(1), None), Some(8_000_000));
+        assert_eq!(applicable_clause(&db.players[1], Some(1), None), None);
+        assert!(!clause_within_value(&db.players[1], Some(1), None));
     }
 }

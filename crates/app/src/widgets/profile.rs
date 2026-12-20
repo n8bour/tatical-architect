@@ -72,7 +72,7 @@ pub fn profile_header(
                                 .child(name.clone()),
                         )
                         .child(
-                            Clipboard::new("profile-copy-name")
+                            Clipboard::new(SharedString::from(format!("profile-copy-name:{name}")))
                                 .small()
                                 .value(name)
                                 .tooltip(lang.pick("Copiar nome", "Copy name")),
@@ -474,6 +474,7 @@ pub fn profile_overlay(
     cx: &App,
 ) -> Deferred {
     modal_overlay(
+        "profile-modal",
         viewport,
         980.0,
         div().v_flex().child(header).child(facts),

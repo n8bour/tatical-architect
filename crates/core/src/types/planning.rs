@@ -673,7 +673,7 @@ pub struct ClubBudget {
 impl ClubBudget {
     /// Weekly wage room left: the budget less the payroll (never negative).
     pub fn wage_headroom(&self) -> Option<i64> {
-        Some((self.wage_budget? - self.wage_payroll?).max(0))
+        Some(self.wage_budget?.saturating_sub(self.wage_payroll?).max(0))
     }
 }
 

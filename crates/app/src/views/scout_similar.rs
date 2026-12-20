@@ -53,7 +53,10 @@ pub fn similar_section(
         cx,
     ));
     for (i, s) in rows.iter().enumerate() {
-        list = list.child(similar_row(i, s, &db.players[s.index], lang, cx));
+        let Some(p) = db.players.get(s.index) else {
+            continue;
+        };
+        list = list.child(similar_row(i, s, p, lang, cx));
     }
     Some(list)
 }

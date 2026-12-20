@@ -207,12 +207,54 @@ impl NumField {
         let small = v.map(|x| x as u8);
         let wide = v.map(|x| x as u16);
         match self {
-            Self::AgeMin => f.age_min = wide,
-            Self::AgeMax => f.age_max = wide,
-            Self::CaMin => f.ca_min = wide,
-            Self::CaMax => f.ca_max = wide,
-            Self::PaMin => f.pa_min = wide,
-            Self::PaMax => f.pa_max = wide,
+            Self::AgeMin => {
+                f.age_min = wide;
+                if let (Some(lo), Some(hi)) = (f.age_min, f.age_max) {
+                    if lo > hi {
+                        f.age_max = None;
+                    }
+                }
+            }
+            Self::AgeMax => {
+                f.age_max = wide;
+                if let (Some(lo), Some(hi)) = (f.age_min, f.age_max) {
+                    if lo > hi {
+                        f.age_min = None;
+                    }
+                }
+            }
+            Self::CaMin => {
+                f.ca_min = wide;
+                if let (Some(lo), Some(hi)) = (f.ca_min, f.ca_max) {
+                    if lo > hi {
+                        f.ca_max = None;
+                    }
+                }
+            }
+            Self::CaMax => {
+                f.ca_max = wide;
+                if let (Some(lo), Some(hi)) = (f.ca_min, f.ca_max) {
+                    if lo > hi {
+                        f.ca_min = None;
+                    }
+                }
+            }
+            Self::PaMin => {
+                f.pa_min = wide;
+                if let (Some(lo), Some(hi)) = (f.pa_min, f.pa_max) {
+                    if lo > hi {
+                        f.pa_max = None;
+                    }
+                }
+            }
+            Self::PaMax => {
+                f.pa_max = wide;
+                if let (Some(lo), Some(hi)) = (f.pa_min, f.pa_max) {
+                    if lo > hi {
+                        f.pa_min = None;
+                    }
+                }
+            }
             Self::HeightMin => f.height_min = wide,
             Self::ValueMax => f.value_max = v,
             Self::WageMax => f.wage_max = v,
@@ -292,7 +334,7 @@ impl NumField {
             Unit::Money => parse_money(text),
             _ => text
                 .trim()
-                .trim_end_matches(char::is_alphabetic)
+                .trim_end_matches(|c: char| c.is_alphabetic() || c == '%')
                 .trim()
                 .parse()
                 .ok(),
@@ -309,20 +351,21 @@ impl NumField {
     }
 }
 
-/// Money typed by the user: plain digits (`.`/`,` as thousands separators), or a number with a
-/// K/M suffix where `,` or `.` is the decimal mark ("2,5M", "2.5m", "€750K").
+/// Money typed by the user: plain non-negative digits (`.`/`,` as thousands separators), or a
+/// non-negative number with a K/M suffix where `,` or `.` is the decimal mark ("2,5M", "2.5m",
+/// "€750K", "2,5M €").
 pub(crate) fn parse_money(text: &str) -> Option<i64> {
     let t: String = text
         .trim()
-        .trim_start_matches('€')
+        .trim_matches('€')
         .chars()
-        .filter(|c| !c.is_whitespace())
+        .filter(|c| !c.is_whitespace() && *c != '€')
         .collect::<String>()
         .to_lowercase();
     let mult = match t.chars().last()? {
         'k' => 1e3,
         'm' => 1e6,
-        _ => return t.replace([',', '.'], "").parse().ok(),
+        _ => return t.replace([',', '.'], "").parse::<i64>().ok().filter(|&v| v >= 0),
     };
     let x: f64 = t[..t.len() - 1].replace(',', ".").parse().ok()?;
     (x.is_finite() && x >= 0.0).then(|| (x * mult).round() as i64)
@@ -367,7 +410,7 @@ pub fn num_filter(app: &ArchitectApp, field: NumField, cx: &mut Context<Architec
         .content(move |_, _, cx| menu.render(cx))
 }
 
-/// The two ends of a range ("Age ≥ … / Age ≤ …") side by side.
+/// The two ends of a range ("Age ≥ … / Age ≤ …") side by side, wrapping when narrow.
 pub fn range_row(
     app: &ArchitectApp,
     min: NumField,
@@ -376,6 +419,7 @@ pub fn range_row(
 ) -> Div {
     div()
         .h_flex()
+        .flex_wrap()
         .gap_1()
         .child(num_filter(app, min, cx))
         .child(num_filter(app, max, cx))
@@ -581,7 +625,7 @@ fn choice_filter<T: Copy + PartialEq + 'static>(
         .map(|(v, l)| (l.clone(), *v == current))
         .collect();
     let values: Vec<T> = options.into_iter().map(|(v, _)| v).collect();
-    let button = Button::new(id).outline().xsmall().label(label);
+    let button = Button::new(id).outline().xsmall().w_full().label(label);
     select_menu_on(button, items, &cx.entity(), move |ix, this, cx| {
         if let Some(&v) = values.get(ix) {
             set(&mut this.scout_ui.filter, v);
@@ -639,6 +683,7 @@ fn set_open(
 }
 
 fn refilter(this: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    this.scout_ui.preset.clear();
     this.scout_ui.page = 0;
     this.scout_ui.invalidate_cache();
     cx.notify();
@@ -655,12 +700,15 @@ mod tests {
             ("2.5M", Some(2_500_000)),
             ("2,5m", Some(2_500_000)),
             ("€ 750K", Some(750_000)),
+            ("2,5M €", Some(2_500_000)),
+            ("500.000€", Some(500_000)),
             ("1.200.000", Some(1_200_000)),
             ("1,200,000", Some(1_200_000)),
             ("15000", Some(15_000)),
             ("", None),
             ("m", None),
             ("-1M", None),
+            ("-500", None),
             ("abc", None),
         ] {
             assert_eq!(parse_money(text), want, "{text:?}");
@@ -670,6 +718,7 @@ mod tests {
     #[test]
     fn own_values_outside_the_range_are_rejected() {
         assert_eq!(NumField::AgeMax.parse(" 24 ", Lang::En), Ok(24));
+        assert_eq!(NumField::LikelyMin.parse("75%", Lang::En), Ok(75));
         assert!(NumField::AgeMax.parse("200", Lang::En).is_err());
         assert!(NumField::AttrMin(0).parse("21", Lang::En).is_err());
         assert_eq!(NumField::EndMonths.parse("9m", Lang::En), Ok(9));

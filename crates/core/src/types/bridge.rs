@@ -137,6 +137,8 @@ pub struct BridgeNextOpponent {
     pub team: i64,
     pub name: String,
     pub uniqs: Vec<String>,
+    /// Raw FM `FixtureReference` pairs string, distinguishing rematches against the same club.
+    pub fixture_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

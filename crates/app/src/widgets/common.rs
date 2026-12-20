@@ -190,6 +190,7 @@ pub fn select_menu_on<T: 'static>(
 /// wide, capped to the viewport so it fits a 1000×680 window. `header` stays fixed; `body`
 /// scrolls when the card is taller than the window.
 pub fn modal_overlay(
+    id: &'static str,
     viewport: Size<Pixels>,
     max_w: f32,
     header: impl IntoElement,
@@ -201,7 +202,7 @@ pub fn modal_overlay(
     let card_w = (f32::from(viewport.width) - 32.0).clamp(320.0_f32.min(max_w), max_w);
     let card_h = (f32::from(viewport.height) - 32.0).max(240.0);
     let card = div()
-        .id("modal-card")
+        .id((id, 1usize))
         .v_flex()
         .w(px(card_w))
         .max_h(px(card_h))
@@ -213,11 +214,11 @@ pub fn modal_overlay(
         .shadow_lg()
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(header)
-        .child(div().id("modal-body").flex_1().min_h_0().overflow_y_scroll().child(body));
+        .child(div().id((id, 2usize)).flex_1().min_h_0().overflow_y_scroll().child(body));
     deferred(
         anchored().position(point(px(0.0), px(0.0))).child(
             div()
-                .id("modal-backdrop")
+                .id((id, 0usize))
                 .occlude()
                 .w(viewport.width)
                 .h(viewport.height)

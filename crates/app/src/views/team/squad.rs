@@ -249,6 +249,9 @@ pub fn render_team_squad(
                                     s.pid = None;
                                 }
                                 this.team_ui.selected_player_id = None;
+                                this.team_ui.sell_only = false;
+                                this.scout_ui.signings = None;
+                                this.scout_ui.invalidate_cache();
                                 sync_animated_pitch(this, cx);
                                 this.state.persist();
                                 cx.notify();
@@ -417,8 +420,19 @@ pub fn render_team_squad(
     let sort_asc = ui.squad_sort_asc;
     if sort_col != SquadSortCol::None {
         filtered.sort_by(|a, b| {
+            if sort_col == SquadSortCol::Sell {
+                return match (signals.level(a), signals.level(b)) {
+                    (Some(x), Some(y)) => {
+                        let o = x.cmp(&y);
+                        if sort_asc { o } else { o.reverse() }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                };
+            }
             let ord = match sort_col {
-                SquadSortCol::None => std::cmp::Ordering::Equal,
+                SquadSortCol::None | SquadSortCol::Sell => std::cmp::Ordering::Equal,
                 SquadSortCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 SquadSortCol::Age => cmp_opt(a.age, b.age),
                 SquadSortCol::Ca => cmp_opt(a.ca, b.ca),
@@ -426,7 +440,6 @@ pub fn render_team_squad(
                 SquadSortCol::Value => cmp_opt(a.value, b.value),
                 SquadSortCol::Wage => cmp_opt(a.wage, b.wage),
                 SquadSortCol::ContractEnd => cmp_opt(a.end.as_deref(), b.end.as_deref()),
-                SquadSortCol::Sell => signals.level(a).cmp(&signals.level(b)),
                 SquadSortCol::Pers(k) => cmp_opt(a.pers.get(k), b.pers.get(k)),
                 SquadSortCol::Hid(k) => cmp_opt(a.hid.get(k), b.hid.get(k)),
             };

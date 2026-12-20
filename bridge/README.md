@@ -100,15 +100,15 @@ Environment: `FMB_PORT`, `FMB_SEQ_LOG`, and `FMB_NO_SETTLE=1` (skips the pauses 
 - Loads next to FM27Bridge (27027) and other BepInEx plugins; no Harmony conflicts.
 - `PING` says `waiting` until FM's UI opens its first channel (main menu is enough), then `ready`.
 - References are learned only once FM's UI has used them: after loading a save, `CalendarReference` (enough for
-  `FMB.context()`), `TeamTacticReference` and `TeamTrainingReference` are known. `FmbClient::context()` filters `REFS` by
+  `FmbClient::context()`), `TeamTacticReference` and `TeamTrainingReference` are known. `FmbClient::context()` filters `REFS` by
   the live `session=<n>` id (ignoring stale `bridge_refs.txt` entries left over from earlier saves) and checks
   `TeamTrainingReference`, `CalendarReference`, then `ScoutingInfoReference`. **`SetPieceReference` is only known after
   opening Tactics › Set Pieces once**; before that every set-piece `READ` returns `null`.
-- **Place my XI** ✅: tactic name, 11 slots + persons, selection order and person↔uid map read correctly; placing a bench
-  player in a slot and putting the original back restores the exact original state.
+- **XI placement** ✅: tactic name, 11 slots + persons, selection order and person↔uid map read correctly; placing a bench
+  player in a slot and putting the original back restores the exact original state (`FmbClient::apply_xi`, part of *Apply in FM*).
 - **Set pieces › Apply in FM** ✅ (checked on FM's screen): corner + direct free-kick takers per foot replaced (old
   entries removed, no duplicates), corner technique (inswinging) and aim for (far post) applied.
-- **Corner routines** ✅ (app `FMB.applyRoutine`, plugin ≥ 0.3): with Tactics › Set Pieces › Corners open in FM, each slot gets
+- **Corner routines** ✅ (`FmbClient::apply_routine`, plugin ≥ 0.3): with Tactics › Set Pieces › Corners open in FM, each slot gets
   the instruction the app planned for the player FM put there (attacking and defending; the app asks the user to click
   Attacking/Defending). Verified on both, with read-back and restore (`fmb setpiece routine`).
 - Read-back limits: `1786266473` (takers) returns just one 2-entry list `{sel, person}` with no kind/foot, unchanged by
@@ -130,8 +130,8 @@ Full list at the top of `Plugin.cs`.
 ## After an FM27 patch
 1. Launch FM; check `BepInEx\LogOutput.log` and `bridge.log` — the plugin must load.
 2. Settings › Integrations › *Check connection* → "connected", FM version shown.
-3. On a **test save**: *Place my XI in FM* and compare with the game's tactic screen.
-4. If it fails: send `EVENTS`, do the action by hand in FM, compare the ids FM sent with `FmbIds` in
+3. On a **test save**: run *Apply in FM* (or `fmb` read/write checks) and compare with the game's tactic screen.
+4. If it fails: run `fmb raw "RECORD 1"`, do the action by hand in FM, run `fmb raw "EVENTS"` (then `fmb raw "RECORD 0"`), compare the ids FM sent with `FmbIds` in
    `crates/core/src/live/fmbridge/ids.rs` (every event/property/key id lives there) and update them.
 
 ## Capturing a new action
@@ -245,37 +245,36 @@ goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-inde
 - **`FmbClient::read_persons(person_ids, default_club)`:** deduplicates non-zero FM `person_id`s in order, batch-reads the 11 core `PersonReference` properties above in one `READ` call, skips incomplete entries (empty name or fewer than 3 attributes), seeds the session `person_ids` cache (`unique_id -> person_id`), and returns `Vec<BridgeLivePerson>`.
 - **`FmbClient::refresh_players_by_uniq(targets, allow_search_lookup, say)`:** resolves each target's `unique_id` through the session `person_ids` cache first (seeded by `read_squad`, `next_opponent`, `find_person`, `read_persons`, and `seed_person_ids`) so warm refreshes issue zero `WRITE` commands. When `allow_search_lookup` is `true`, uncached targets fall back to `find_person` (`WRITE SearchReference` + `unique_id` confirmation); when `false`, uncached targets are returned in `missing` with `search_lookups = 0` and no writes. All resolved `person_id`s are then batch-fetched in one `read_persons` call and can be merged into `ScoutDb` via `merge_live_players_into_scout_db` (updating visible attributes, positions, age, height, foot, name, and club while keeping `fmsave`-only fields intact).
 
-### Tactics (work in progress, FM27 EN, recorded 22 Nov)
-Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;1685218662=<team>`.
-- **Verified from the bridge** (seen on FM's screen): mentality = `WRITE …|1162170689 {1886680684: n, 1903577654: label}`
-  (options in `1280014444`: Very Defensive 1 … Balanced 4, Positive 5 …); move a position = event `21`
-  {`929121399` {`929121399` from-bits, `1769491558` in-possession, `857762170` slot}, `944851554` {`944851554` to-bits, `1769491558`}}.
-  In-possession bits = the app's `posBits`, plus `2^21` (left of a central pair) / `2^20` (right), e.g. DCL 2097168.
-- Slots: `1919628150` (11 records: `1414752632` slot, `1835167823` IP position, `1668237639` OOP position, `1886157170` player).
-  Out-of-possession positions use another bit set (32768, 2^35, 2^42 …): mapping still to do.
-- **Role (in possession)**: event `1467503190` {`1414752632` slot, `1349481322` {`1886680684` 1, `1903577654` role record
-  {`1349481322` role bit, `909713440` name, `1464367445` rating}}, `1265792339` True}. Role bits are global (ST: Deep-Lying
-  Forward 1024, Centre Forward 2048, Target Forward 262144, Poacher 524288, Channel Forward 2^31, False Nine 2^40); the
-  selected slot's role list (with names) is `2033407086`. Out-of-possession role change produced no event: to redo.
-- Team instructions: changing directness / line of engagement / defensive line wrote `1381059181`, `1749303654` and events
-  `1515149153`, `879515246`: to decode one at a time. Name `1851878757`, style `1836216183` (presets `1214728517`).
+### Team Instructions › Set For (Next Match vs All Matches) (FM 27.2.1, plugin 0.4.5)
+- Recorded from FM's own clicks (`RECORD 1` / `EVENTS`, one action per round: FM's clock fills the 500-entry buffer in minutes):
+  *Set For* is event `1933068080` on `TeamTacticReference` (the usual team pairs) with `["System.Boolean","True"]` = Next Match (temporary),
+  `"False"` = All Matches (permanent). A Tempo press under Next Match sent the ordinary `862931569` event with the same pairs: the order carries
+  no scope, the *Set For* toggle does.
+- Sent through the bridge: `1933068080 True` switched FM's screen from All Matches to Next Match, and Tempo presses sent after it
+  landed under Next Match (seen on FM's screen). FM shows *Set For* only on match day (Team Selection › Team Instructions) and puts
+  the previous instructions back after the match (FM's own behaviour, not something the app does).
+- Native: `FmbClient::apply_team_instructions(ti, next_match)` (`FmbIds::TACTIC_SET_FOR_NEXT_MATCH`, with `apply_next_match_tis` as a shorthand). `apply_tactic` always sends `1933068080 False` before writing full base TIs so a prior next-match toggle never redirects a full tactic apply.
+- Opposition instructions (seen once, not decoded): changing one OI wrote property `1865705799` on `TeamTacticReference` with
+  `1651271022=0` (not `1`), value `{1886680684: option, 1903577654: label}` ("Always", then "-" when reverted). The opponent player
+  and the instruction were not in that write.
 
 ### Tactic › Apply in FM (verified on FM's screen, plugin 0.4.2)
-- Left/right of a central pair: **left = 2^20, right = 2^21** (DCL = 16 + 1048576).
+- Active tactic = `TeamTacticReference|825307168=126;<session>;1651271022=1;1685218662=<team>`.
+- Mentality: `WRITE …|1162170689 {1886680684: n, 1903577654: label}` (options in `1280014444`: Very Defensive 1 … Balanced 4, Positive 5 …). Name `1851878757`, style `1836216183` (presets `1214728517`).
+- Move a position: event `21` {`929121399` {`929121399` from-bits, `1769491558` in-possession, `857762170` slot}, `944851554` {`944851554` to-bits, `1769491558`}}. Left/right of a central pair: **left = 2^20, right = 2^21** (DCL = 16 + 1048576). Slots list: `1919628150` (11 records: `1414752632` slot, `1835167823` IP position, `1668237639` OOP position, `1886157170` player).
 - Role event `1467503190` works in and out of possession (`1265792339` True/False); role bits are 64-bit (plugin ≥ 0.4.2).
   Read back: IP role = `930166885`[slot].`1698852728`; OOP role = `1798391651`.`1417167458`[slot].`1349481322` minus the flags 2^21..2^23
   (since FM27 27.2.0 `1798391651` is a record and the slot list sits in its entry `1417167458`; before that it was the list itself).
-  The app's role → FM bits table is `FMB_IDS.tactic.roles` (68 of 77 roles; the others weren't on the positions clicked).
+  The app's role → FM bits table is `FmbIds::TACTIC_ROLES` (69 of 77 roles; the other 8 weren't on the positions clicked).
 - Team instructions: event `862931569` = › next option, `1249276755` = ‹ previous; value = instruction id (1–30). The arrows
-  stop at the ends, and FM drops presses that arrive too fast (150 ms between presses). Table: `FMB_IDS.tactic.ti`
+  stop at the ends, and FM drops presses that arrive too fast (150 ms between presses). Table: `FmbIds::TACTIC_TIS`
   (instruction id, number of FM options, app option → FM option). Ids 2, 13 and 14 never appeared.
 - Out-of-possession formation: same move event with `1769491558` False (slot id in `857762170`); the slot's OOP position is `927294289`.
 - **Moves and roles are confirmed one by one.** With FM's Tactics screen closed (e.g. on the Portal), FM drops most moves sent
   150 ms apart and role changes sent 80 ms apart: a new tactic stayed at its 4-4-2 default after 6 moves, while the same moves
   sent alone landed. Each move (in and out of possession) and each role change is now read back and re-sent while the slot
   still shows the old value (`MOVE_ATTEMPTS` × `MOVE_POLL_MS`); the report shows how many FM confirmed.
-- Not done yet: creating a new tactic slot.
-- **Create a new tactic** (verified on FM's screen; sequence from FM27 Assistant's TacticFm.cs): event `1412787285` (new), write the
+- **Create a new tactic** (`FmbClient::create_tactic`, verified on FM's screen; sequence from FM27 Assistant's TacticFm.cs): event `1412787285` (new), write the
   style `1381059181` (10 = Clean Slate), wait ~3.5 s, event `1515149153` twice (Next), event `879515246` (confirm); the app then
   applies the tactic on it. **Do not send event `90` first**: replaying the recorded wizard with it replaced the active tactic.
   FM keeps at most 3 tactics (with 3 the app refuses). The list of tactics = the tactic menu `1949648203`, item id 0 ("Copy
@@ -353,15 +352,15 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge/ids.rs`) and are exerci
 - **Client timing (`live/fmbridge/`, `bridge.rs`):** the TCP socket sets `TCP_NODELAY`. Fixed sleeps that waited for FM to apply an event are replaced by `FmbClient::poll_until` read-backs where the client already reads the result (move and role confirm, `apply_xi`, `create_tactic`, `find_person`, `create_focus`, calendar commit). Individual Training reads its three props in one batched `READ` and writes only the props that differ; rest intensity skips rules already live; mentoring skips the delete and recreate when the live groups already match by name and members.
 
 ## Rules (read before touching the bridge)
-- **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `createTactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.
+- **Never replay the recorded "Create New Tactic" wizard with event 90**: it replaced the active tactic. Use `FmbClient::create_tactic` (wizard: new, style, Next, Next, confirm); FM holds at most 3 tactics.
 - Never patch SetData/AddData/SetTarget at plugin load (crashed FM before the main menu); `DATAHOOK 1` mid-game is fine.
 - `SEQ 1` logs to `bridge_seq.txt` at ~100 MB/min: turn it off (`SEQ 0`) when done; FM can stall past ~0.5–1.5 GB.
 - Don't touch the user's saves; ask before changing a real game; keep port 27029 and the Harmony ids unique.
 - BepInEx 6 (IL2CPP) is a prerequisite the app does not install. FM-facing actions are verified with the `fmb` tool (`cargo run -p ta-bridge`, see above); the native client is `crates/core/src/live/fmbridge/` (`FmbIds` in `ids.rs`).
 
 ## Open gaps
-1. **Roles without an FM id:** lhk, ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`fmb enumerate ti` / `fmb enumerate pi` show the technique).
+1. **Roles without an FM id (8 of 77):** ocb, cwcb, swcb, hwb, prwb, fr, ss, soam. Click a player in a position where the role exists in FM and read the role list (`fmb enumerate ti` / `fmb enumerate pi` show the technique).
 2. **App instructions with no FM tile:** player instructions Hold position, Move into channels, Arrive Late, Attack the Defensive Line; team instruction "Play for Set Pieces → Balanced". Hold Up Ball (5), Attack Box Side/Depth, Marking Target options and the second option of Marking (12) were never mapped.
-3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions, captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
+3. **Not decoded:** penalty order (`1649488964`), long throws / taker list moves (`1144009829`), opposition instructions (one write seen, see *Set For › Next Match*), captains, Position vs Player scope of player instructions (only Position is written), team-instruction ids 2, 13, 14.
 4. **Opposition report and live match data:** not started. Leads: FM's opposition analysis screen and `MatchTacticReference` (same event ids as the tactic).
 5. **Player Search screen channel/reference property:** the exact table/channel property id for FM27's Player Search results is not yet confirmed from a live session. `probe_player_search_screen` (exposed via `fmb probe-search`) and `read_player_search_screen` (`FmbIds::SEARCH_SCREEN_TAP_FILTER = "Search"`) read-only probe `REFS` + `TAP Search` and extract candidate `KEY_PERSON_ID` (`1685218662`) values from `PersonReference` / `SearchResultReference` payloads to batch-read visible players with `read_persons` and discover the exact live screen reference.

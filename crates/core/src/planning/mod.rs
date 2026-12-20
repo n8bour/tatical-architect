@@ -2,6 +2,7 @@
 
 pub mod gameplans;
 pub mod generator;
+pub mod match_plan;
 pub mod release_clause;
 pub mod scout_similar;
 pub mod sell_peak;
@@ -25,6 +26,7 @@ pub use scouting::{
     scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
 };
 pub use scout_similar::{similar_players, Similar};
+pub use match_plan::TiSection;
 pub use sell_peak::{sell_signal, PeakKind, SellLevel, SellReason, SellSignal};
 pub use signings::{
     build_signings, parse_club_budget, Signing, SigningsPackage, SigningsRequest, SLOT_CAP,

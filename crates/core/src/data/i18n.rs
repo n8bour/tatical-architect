@@ -1318,6 +1318,12 @@ fn translate_en_rx(core: &str) -> Option<String> {
     if let Some(rest) = core.strip_prefix("Não consegui correr o fmsave. ") {
         return Some(format!("Could not run fmsave. {rest}"));
     }
+    if let Some(rest) = core.strip_prefix("Não consegui correr uvx fmsave: ") {
+        return Some(format!("Could not run uvx fmsave: {rest}"));
+    }
+    if let Some(rest) = core.strip_prefix("uvx fmsave falhou: ") {
+        return Some(format!("uvx fmsave failed: {rest}"));
+    }
     if let Some(rest) = core.strip_prefix("Não consegui copiar o save: ") {
         return Some(format!("Could not copy the save: {rest}"));
     }

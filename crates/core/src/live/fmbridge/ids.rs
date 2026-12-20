@@ -251,6 +251,10 @@ impl FmbIds {
 
     pub const TACTIC_TI_PREV: i64 = 1_249_276_755;
     pub const TACTIC_TI_NEXT: i64 = 862_931_569;
+    /// Team Instructions › Set For: `True` = Next Match, `False` = All Matches (recorded from
+    /// FM's own clicks and sent by the bridge on FM 27.2.1). Only offered on match day; FM itself
+    /// puts next-match changes back after the match.
+    pub const TACTIC_SET_FOR_NEXT_MATCH: i64 = 1_933_068_080;
 
     /// Left/right flags added to central positions (`DCL = DC + TACTIC_LEFT`).
     pub const TACTIC_LEFT: u64 = 1_048_576;

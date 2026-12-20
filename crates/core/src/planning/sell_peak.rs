@@ -114,11 +114,11 @@ fn months_between(from: &str, to: &str) -> Option<i32> {
 /// Id the squad player is filed under in a snapshot (`stable_id` without the `id` fallback,
 /// which for a squad is not the save's id).
 fn snapshot_id(p: &Player) -> Option<&str> {
-    p.uniq
-        .as_deref()
-        .or(p.uid.as_deref())
+    [p.uniq.as_deref(), p.uid.as_deref(), p.meta.uid.as_deref()]
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .find(|s| !s.is_empty())
 }
 
 fn value_trend(p: &Player, baseline: Option<&ScoutBaseline>) -> Option<SellReason> {
@@ -138,6 +138,9 @@ pub fn sell_signal(
     game_date: Option<&str>,
     baseline: Option<&ScoutBaseline>,
 ) -> Option<SellSignal> {
+    if p.loan == Some(true) {
+        return None;
+    }
     let age = p.age?;
     let gap = (p.pa? - p.ca?).round() as i32;
     let kind = peak_kind(p);
@@ -287,5 +290,18 @@ mod tests {
             sell_signal(&p, None, None).unwrap().level,
             SellLevel::SellNow
         );
+    }
+
+    #[test]
+    fn loaned_in_players_have_no_sell_signal_and_meta_uid_matches_baseline() {
+        let mut p = player("MC", 29.0);
+        p.loan = Some(true);
+        assert_eq!(level(&p), None);
+
+        p.loan = None;
+        p.uniq = Some(" ".into());
+        p.uid = None;
+        p.meta.uid = Some("42".into());
+        assert_eq!(snapshot_id(&p), Some("42"));
     }
 }

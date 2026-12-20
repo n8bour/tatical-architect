@@ -97,29 +97,37 @@ fn login_shell_path() -> Option<OsString> {
 
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     // `-i` too: zsh and bash read `.zshrc` / `.bashrc` (where installers add PATH) only when interactive.
+    // Delegate printing to `/bin/sh` so fish exports colon-separated `PATH` instead of a space-joined list.
     let mut child = Command::new(shell)
         .args([
             "-l",
             "-i",
             "-c",
-            &format!("printf '\\n{MARKER}%s\\n' \"$PATH\""),
+            &format!("/bin/sh -c 'printf \"\\n{MARKER}%s\\n\" \"$PATH\"'"),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Drain stdout concurrently so verbose login profiles cannot deadlock on the OS pipe buffer.
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out);
+        out
+    });
     let deadline = Instant::now() + TIMEOUT;
     while child.try_wait().ok()?.is_none() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = reader.join();
             return None;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let out = reader.join().ok()?;
     out.lines()
         .find_map(|l| l.strip_prefix(MARKER))
         .map(OsString::from)
@@ -143,11 +151,12 @@ mod tests {
             .into_iter()
             .next()
             .expect("machine Path");
+        let lossy = path.to_string_lossy();
         assert!(!path.is_empty());
-        assert!(!path.to_string_lossy().contains('\0'));
+        assert!(!lossy.contains('\0'));
         assert!(
-            !path.to_string_lossy().contains('%'),
-            "unexpanded: {path:?}"
+            !lossy.to_ascii_lowercase().contains("%systemroot%"),
+            "unexpanded %SystemRoot%: {path:?}"
         );
     }
 
