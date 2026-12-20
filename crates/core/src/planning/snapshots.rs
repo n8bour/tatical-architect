@@ -53,8 +53,8 @@ pub struct ScoutBaseline {
 pub fn stable_id(p: &ScoutPlayer) -> &str {
     p.uniq
         .as_deref()
-        .or(p.uid.as_deref())
         .filter(|s| !s.is_empty())
+        .or_else(|| p.uid.as_deref().filter(|s| !s.is_empty()))
         .unwrap_or(&p.id)
 }
 
@@ -65,7 +65,7 @@ pub fn growth(p: &ScoutPlayer, baseline: &ScoutBaseline) -> Option<Growth> {
     Some(Growth {
         ca: diff(p.ca, old.ca),
         pa: diff(p.pa, old.pa),
-        value: p.value.zip(old.value).map(|(n, o)| n - o),
+        value: p.value.zip(old.value).map(|(n, o)| n.saturating_sub(o)),
     })
 }
 
@@ -130,6 +130,7 @@ impl ScoutBaseline {
     /// `None` when absent from the baseline or either value is unknown.
     pub fn value_change(&self, id: &str, value: Option<f64>) -> Option<i64> {
         let old = self.stats.get(id)?.value?;
-        Some(value?.round() as i64 - old)
+        let cur = value.filter(|v| v.is_finite())?.round() as i64;
+        Some(cur.saturating_sub(old))
     }
 }

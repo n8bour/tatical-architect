@@ -20,9 +20,12 @@ use crate::engine::scoring::{pos_factor, slot_score};
 use crate::types::{ClubBudget, PosGroup, ScoutContext, ScoutDb, ScoutPlayer, Side, Tactic};
 use rayon::prelude::*;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 /// Entries kept per slot after the dominance cut.
 pub const SLOT_CAP: usize = 64;
+/// Upper bound on branch-and-bound DFS nodes so pathological inputs never stall the UI.
+const MAX_SEARCH_NODES: usize = 250_000;
 /// Positional familiarity below which a player is not considered for a slot (as `best_gain`).
 const MIN_POS_FACTOR: f32 = 0.85;
 
@@ -84,14 +87,16 @@ struct Entry {
 }
 
 /// Fee to sign `p` for the user's club and whether that fee is his release clause: free agents
-/// cost nothing, otherwise the cheaper of his value and the clause that applies. `None` when
-/// neither is known.
+/// cost nothing, otherwise the cheaper of his positive value and the positive clause that applies.
+/// `None` when neither is known.
 fn price(p: &ScoutPlayer, my_nat: Option<i32>, my_rep: Option<i32>) -> Option<(i64, bool)> {
     if p.club.is_empty() {
         return Some((0, false));
     }
-    match (p.value, applicable_clause(p, my_nat, my_rep)) {
-        (Some(v), Some(c)) if c < v => Some((c, true)),
+    let val = p.value.filter(|&v| v >= 0);
+    let clause = applicable_clause(p, my_nat, my_rep).filter(|&c| c > 0);
+    match (val, clause) {
+        (Some(v), Some(c)) if c <= v => Some((c, true)),
         (Some(v), _) => Some((v, false)),
         (None, Some(c)) => Some((c, true)),
         (None, None) => None,
@@ -138,6 +143,9 @@ pub fn build_signings(
     let (Some(tactic), false) = (ctx.tactic, ctx.squad.is_empty()) else {
         return SigningsPackage::default();
     };
+    if req.max == 0 || req.budget < 0 || req.wage_budget.is_some_and(|w| w < 0) {
+        return SigningsPackage::default();
+    }
     let my_nat = ctx.my_club.and_then(|c| my_club_nation(db, c));
     let (priced, skipped) = affordable(db, matches, ctx, req, my_nat);
     let plans = plan_slots(tactic, ctx);
@@ -174,17 +182,51 @@ fn affordable(
     req: SigningsRequest,
     my_nat: Option<i32>,
 ) -> (Vec<(usize, i64, i64)>, usize) {
-    let mine = ctx.my_club.map(|c| c.trim().to_lowercase());
+    let mine = ctx
+        .my_club
+        .map(|c| c.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let squad_ids: HashSet<&str> = ctx
+        .squad
+        .iter()
+        .flat_map(|p| [p.uniq.as_deref(), p.uid.as_deref(), p.meta.uid.as_deref()])
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut seen = HashSet::with_capacity(matches.len());
     let mut skipped = 0;
     let mut priced = Vec::new();
     for &i in matches {
+        if i >= db.players.len() || !seen.insert(i) {
+            continue;
+        }
         let p = &db.players[i];
         if mine.as_deref() == Some(p.club_lower.as_str()) {
             continue;
         }
-        let wage = match (req.wage_budget, p.wage) {
+        if p.loan
+            && mine.as_deref().is_some_and(|m| {
+                let from = p.loan_from.trim();
+                !from.is_empty() && from.eq_ignore_ascii_case(m)
+            })
+        {
+            continue;
+        }
+        if [p.uniq.as_deref(), p.uid.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .any(|id| !id.is_empty() && squad_ids.contains(id))
+        {
+            continue;
+        }
+        let wage = match (req.wage_budget, p.wage.filter(|&w| w >= 0)) {
             (None, _) => 0,
             (Some(_), Some(w)) => w,
+            // Unattached free agents have no current contract wage in fmsave; allow them at 0
+            // (matching scout_filter's wage_max) while skipping employed players with unknown wage.
+            (Some(_), None) if p.club.is_empty() => 0,
             (Some(_), None) => {
                 skipped += 1;
                 continue;
@@ -237,9 +279,13 @@ fn gains_by_slot(
     by_slot
 }
 
-/// Best picks (slot position, entry) over the per-slot candidates, and whether [`SLOT_CAP`] cut any.
+/// Best picks (slot position, entry) over the per-slot candidates, and whether [`SLOT_CAP`] or
+/// the search node cap cut any.
 fn best_package(by_slot: Vec<Vec<Entry>>, req: SigningsRequest) -> (Vec<(usize, Entry)>, bool) {
-    let k = req.max.max(1);
+    if req.max == 0 || req.budget < 0 || req.wage_budget.is_some_and(|w| w < 0) {
+        return (Vec::new(), false);
+    }
+    let k = req.max;
     let mut capped = false;
     let mut slots: Vec<Cands> = by_slot
         .into_par_iter()
@@ -248,13 +294,14 @@ fn best_package(by_slot: Vec<Vec<Entry>>, req: SigningsRequest) -> (Vec<(usize, 
         .collect::<Vec<_>>()
         .into_iter()
         .filter(|(_, kept)| !kept.is_empty())
-        .map(|(slot, mut kept)| {
-            if kept.len() > SLOT_CAP {
+        .map(|(slot, kept)| {
+            let entries: Vec<Entry> = if kept.len() > SLOT_CAP {
                 capped = true;
-                kept.sort_by_key(|&(dominators, e)| (dominators, Reverse(e.gain), e.cost));
-                kept.truncate(SLOT_CAP);
-            }
-            let mut entries: Vec<Entry> = kept.into_iter().map(|(_, e)| e).collect();
+                cap_slot(kept)
+            } else {
+                kept.into_iter().map(|(_, e)| e).collect()
+            };
+            let mut entries = entries;
             entries.sort_by_key(|e| (Reverse(e.gain), e.cost, e.wage, e.player));
             Cands::new(slot, entries)
         })
@@ -262,7 +309,28 @@ fn best_package(by_slot: Vec<Vec<Entry>>, req: SigningsRequest) -> (Vec<(usize, 
     slots.sort_by_key(|s| Reverse(s.max_gain));
     let mut search = Search::new(&slots, req);
     search.run(k);
-    (search.best.picks, capped)
+    (search.best.picks, capped || search.capped)
+}
+
+/// Keeps at most `SLOT_CAP` candidates from a skyband: half by least-dominated highest gain,
+/// half by best gain-per-cost/wage efficiency so multi-signing bargains survive truncation.
+fn cap_slot(mut kept: Vec<(usize, Entry)>) -> Vec<Entry> {
+    let top_n = SLOT_CAP / 2;
+    kept.sort_by_key(|&(dominators, e)| (dominators, Reverse(e.gain), e.cost, e.wage, e.player));
+    let mut out: Vec<Entry> = kept.iter().take(top_n).map(|&(_, e)| e).collect();
+    let mut rest: Vec<(usize, Entry)> = kept.into_iter().skip(top_n).collect();
+    let eff = |e: &Entry| {
+        let denom = (e.cost.max(0) as f64) + (e.wage.max(0) as f64) * 52.0 + 1.0;
+        f64::from(e.gain) / denom
+    };
+    rest.sort_by(|(da, a), (db, b)| {
+        da.cmp(db)
+            .then_with(|| eff(b).total_cmp(&eff(a)))
+            .then_with(|| b.gain.cmp(&a.gain))
+            .then_with(|| a.player.cmp(&b.player))
+    });
+    out.extend(rest.into_iter().take(SLOT_CAP - out.len()).map(|(_, e)| e));
+    out
 }
 
 /// The entries dominated by fewer than `k` others, each with how many dominate it.
@@ -283,30 +351,34 @@ fn skyband(mut es: Vec<Entry>, k: usize) -> Vec<(usize, Entry)> {
     kept
 }
 
-/// A slot's candidates, best gain first, with the upper hull of (cost, gain) for the LP bound.
+/// A slot's candidates, best gain first, with upper hulls of `(cost, gain)` and `(wage, gain)`
+/// for the LP bounds.
 struct Cands {
     slot: usize,
     entries: Vec<Entry>,
     max_gain: i32,
-    hull: Vec<(f64, f64)>,
+    hull_cost: Vec<(f64, f64)>,
+    hull_wage: Vec<(f64, f64)>,
 }
 
 impl Cands {
     fn new(slot: usize, entries: Vec<Entry>) -> Self {
         let max_gain = entries.iter().map(|e| i32::from(e.gain)).max().unwrap_or(0);
-        let hull = upper_hull(&entries);
+        let hull_cost = upper_hull(&entries, |e| e.cost);
+        let hull_wage = upper_hull(&entries, |e| e.wage);
         Self {
             slot,
             entries,
             max_gain,
-            hull,
+            hull_cost,
+            hull_wage,
         }
     }
 }
 
-/// Upper convex hull of (cost, gain) over the entries and the empty pick (0, 0).
-fn upper_hull(entries: &[Entry]) -> Vec<(f64, f64)> {
-    let mut pts: Vec<(i64, i16)> = entries.iter().map(|e| (e.cost, e.gain)).collect();
+/// Upper convex hull of `(weight, gain)` over the entries and the empty pick `(0, 0)`.
+fn upper_hull(entries: &[Entry], weight: impl Fn(&Entry) -> i64) -> Vec<(f64, f64)> {
+    let mut pts: Vec<(i64, i16)> = entries.iter().map(|e| (weight(e).max(0), e.gain)).collect();
     pts.sort_unstable_by_key(|&(c, g)| (c, Reverse(g)));
     let mut hull: Vec<(f64, f64)> = vec![(0.0, 0.0)];
     let mut best = 0;
@@ -336,102 +408,158 @@ struct Segment {
     dgain: f64,
 }
 
+fn hull_segments(slots: &[Cands], pick: impl Fn(&Cands) -> &[(f64, f64)]) -> Vec<Segment> {
+    let mut segments: Vec<Segment> = Vec::new();
+    for (i, s) in slots.iter().enumerate() {
+        for w in pick(s).windows(2) {
+            segments.push(Segment {
+                slot: i,
+                dcost: w[1].0 - w[0].0,
+                dgain: w[1].1 - w[0].1,
+            });
+        }
+    }
+    let slope = |s: &Segment| {
+        if s.dcost > 0.0 {
+            s.dgain / s.dcost
+        } else {
+            f64::INFINITY
+        }
+    };
+    segments.sort_by(|a, b| slope(b).total_cmp(&slope(a)));
+    segments
+}
+
+fn lp_bound(segments: &[Segment], from: usize, room: i64) -> i32 {
+    let mut room = room.max(0) as f64;
+    let mut lp = 0.0;
+    for s in segments.iter().filter(|s| s.slot >= from) {
+        if s.dcost <= room {
+            lp += s.dgain;
+            room -= s.dcost;
+        } else if s.dcost > 0.0 {
+            lp += s.dgain * room / s.dcost;
+            break;
+        }
+    }
+    (lp + 1e-6) as i32
+}
+
 #[derive(Default)]
 struct Best {
     gain: i32,
     cost: i64,
+    wage: i64,
     picks: Vec<(usize, Entry)>,
 }
 
 struct Search<'a> {
     slots: &'a [Cands],
-    /// Hull segments of every slot, steepest gain per cost first.
-    segments: Vec<Segment>,
-    wage_budget: i64,
+    /// Hull segments of every slot, steepest gain per transfer cost first.
+    cost_segments: Vec<Segment>,
+    /// Hull segments of every slot, steepest gain per weekly wage first (when wage-capped).
+    wage_segments: Vec<Segment>,
+    wage_budget: Option<i64>,
     budget: i64,
     stack: Vec<(usize, Entry)>,
     best: Best,
+    nodes: usize,
+    capped: bool,
 }
 
 impl<'a> Search<'a> {
     fn new(slots: &'a [Cands], req: SigningsRequest) -> Self {
-        let mut segments: Vec<Segment> = Vec::new();
-        for (i, s) in slots.iter().enumerate() {
-            for w in s.hull.windows(2) {
-                segments.push(Segment {
-                    slot: i,
-                    dcost: w[1].0 - w[0].0,
-                    dgain: w[1].1 - w[0].1,
-                });
-            }
-        }
-        let slope = |s: &Segment| {
-            if s.dcost > 0.0 {
-                s.dgain / s.dcost
-            } else {
-                f64::INFINITY
-            }
+        let cost_segments = hull_segments(slots, |s| &s.hull_cost);
+        let wage_segments = if req.wage_budget.is_some() {
+            hull_segments(slots, |s| &s.hull_wage)
+        } else {
+            Vec::new()
         };
-        segments.sort_by(|a, b| slope(b).total_cmp(&slope(a)));
         Self {
             slots,
-            segments,
-            wage_budget: req.wage_budget.unwrap_or(i64::MAX),
+            cost_segments,
+            wage_segments,
+            wage_budget: req.wage_budget,
             budget: req.budget,
             stack: Vec::new(),
             best: Best::default(),
+            nodes: 0,
+            capped: false,
         }
     }
 
     fn run(&mut self, max: usize) {
-        self.dfs(0, max, self.budget, self.wage_budget, 0, 0);
+        self.dfs(
+            0,
+            max,
+            self.budget,
+            self.wage_budget.unwrap_or(i64::MAX),
+            0,
+            0,
+            0,
+        );
     }
 
-    /// Upper bound on the extra gain from slots `from..` with `left` picks and `budget`: the
-    /// smaller of the LP relaxation of the knapsack and the best `left` per-slot gains.
-    fn bound(&self, from: usize, budget: i64, left: usize) -> i32 {
-        let mut room = budget as f64;
-        let mut lp = 0.0;
-        for s in self.segments.iter().filter(|s| s.slot >= from) {
-            if s.dcost <= room {
-                lp += s.dgain;
-                room -= s.dcost;
-            } else {
-                lp += s.dgain * room / s.dcost;
-                break;
-            }
-        }
+    /// Upper bound on the extra gain from slots `from..` with `left` picks, `budget` and `wage`:
+    /// the smallest of the transfer LP, the wage LP (when wage-capped), and the best `left` gains.
+    fn bound(&self, from: usize, budget: i64, wage: i64, left: usize) -> i32 {
         let count: i32 = self.slots[from..]
             .iter()
             .take(left)
             .map(|s| s.max_gain)
             .sum();
-        count.min((lp + 1e-6) as i32)
+        let mut upper = count.min(lp_bound(&self.cost_segments, from, budget));
+        if self.wage_budget.is_some() {
+            upper = upper.min(lp_bound(&self.wage_segments, from, wage));
+        }
+        upper
     }
 
-    fn improves(&self, gain: i32, cost: i64) -> bool {
-        gain > self.best.gain || (gain == self.best.gain && cost < self.best.cost)
+    fn improves(&self, gain: i32, cost: i64, wage: i64) -> bool {
+        gain > self.best.gain
+            || (gain == self.best.gain
+                && (cost < self.best.cost || (cost == self.best.cost && wage < self.best.wage)))
     }
 
-    fn dfs(&mut self, i: usize, left: usize, budget: i64, wage: i64, gain: i32, cost: i64) {
-        if self.improves(gain, cost) {
+    #[allow(clippy::too_many_arguments)]
+    fn dfs(
+        &mut self,
+        i: usize,
+        left: usize,
+        budget: i64,
+        wage_room: i64,
+        gain: i32,
+        cost: i64,
+        wage_used: i64,
+    ) {
+        self.nodes += 1;
+        if self.nodes > MAX_SEARCH_NODES {
+            self.capped = true;
+            return;
+        }
+        if self.improves(gain, cost, wage_used) {
             self.best = Best {
                 gain,
                 cost,
+                wage: wage_used,
                 picks: self.stack.clone(),
             };
         }
         if left == 0 || i == self.slots.len() {
             return;
         }
-        let ceiling = gain + self.bound(i, budget, left);
-        if ceiling < self.best.gain || (ceiling == self.best.gain && cost >= self.best.cost) {
+        let ceiling = gain + self.bound(i, budget, wage_room, left);
+        if ceiling < self.best.gain
+            || (ceiling == self.best.gain
+                && (cost > self.best.cost
+                    || (cost == self.best.cost && wage_used >= self.best.wage)))
+        {
             return;
         }
         let slots = self.slots;
         for &e in &slots[i].entries {
             if e.cost > budget
-                || e.wage > wage
+                || e.wage > wage_room
                 || self.stack.iter().any(|(_, x)| x.player == e.player)
             {
                 continue;
@@ -441,13 +569,17 @@ impl<'a> Search<'a> {
                 i + 1,
                 left - 1,
                 budget - e.cost,
-                wage - e.wage,
+                wage_room - e.wage,
                 gain + i32::from(e.gain),
                 cost + e.cost,
+                wage_used + e.wage,
             );
             self.stack.pop();
+            if self.capped {
+                return;
+            }
         }
-        self.dfs(i + 1, left, budget, wage, gain, cost);
+        self.dfs(i + 1, left, budget, wage_room, gain, cost, wage_used);
     }
 }
 
@@ -466,9 +598,13 @@ pub fn parse_club_budget(text: &str) -> Option<ClubBudget> {
         let i = head.iter().position(|h| h.trim() == name)?;
         row.get(i).map(|s| s.trim())
     };
+    let month = cell("month")?.trim();
+    if month.is_empty() {
+        return None;
+    }
     let money = |name: &str| cell(name)?.parse::<i64>().ok();
     Some(ClubBudget {
-        month: cell("month")?.to_string(),
+        month: month.to_string(),
         transfer_remaining: money("transfer_budget_remaining").map(|v| v.max(0)),
         wage_budget: money("wage_budget_weekly").filter(|&v| v > 0),
         wage_payroll: money("wage_payroll_weekly"),
@@ -832,6 +968,95 @@ mod tests {
             "club_uid,month,transfer_budget_remaining,wage_budget_weekly,wage_payroll_weekly\n"
         )
         .is_none());
+        assert!(parse_club_budget(
+            "club_uid,month,transfer_budget_remaining,wage_budget_weekly,wage_payroll_weekly\n7,,100,100,50\n"
+        )
+        .is_none());
         assert!(parse_club_budget("").is_none());
+    }
+
+    #[test]
+    fn edge_cases_zero_max_negative_budget_free_agents_and_loaned_out() {
+        let mut free_no_wage = defender(1, 20, None, true);
+        free_no_wage.wage = None;
+        let mut loaned_out = defender(2, 20, Some(100), false);
+        loaned_out.loan = true;
+        loaned_out.loan_from = "My FC".into();
+
+        let (t, squad) = setup();
+        let db = ScoutDb {
+            players: vec![free_no_wage, loaned_out],
+            ..ScoutDb::default()
+        };
+        let ctx = ScoutContext {
+            tactic: Some(&t),
+            squad: &squad,
+            my_club: Some("My FC"),
+            ..ScoutContext::default()
+        };
+        // max == 0 and negative budgets always return empty.
+        assert!(build_signings(&db, &[0, 1], &ctx, req(10_000, 0)).signings.is_empty());
+        assert!(build_signings(&db, &[0, 1], &ctx, req(-500, 3)).signings.is_empty());
+        // With a wage budget set, free agents with unknown wage are still eligible, while
+        // our own loaned-out player is excluded.
+        let pkg = build_signings(
+            &db,
+            &[0, 1, 0],
+            &ctx,
+            SigningsRequest {
+                budget: 10_000,
+                wage_budget: Some(50_000),
+                max: 3,
+            },
+        );
+        assert_eq!(pkg.signings.len(), 1);
+        assert_eq!(pkg.signings[0].index, 0);
+    }
+
+    #[test]
+    fn tight_wage_budget_on_free_agents_stays_fast_and_exact() {
+        // 250 free agents (cost == 0) with correlated (wage, gain) across slots: previously
+        // unpruned by transfer-only LP bound.
+        let groups = [PosGroup::Dc, PosGroup::Mc, PosGroup::St, PosGroup::DLr, PosGroup::AmLr, PosGroup::Dm];
+        let base = base_player();
+        let players: Vec<ScoutPlayer> = (0..250)
+            .map(|i| {
+                let mut p = base.clone();
+                let lvl = (11 + (i % 10)) as u8;
+                p.attrs = [lvl; Attr::COUNT];
+                p.pos_mask = groups[i % groups.len()].bit();
+                p.club.clear();
+                p.club_lower.clear();
+                p.value = None;
+                p.wage = Some(((i % 10) as i64 + 1) * 5_000);
+                p.id = format!("fa{i}");
+                p
+            })
+            .collect();
+        let (t, squad) = setup();
+        let db = ScoutDb {
+            players,
+            ..ScoutDb::default()
+        };
+        let all: Vec<usize> = (0..db.players.len()).collect();
+        let ctx = ScoutContext {
+            tactic: Some(&t),
+            squad: &squad,
+            ..ScoutContext::default()
+        };
+        let t0 = Instant::now();
+        let pkg = build_signings(
+            &db,
+            &all,
+            &ctx,
+            SigningsRequest {
+                budget: 50_000_000,
+                wage_budget: Some(60_000),
+                max: 5,
+            },
+        );
+        assert!(!pkg.signings.is_empty());
+        assert!(pkg.total_wage() <= 60_000);
+        assert!(t0.elapsed().as_millis() < 500, "wage-bound search took too long");
     }
 }

@@ -20,13 +20,18 @@ pub struct Similar {
     pub cheaper: bool,
 }
 
-/// Per-attribute weights for the compared player: goalkeepers use the goalkeeping attributes,
-/// outfielders the rest, both tilted towards the attributes the position's match engine rewards.
+/// Per-attribute weights for the compared player: goalkeepers use goalkeeping, mental and
+/// physical attributes; outfielders use technical, mental and physical; both tilted towards
+/// the attributes the position's match engine rewards.
 fn attr_weights(group: PosGroup) -> [f32; Attr::COUNT] {
-    let gk = group == PosGroup::Gk;
+    let excluded = if group == PosGroup::Gk {
+        AttrCat::Technical
+    } else {
+        AttrCat::Goalkeeping
+    };
     let mut w = [0.0; Attr::COUNT];
     for a in Attr::ALL {
-        if (a.category() == AttrCat::Goalkeeping) == gk {
+        if a.category() != excluded {
             w[a.index()] = 1.0;
         }
     }
@@ -98,7 +103,22 @@ pub fn similar_players(db: &ScoutDb, idx: usize, n: usize) -> Vec<Similar> {
         .map(|(gap, index)| Similar {
             index,
             score: ((1.0 - gap / MAX_GAP).clamp(0.0, 1.0) * 100.0).round() as u8,
-            cheaper: matches!((db.players[index].value, target.value), (Some(v), Some(t)) if v < t),
+            cheaper: matches!((db.players[index].value, target.value), (Some(v), Some(t)) if v > 0 && v < t),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gk_weights_include_mental_physical_and_top_me_weights() {
+        let w = attr_weights(PosGroup::Gk);
+        assert!(w[Attr::Agi.index()] > 1.0, "GK Agility ME weight must apply");
+        assert!(w[Attr::Cnt.index()] > 1.0, "GK Concentration ME weight must apply");
+        assert!(w[Attr::Ref.index()] > 1.0, "GK Reflexes must be weighted");
+        assert!(w[Attr::Pos.index()] >= 1.0, "GK Positioning must be weighted");
+        assert_eq!(w[Attr::Fin.index()], 0.0, "Technical attrs excluded for GK");
+    }
 }
