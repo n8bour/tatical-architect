@@ -287,12 +287,28 @@ impl<T: BridgeTransport> FmbClient<T> {
     ) -> Result<Option<i64>, BridgeError> {
         const FIND_PERSON_POLL_MS: [u64; 10] = [50, 100, 150, 200, 300, 400, 500, 600, 700, 800];
         let sp = FmbIds::search_pairs();
-        self.write(
+        if let Err(err) = self.write(
             "SearchReference",
             &sp,
             FmbIds::SEARCH_TEXT,
             &json!(["System.String", name]),
-        )?;
+        ) {
+            if matches!(
+                &err,
+                BridgeError::Protocol(msg)
+                    if msg.contains("SearchReference")
+                        && msg.contains("Default constructor not found")
+            ) {
+                return Err(BridgeError::State(
+                    self.l(
+                        "A pesquisa do FM27 ainda não foi aberta nesta sessão (Bridge ≤ 0.4.5): clica uma vez na barra de pesquisa do FM27 ou atualiza o plugin Tactical Bible Bridge para 0.4.6 em Definições › Integrações.",
+                        "FM27's search bar hasn't been opened yet this session (Bridge ≤ 0.4.5): click FM27's top search bar once, or update Tactical Bible Bridge to 0.4.6 in Settings › Integrations.",
+                    )
+                    .to_string(),
+                ));
+            }
+            return Err(err);
+        }
         let found = self.poll_until(&FIND_PERSON_POLL_MS, |s| {
             let res = s.read(&[("SearchReference", &sp, FmbIds::SEARCH_PEOPLE)])?;
             let ids: Vec<i64> = Self::items(res.first().and_then(|v| v.as_ref()))

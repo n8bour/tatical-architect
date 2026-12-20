@@ -124,7 +124,10 @@ Diagnostics (0.3+): `READAT <parentHex|auto> …` (read under FM's own screen no
 through own context nodes, no FM screen needed) · (0.4.5+): split into `Plugin.cs`, `Protocol.cs`, `Server.cs`,
 `TreeReader.cs`, `Patches.cs`; fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race and replaced per-write
 `Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()` (verified live on FM27 `27.2.1.2536568`:
-read-only `status`/`training effectiveness`/`schedules`/`weeks`, plus `training week-schedule` write and restore on a test save).
+read-only `status`/`training effectiveness`/`schedules`/`weeks`, plus `training week-schedule` write and restore on a test save) ·
+(0.4.6+): `BuildRef` passes `nonPublic: true` to `Il2CppSystem.Activator.CreateInstance` (with `FormatterServices.GetUninitializedObject`
+fallback) so references with private parameterless constructors (such as `FM.UI.SearchReference` before the user opens FM27's top search bar)
+work immediately.
 Full list at the top of `Plugin.cs`.
 
 ## After an FM27 patch
