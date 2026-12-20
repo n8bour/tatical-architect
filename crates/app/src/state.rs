@@ -330,7 +330,9 @@ pub struct AppState {
     pub squad_source: String,
     pub opponent: Vec<Player>,
     pub opponent_source: String,
-    /// Next-match changes made on the Opponent screen; only valid for `opponent_source`.
+    /// Stable, language-independent key for `opponent` (used to scope `match_plan`).
+    pub opponent_key: String,
+    /// Next-match changes made on the Opponent screen; only valid for `opponent_key`.
     pub match_plan: MatchPlan,
     pub my_club: String,
     /// FM27 sheet in PT: `false` keeps the in-game (English) names, `true` translates them.
@@ -405,6 +407,7 @@ impl AppState {
             squad_source: String::new(),
             opponent: Vec::new(),
             opponent_source: String::new(),
+            opponent_key: String::new(),
             match_plan: MatchPlan::default(),
             my_club: String::new(),
             sheet_names_pt: false,
@@ -490,7 +493,12 @@ impl AppState {
         self.squad_source = p.squad.source;
         self.opponent = p.opp.players;
         self.opponent_source = p.opp.source;
-        self.match_plan = p.match_plan;
+        self.opponent_key = opponent_fingerprint(&self.opponent, &self.opponent_source);
+        self.match_plan = if p.match_plan.opponent == self.opponent_key {
+            p.match_plan
+        } else {
+            MatchPlan::default()
+        };
         self.my_club = p.my_club.unwrap_or_default();
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.shortlist_entries = p.shortlist;
@@ -589,28 +597,48 @@ impl AppState {
         }
     }
 
-    /// Replaces the opponent; a next-match plan made against another opponent ends. Returns
-    /// whether a plan that changed the tactic ended (the pitch then needs a resync).
+    /// Replaces the opponent using a content-derived identity key. Returns whether an active
+    /// plan ended (the animated pitch then needs a resync).
     pub fn set_opponent(&mut self, players: Vec<Player>, source: String) -> bool {
-        let ended = source != self.opponent_source && self.active_plan().is_some();
-        if source != self.opponent_source {
+        self.set_opponent_with_key(players, source, None)
+    }
+
+    /// Replaces the opponent with an explicit language-independent `key` (e.g. FM team + fixture)
+    /// or falls back to a player/club fingerprint. A next-match plan made against another opponent
+    /// ends. Returns whether an active plan ended.
+    pub fn set_opponent_with_key(
+        &mut self,
+        players: Vec<Player>,
+        source: String,
+        key: Option<String>,
+    ) -> bool {
+        let new_key = if players.is_empty() {
+            String::new()
+        } else {
+            key.filter(|k| !k.trim().is_empty())
+                .unwrap_or_else(|| opponent_fingerprint(&players, &source))
+        };
+        let changed = new_key != self.opponent_key;
+        let ended = changed && self.active_plan().is_some();
+        if changed {
             self.match_plan = MatchPlan::default();
         }
         self.opponent = players;
         self.opponent_source = source;
+        self.opponent_key = new_key;
         ended
     }
 
     /// The next-match plan of the loaded opponent, if it changes anything.
     pub fn active_plan(&self) -> Option<&MatchPlan> {
-        Some(&self.match_plan).filter(|p| p.is_active_for(&self.opponent_source))
+        Some(&self.match_plan).filter(|p| p.is_active_for(&self.opponent_key))
     }
 
     /// The plan to edit for the loaded opponent (a fresh one if the stored plan is stale).
     pub fn plan_mut(&mut self) -> &mut MatchPlan {
-        if self.match_plan.opponent != self.opponent_source {
+        if self.match_plan.opponent != self.opponent_key {
             self.match_plan = MatchPlan {
-                opponent: self.opponent_source.clone(),
+                opponent: self.opponent_key.clone(),
                 ..MatchPlan::default()
             };
         }
@@ -702,6 +730,7 @@ impl AppState {
             }),
             saved: Some(self.saved_tactics.clone()),
             my_club: non_empty(&self.my_club).map(str::to_string),
+            match_plan: self.active_plan().cloned(),
         };
         serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
     }
@@ -735,6 +764,7 @@ impl AppState {
                     opp,
                     saved,
                     my_club,
+                    match_plan,
                     ..
                 }) = serde_json::from_value::<AppBackup>(val.clone())
                 {
@@ -746,8 +776,16 @@ impl AppState {
                         self.squad_source = s.source;
                     }
                     if let Some(o) = opp {
-                        self.opponent = o.players;
-                        self.opponent_source = o.source;
+                        self.set_opponent(o.players, o.source);
+                    }
+                    if let Some(mut mp) = match_plan.filter(|p| !p.is_empty()) {
+                        if !self.opponent_key.is_empty()
+                            && (mp.opponent == self.opponent_key
+                                || mp.opponent == self.opponent_source)
+                        {
+                            mp.opponent = self.opponent_key.clone();
+                            self.match_plan = mp;
+                        }
                     }
                     if let Some(sv) = saved {
                         self.saved_tactics = sv;
@@ -845,6 +883,43 @@ impl AppState {
         }
         count
     }
+}
+
+/// Language-independent identity key for an imported opponent squad: hashes the club name and
+/// sorted player ids/names so reusing a filename for a different club resets the plan, while
+/// switching EN↔PT preserves it.
+fn opponent_fingerprint(players: &[Player], source: &str) -> String {
+    if players.is_empty() {
+        return String::new();
+    }
+    let mut keys: Vec<&str> = players
+        .iter()
+        .map(|p| {
+            p.uniq
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| p.uid.as_deref().filter(|s| !s.is_empty()))
+                .or_else(|| p.meta.uid.as_deref().filter(|s| !s.is_empty()))
+                .unwrap_or(p.name.as_str())
+        })
+        .collect();
+    keys.sort_unstable();
+    let club = players
+        .iter()
+        .filter_map(|p| p.club.as_deref().or(p.meta.club.as_deref()))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or(source.trim());
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for b in club.to_lowercase().bytes().chain([0u8]) {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    for k in keys {
+        for b in k.bytes().chain([0u8]) {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("opp:{hash:016x}")
 }
 
 pub fn non_empty(s: &str) -> Option<&str> {

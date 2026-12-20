@@ -823,8 +823,17 @@ impl<T: BridgeTransport> FmbClient<T> {
             t.ment.as_str()
         ));
 
-        // 5. Team instructions
+        // 5. Team instructions (always switch Set For back to All Matches so a prior
+        // next-match apply never redirects a full base tactic apply).
         say(self.l("Instruções de equipa", "Team instructions"));
+        let all_matches = json!(["System.Boolean", "False"]);
+        self.send(
+            FmbIds::TACTIC_SET_FOR_NEXT_MATCH,
+            "TeamTacticReference",
+            &p,
+            &all_matches,
+        )?;
+        self.transport.sleep_ms(150);
         let all = FmbIds::TACTIC_TIS.iter().map(|spec| {
             (
                 spec,
@@ -837,32 +846,42 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(done)
     }
 
-    /// Writes `ti` (app key → option index) for the next match only: switches FM's Team
-    /// Instructions › Set For to Next Match, then sets each instruction. FM offers the switch
-    /// only on match day and puts the previous instructions back after the match.
-    pub fn apply_next_match_tis(
+    /// Writes `ti` (app key → option index) directly to FM after toggling Team Instructions ›
+    /// Set For to either Next Match (`next_match = true`, temporary — FM puts the previous
+    /// instructions back after the match) or All Matches (`next_match = false`, permanent).
+    pub fn apply_team_instructions(
         &mut self,
         ti: &BTreeMap<String, usize>,
+        next_match: bool,
     ) -> Result<Vec<String>, BridgeError> {
         self.require_tactic_writes()?;
         let p = FmbIds::tactic_pairs(self.context()?);
-        let next_match = json!(["System.Boolean", "True"]);
+        let scope_val = json!(["System.Boolean", if next_match { "True" } else { "False" }]);
         self.send(
             FmbIds::TACTIC_SET_FOR_NEXT_MATCH,
             "TeamTacticReference",
             &p,
-            &next_match,
+            &scope_val,
         )?;
         self.transport.sleep_ms(150);
         let chosen = ti
             .iter()
             .filter_map(|(key, &v)| FmbIds::ti_spec(key).map(|spec| (spec, v)));
         let line = self.press_tis(&p, chosen)?;
-        Ok(vec![
+        let scope_label = if next_match {
             self.l("Definir para: próximo jogo", "Set For: Next Match")
-                .to_string(),
-            line,
-        ])
+        } else {
+            self.l("Definir para: todos os jogos", "Set For: All Matches")
+        };
+        Ok(vec![scope_label.to_string(), line])
+    }
+
+    /// Writes `ti` for the next match only (`Set For: Next Match`).
+    pub fn apply_next_match_tis(
+        &mut self,
+        ti: &BTreeMap<String, usize>,
+    ) -> Result<Vec<String>, BridgeError> {
+        self.apply_team_instructions(ti, true)
     }
 
     /// Tactic writes use 64-bit role events and need plugin 0.4.2 or newer.

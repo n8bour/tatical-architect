@@ -1,6 +1,7 @@
-//! Opponent › next-match plan: the recommended team instructions applied to the next match only
-//! (all, per section or one by one) and undone the same way, opposition instructions ticked once
-//! set by hand in FM, and "Send to FM" through Team Instructions › Set For › Next Match.
+//! Opponent › tactical adjustments: toggle FM's Set For scope (Next Match = temporary vs
+//! All Matches = permanent), pick which recommended team instructions to include (all non-base
+//! items checked by default), and apply them directly to FM in one click. Also shows the
+//! opposition-instruction checklist for dangerous players and the Analyse notice banner.
 
 use super::sync_animated_pitch;
 use crate::state::{BackendBridgeTransport, NavSection, TacticTab, TeamTab, ToastKind};
@@ -15,60 +16,75 @@ use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
 use ta_core::data::{l, pt_terms, ti_by_key, ti_name, ti_opt_name, ti_val};
 use ta_core::planning::TiSection;
-use ta_core::types::{Lang, MatchPlan, OpponentDanger, OpponentPlanItem, OpponentReport};
+use ta_core::types::{Lang, MatchPlan, OpponentDanger, OpponentPlanItem, OpponentReport, Tactic};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemState {
-    Pending,
-    /// In the next-match plan.
+    /// Selected to apply (default for non-base recommendations).
+    Selected,
+    /// Unchecked by the user.
+    Unchecked,
+    /// Already active in the temporary next-match plan (and different from base).
     Planned,
-    /// The base tactic already has it.
+    /// Already matched by the base tactic (and not overridden to something else by the plan).
     InBase,
 }
 
 fn item_state(app: &ArchitectApp, item: &OpponentPlanItem) -> ItemState {
-    let planned = app
-        .state
-        .active_plan()
-        .is_some_and(|p| p.ti.get(item.ti) == Some(&item.value));
-    if planned {
-        ItemState::Planned
-    } else if ti_val(&app.state.tactic, item.ti) == item.value {
-        ItemState::InBase
+    let base_v = ti_val(&app.state.tactic, item.ti);
+    let plan_v = app.state.active_plan().and_then(|p| p.ti.get(item.ti).copied());
+    if plan_v == Some(item.value) && base_v != item.value {
+        return ItemState::Planned;
+    }
+    if base_v == item.value && plan_v.is_none() {
+        return ItemState::InBase;
+    }
+    if app.team_ui.opp_excluded_ti.contains(item.ti) {
+        ItemState::Unchecked
     } else {
-        ItemState::Pending
+        ItemState::Selected
     }
 }
 
-/// Instructions (`ti` key, value) of `items` in `state`.
-fn in_state(
-    app: &ArchitectApp,
-    items: &[&OpponentPlanItem],
-    state: ItemState,
-) -> Vec<(&'static str, usize)> {
-    items
+/// Checked items ready to apply (`key -> target option`), excluding items already identical in base.
+fn checked_items(app: &ArchitectApp, rep: &OpponentReport) -> BTreeMap<String, usize> {
+    rep.plan
         .iter()
-        .filter(|i| item_state(app, i) == state)
-        .map(|i| (i.ti, i.value))
+        .filter(|item| {
+            matches!(
+                item_state(app, item),
+                ItemState::Selected | ItemState::Planned
+            )
+        })
+        .map(|item| (item.ti.to_string(), item.value))
         .collect()
 }
 
-/// Adds (`on`) or removes instructions from the next-match plan.
-fn set_planned(
-    this: &mut ArchitectApp,
-    items: &[(&'static str, usize)],
-    on: bool,
-    cx: &mut Context<ArchitectApp>,
-) {
-    let plan = this.state.plan_mut();
-    for &(key, value) in items {
-        if on {
-            plan.ti.insert(key.to_string(), value);
-        } else {
-            plan.ti.remove(key);
+/// Active `match_plan.ti` overrides that differ from the base tactic and are no longer in `rep.plan`.
+fn extra_overrides(app: &ArchitectApp, rep: &OpponentReport) -> Vec<(String, usize)> {
+    let Some(plan) = app.state.active_plan() else {
+        return Vec::new();
+    };
+    plan.ti
+        .iter()
+        .filter(|(k, &v)| {
+            ti_val(&app.state.tactic, k) != v && !rep.plan.iter().any(|i| i.ti == k.as_str())
+        })
+        .map(|(k, &v)| (k.clone(), v))
+        .collect()
+}
+
+fn apply_ti_to_base(tactic: &mut Tactic, ti: &BTreeMap<String, usize>) {
+    for (key, &value) in ti {
+        match ti_by_key(key) {
+            Some(def) if def.def == value => {
+                tactic.ti.remove(key);
+            }
+            _ => {
+                tactic.ti.insert(key.clone(), value);
+            }
         }
     }
-    plan_changed(this, cx);
 }
 
 fn plan_changed(this: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
@@ -85,20 +101,28 @@ fn section_name(s: TiSection, lang: Lang) -> &'static str {
     }
 }
 
-fn item_title(item: &OpponentPlanItem, lang: Lang) -> String {
-    ti_by_key(item.ti)
+fn ti_label(key: &str, value: usize, lang: Lang) -> String {
+    ti_by_key(key)
         .map(|def| {
-            let opt = def.opts.get(item.value).copied().unwrap_or("");
+            let opt = def.opts.get(value).copied().unwrap_or("");
             format!("{} → {}", ti_name(def, lang), ti_opt_name(opt, lang))
         })
-        .unwrap_or_else(|| item.ti.to_string())
+        .unwrap_or_else(|| key.to_string())
 }
 
-/// Plan card body: toolbar, one block per section, and the opposition-instruction checklist.
+/// Plan card body: scope toggle + direct Apply in FM toolbar, grouped TI checkboxes, any extra
+/// active overrides, and the opposition-instruction checklist.
 pub fn plan_panel(app: &ArchitectApp, rep: &OpponentReport, cx: &mut Context<ArchitectApp>) -> Div {
     let lang = app.state.lang;
+    let extra = extra_overrides(app, rep);
+    let has_active_plan = app
+        .state
+        .active_plan()
+        .is_some_and(|p| p.diff_count(&app.state.tactic) > 0);
+    let has_sent = !app.team_ui.opp_sent_keys.is_empty();
+
     let mut body = div().v_flex().gap_3();
-    if rep.plan.is_empty() {
+    if rep.plan.is_empty() && !has_active_plan && !has_sent {
         body = body.child(note(
             l(
                 lang,
@@ -108,27 +132,37 @@ pub fn plan_panel(app: &ArchitectApp, rep: &OpponentReport, cx: &mut Context<Arc
             cx,
         ));
     } else {
-        body = body.child(toolbar(app, rep, cx)).child(note(
-            l(
-                lang,
-                "Só para o próximo jogo: a tua tática base fica igual. «Enviar ao FM» escolhe Instruções de equipa › Definir para › Próximo jogo (só no dia do jogo) e escreve-as; depois do jogo o FM repõe as anteriores.",
-                "Next match only: your base tactic stays as it is. \"Send to FM\" picks Team Instructions › Set For › Next Match (match day only) and writes them; after the match FM puts the previous ones back.",
-            ),
-            cx,
-        ));
-        for sec in TiSection::ALL {
-            let items: Vec<(usize, &OpponentPlanItem)> = rep
-                .plan
-                .iter()
-                .enumerate()
-                .filter(|(_, i)| TiSection::of_key(i.ti) == Some(sec))
-                .collect();
-            if !items.is_empty() {
-                body = body.child(section_block(app, sec, &items, cx));
+        body = body.child(toolbar(app, rep, cx)).child(scope_note(app, cx));
+        if rep.plan.is_empty() {
+            body = body.child(note(
+                l(
+                    lang,
+                    "Sem novas recomendações para a tática atual.",
+                    "No new recommendations for your current tactic.",
+                ),
+                cx,
+            ));
+        } else {
+            for sec in TiSection::ALL {
+                let items: Vec<(usize, &OpponentPlanItem)> = rep
+                    .plan
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, i)| TiSection::of_key(i.ti) == Some(sec))
+                    .collect();
+                if !items.is_empty() {
+                    body = body.child(section_block(app, sec, &items, cx));
+                }
             }
         }
+        if !extra.is_empty() {
+            body = body.child(extra_overrides_block(&extra, lang, cx));
+        }
     }
-    body.child(oi_checklist(app, &rep.dangers, cx))
+    if !rep.dangers.is_empty() {
+        body = body.child(oi_checklist(app, &rep.dangers, cx));
+    }
+    body
 }
 
 fn note(text: &str, cx: &App) -> Div {
@@ -138,84 +172,229 @@ fn note(text: &str, cx: &App) -> Div {
         .child(text.to_string())
 }
 
-fn toolbar(app: &ArchitectApp, rep: &OpponentReport, cx: &mut Context<ArchitectApp>) -> Div {
+fn scope_note(app: &ArchitectApp, cx: &App) -> Div {
     let lang = app.state.lang;
-    let all: Vec<&OpponentPlanItem> = rep.plan.iter().collect();
-    let pending = in_state(app, &all, ItemState::Pending);
-    let planned = app.state.active_plan().is_some_and(|p| !p.ti.is_empty());
-    div()
-        .h_flex()
-        .flex_wrap()
-        .gap_2()
-        .child(
-            Button::new("mp-apply-all")
-                .primary()
-                .small()
-                .disabled(pending.is_empty())
-                .label(l(
-                    lang,
-                    "Aplicar tudo ao próximo jogo",
-                    "Apply all to next match",
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| set_planned(this, &pending, true, cx))),
-        )
-        .when(planned, |d| {
-            d.child(
-                Button::new("mp-undo-all")
-                    .ghost()
-                    .small()
-                    .label(l(lang, "Desfazer tudo", "Undo all"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.plan_mut().ti.clear();
-                        plan_changed(this, cx);
-                    })),
+    let next_match = !app.team_ui.opp_all_matches;
+    note(
+        if next_match {
+            l(
+                lang,
+                "Próximo jogo (temporário): ativa «Definir para › Próximo jogo» no FM (disponível no dia do jogo) e aplica as instruções marcadas sem alterar a tua tática base.",
+                "Next match (temporary): toggles FM's \"Set For › Next Match\" (available on match day) and writes the checked instructions without changing your base tactic.",
             )
-            .child(send_button(app, send_keys(app, rep), cx))
-        })
-        .child(
-            Button::new("mp-open-sim")
-                .outline()
-                .small()
-                .label(l(lang, "▶ Ver em campo", "▶ View on pitch"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.section = NavSection::Tactic;
-                    this.tactic_tab = TacticTab::AnimatedPitch;
-                    cx.notify();
-                })),
-        )
-}
-
-/// Instructions "Send to FM" writes: every recommendation (an undone one goes back to the base
-/// value) and everything in the plan.
-fn send_keys(app: &ArchitectApp, rep: &OpponentReport) -> Vec<&'static str> {
-    let mut keys: Vec<&'static str> = rep.plan.iter().map(|i| i.ti).collect();
-    if let Some(p) = app.state.active_plan() {
-        keys.extend(p.ti.keys().filter_map(|k| ti_by_key(k).map(|d| d.key)));
-    }
-    keys.sort_unstable();
-    keys.dedup();
-    keys
-}
-
-fn send_button(
-    app: &ArchitectApp,
-    keys: Vec<&'static str>,
-    cx: &mut Context<ArchitectApp>,
-) -> Button {
-    let lang = app.state.lang;
-    fm_button(
-        app,
-        "mp-send-fm",
-        l(lang, "Enviar ao FM (próximo jogo)", "Send to FM (next match)"),
-        l(
-            lang,
-            "No dia do jogo, com Instruções de equipa abertas no FM: escolhe «Próximo jogo» e escreve estas instruções (e repõe as que desfizeste).",
-            "On match day, with FM's Team Instructions open: picks \"Next Match\" and writes these instructions (and resets the ones you undid).",
-        ),
-        app.analyse_ui.bridge_running,
-        move |this, cx| spawn_send_plan(this, &keys, cx),
+        } else {
+            l(
+                lang,
+                "Todos os jogos (permanente): ativa «Definir para › Todos os jogos» no FM e aplica as instruções marcadas permanentemente na tua tática base.",
+                "All matches (permanent): toggles FM's \"Set For › All Matches\" and applies the checked instructions permanently to your base tactic.",
+            )
+        },
         cx,
     )
+}
+
+fn toolbar(app: &ArchitectApp, rep: &OpponentReport, cx: &mut Context<ArchitectApp>) -> Div {
+    let lang = app.state.lang;
+    let next_match = !app.team_ui.opp_all_matches;
+    let selected = checked_items(app, rep);
+    let has_selected = !selected.is_empty();
+    let has_active = app
+        .state
+        .active_plan()
+        .is_some_and(|p| p.diff_count(&app.state.tactic) > 0);
+    let has_resettable = has_active || !app.team_ui.opp_sent_keys.is_empty();
+
+    let scope_toggle = div()
+        .h_flex()
+        .items_center()
+        .gap_1()
+        .child(
+            if next_match {
+                Button::new("mp-scope-next").primary()
+            } else {
+                Button::new("mp-scope-next").outline()
+            }
+            .xsmall()
+            .label(l(lang, "Próximo jogo", "Next match"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.team_ui.opp_all_matches = false;
+                cx.notify();
+            })),
+        )
+        .child(
+            if !next_match {
+                Button::new("mp-scope-all").primary()
+            } else {
+                Button::new("mp-scope-all").outline()
+            }
+            .xsmall()
+            .label(l(lang, "Todos os jogos", "All matches"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.team_ui.opp_all_matches = true;
+                cx.notify();
+            })),
+        );
+
+    let fm_selected = selected.clone();
+    let apply_fm_btn = {
+        let btn_lbl = if next_match {
+            l(lang, "Aplicar no FM (próximo jogo)", "Apply in FM (next match)")
+        } else {
+            l(lang, "Aplicar no FM (todos os jogos)", "Apply in FM (all matches)")
+        };
+        let tip = if next_match {
+            l(
+                lang,
+                "Liga «Definir para › Próximo jogo» no FM e escreve as instruções marcadas (temporário; só no dia do jogo).",
+                "Switches FM to \"Set For › Next Match\" and writes the checked instructions (temporary; match day only).",
+            )
+        } else {
+            l(
+                lang,
+                "Liga «Definir para › Todos os jogos» no FM e escreve as instruções marcadas permanentemente na tática.",
+                "Switches FM to \"Set For › All Matches\" and writes the checked instructions permanently to the tactic.",
+            )
+        };
+        let mut b = fm_button(
+            app,
+            "mp-apply-fm",
+            btn_lbl,
+            tip,
+            app.analyse_ui.bridge_running || !has_selected,
+            move |this, cx| spawn_apply_fm(this, fm_selected.clone(), next_match, cx),
+            cx,
+        );
+        if app.state.bridge_status.ready && has_selected && !app.analyse_ui.bridge_running {
+            b = b.primary();
+        }
+        b
+    };
+
+    let reset_keys = collect_reset_keys(app, rep);
+    let reset_fm_btn = has_resettable.then(|| {
+        fm_button(
+            app,
+            "mp-reset-fm",
+            l(lang, "Repor no FM", "Reset in FM"),
+            l(
+                lang,
+                "Escreve os valores da tua tática base de volta no FM e limpa o plano temporário.",
+                "Writes your base tactic values back to FM and clears the temporary plan.",
+            ),
+            app.analyse_ui.bridge_running || reset_keys.is_empty(),
+            move |this, cx| spawn_reset_fm(this, reset_keys.clone(), next_match, cx),
+            cx,
+        )
+    });
+
+    let local_selected = selected;
+    let apply_local_btn = Button::new("mp-apply-local")
+        .outline()
+        .small()
+        .disabled(!has_selected)
+        .label(l(lang, "Aplicar na app", "Apply in app"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            apply_locally(this, &local_selected, next_match, cx);
+        }));
+
+    div()
+        .v_flex()
+        .gap_2()
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l(lang, "Aplicar para:", "Set for:")),
+                )
+                .child(scope_toggle),
+        )
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(apply_fm_btn)
+                .child(apply_local_btn)
+                .children(reset_fm_btn)
+                .when(has_active, |d| {
+                    d.child(
+                        Button::new("mp-clear-local")
+                            .ghost()
+                            .small()
+                            .label(l(lang, "Limpar plano", "Clear plan"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.plan_mut().ti.clear();
+                                plan_changed(this, cx);
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("mp-open-sim")
+                        .outline()
+                        .small()
+                        .label(l(lang, "▶ Ver em campo", "▶ View on pitch"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.section = NavSection::Tactic;
+                            this.tactic_tab = TacticTab::AnimatedPitch;
+                            cx.notify();
+                        })),
+                ),
+        )
+}
+
+fn collect_reset_keys(app: &ArchitectApp, rep: &OpponentReport) -> Vec<String> {
+    let mut keys: BTreeSet<String> = app.team_ui.opp_sent_keys.clone();
+    if let Some(p) = app.state.active_plan() {
+        keys.extend(p.ti.keys().cloned());
+    }
+    for item in &rep.plan {
+        if app.team_ui.opp_sent_keys.contains(item.ti) {
+            keys.insert(item.ti.to_string());
+        }
+    }
+    keys.into_iter().collect()
+}
+
+fn apply_locally(
+    this: &mut ArchitectApp,
+    ti: &BTreeMap<String, usize>,
+    next_match: bool,
+    cx: &mut Context<ArchitectApp>,
+) {
+    if next_match {
+        let plan = this.state.plan_mut();
+        for (k, &v) in ti {
+            plan.ti.insert(k.clone(), v);
+        }
+        this.state.set_toast(
+            this.state.lang.pick(
+                "Plano do próximo jogo guardado na app (tática base inalterada).",
+                "Next-match plan saved in the app (base tactic untouched).",
+            ),
+            ToastKind::Success,
+        );
+    } else {
+        apply_ti_to_base(&mut this.state.tactic, ti);
+        for k in ti.keys() {
+            this.state.match_plan.ti.remove(k);
+        }
+        this.state.set_toast(
+            this.state.lang.pick(
+                "Instruções aplicadas permanentemente à tática base.",
+                "Instructions applied permanently to your base tactic.",
+            ),
+            ToastKind::Success,
+        );
+    }
+    plan_changed(this, cx);
 }
 
 fn section_block(
@@ -225,9 +404,15 @@ fn section_block(
     cx: &mut Context<ArchitectApp>,
 ) -> Div {
     let lang = app.state.lang;
-    let refs: Vec<&OpponentPlanItem> = items.iter().map(|(_, i)| *i).collect();
-    let pending = in_state(app, &refs, ItemState::Pending);
-    let planned = in_state(app, &refs, ItemState::Planned);
+    let selectable: Vec<&'static str> = items
+        .iter()
+        .filter(|(_, i)| item_state(app, i) != ItemState::InBase)
+        .map(|(_, i)| i.ti)
+        .collect();
+    let all_checked = !selectable.is_empty()
+        && selectable
+            .iter()
+            .all(|k| !app.team_ui.opp_excluded_ti.contains(*k));
     let id = sec as usize;
     let header = div()
         .h_flex()
@@ -241,26 +426,27 @@ fn section_block(
                 .text_color(cx.theme().foreground)
                 .child(format!("{} ({})", section_name(sec, lang), items.len())),
         )
-        .when(!pending.is_empty(), |d| {
+        .when(!selectable.is_empty(), |d| {
+            let keys = selectable.clone();
             d.child(
-                Button::new(("mp-sec-apply", id))
-                    .outline()
-                    .xsmall()
-                    .label(l(lang, "Aplicar secção", "Apply section"))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| set_planned(this, &pending, true, cx)),
-                    ),
-            )
-        })
-        .when(!planned.is_empty(), |d| {
-            d.child(
-                Button::new(("mp-sec-undo", id))
+                Button::new(("mp-sec-toggle", id))
                     .ghost()
                     .xsmall()
-                    .label(l(lang, "Desfazer secção", "Undo section"))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| set_planned(this, &planned, false, cx)),
-                    ),
+                    .label(if all_checked {
+                        l(lang, "Desmarcar secção", "Uncheck section")
+                    } else {
+                        l(lang, "Marcar secção", "Check section")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        for &k in &keys {
+                            if all_checked {
+                                this.team_ui.opp_excluded_ti.insert(k.to_string());
+                            } else {
+                                this.team_ui.opp_excluded_ti.remove(k);
+                            }
+                        }
+                        cx.notify();
+                    })),
             )
         });
     let mut col = div().v_flex().gap_2().child(header);
@@ -281,10 +467,11 @@ fn item_row(
     let (badge, tone) = match state {
         ItemState::Planned => ("✓".to_string(), BadgeTone::Good),
         ItemState::InBase => ("=".to_string(), BadgeTone::Muted),
-        ItemState::Pending => (format!("{}", idx + 1), BadgeTone::Info),
+        ItemState::Selected => (format!("{}", idx + 1), BadgeTone::Info),
+        ItemState::Unchecked => (format!("{}", idx + 1), BadgeTone::Muted),
     };
-    let text = item_text(item, state, lang, cx);
-    let action = item_action(state, idx, item, lang, cx);
+    let checked = matches!(state, ItemState::Selected | ItemState::Planned);
+    let key = item.ti;
     let theme = cx.theme();
     div()
         .h_flex()
@@ -295,9 +482,26 @@ fn item_row(
         .border_1()
         .border_color(theme.border)
         .bg(theme.background)
+        .when(state != ItemState::InBase, |d| {
+            d.child(
+                Checkbox::new(("mp-ti-chk", idx))
+                    .checked(checked)
+                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        if checked {
+                            this.team_ui.opp_excluded_ti.insert(key.to_string());
+                            if this.state.match_plan.ti.remove(key).is_some() {
+                                plan_changed(this, cx);
+                                return;
+                            }
+                        } else {
+                            this.team_ui.opp_excluded_ti.remove(key);
+                        }
+                        cx.notify();
+                    })),
+            )
+        })
         .child(badge_pill(badge, tone, cx))
-        .child(text)
-        .children(action)
+        .child(item_text(item, state, lang, cx))
 }
 
 fn item_text(item: &OpponentPlanItem, state: ItemState, lang: Lang, cx: &App) -> Div {
@@ -312,7 +516,7 @@ fn item_text(item: &OpponentPlanItem, state: ItemState, lang: Lang, cx: &App) ->
                 .text_xs()
                 .font_semibold()
                 .text_color(theme.foreground)
-                .child(item_title(item, lang)),
+                .child(ti_label(item.ti, item.value, lang)),
         )
         .child(
             div()
@@ -330,34 +534,67 @@ fn item_text(item: &OpponentPlanItem, state: ItemState, lang: Lang, cx: &App) ->
                 cx,
             ))
         })
+        .when(state == ItemState::Planned, |d| {
+            d.child(note(
+                l(
+                    lang,
+                    "Ativo no plano do próximo jogo.",
+                    "Active in your next-match plan.",
+                ),
+                cx,
+            ))
+        })
 }
 
-/// Apply (pending) or Undo (planned); nothing when the base tactic already has it.
-fn item_action(
-    state: ItemState,
-    idx: usize,
-    item: &OpponentPlanItem,
+fn extra_overrides_block(
+    extra: &[(String, usize)],
     lang: Lang,
     cx: &mut Context<ArchitectApp>,
-) -> Option<Button> {
-    let one = [(item.ti, item.value)];
-    match state {
-        ItemState::Pending => Some(
-            Button::new(("mp-apply", idx))
-                .outline()
-                .xsmall()
-                .label(l(lang, "Aplicar", "Apply"))
-                .on_click(cx.listener(move |this, _, _, cx| set_planned(this, &one, true, cx))),
-        ),
-        ItemState::Planned => Some(
-            Button::new(("mp-undo", idx))
-                .ghost()
-                .xsmall()
-                .label(l(lang, "Desfazer", "Undo"))
-                .on_click(cx.listener(move |this, _, _, cx| set_planned(this, &one, false, cx))),
-        ),
-        ItemState::InBase => None,
+) -> Div {
+    let mut col = div()
+        .v_flex()
+        .gap_1()
+        .pt_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(l(
+                    lang,
+                    "Outros ajustes ativos neste plano",
+                    "Other active overrides in this plan",
+                )),
+        );
+    for (idx, (k, v)) in extra.iter().enumerate() {
+        let key = k.clone();
+        col = col.child(
+            div()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(ti_label(k, *v, lang)),
+                )
+                .child(
+                    Button::new(("mp-extra-rm", idx))
+                        .ghost()
+                        .xsmall()
+                        .label(l(lang, "Remover", "Remove"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.match_plan.ti.remove(&key);
+                            plan_changed(this, cx);
+                        })),
+                ),
+        );
     }
+    col
 }
 
 /// The dangerous players' opposition instructions, ticked once set by hand in FM.
@@ -389,12 +626,16 @@ fn oi_header(lang: Lang, cx: &App) -> Div {
                 .text_xs()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
-                .child(l(lang, "Instruções de oposição (no FM, à mão)", "Opposition instructions (by hand in FM)")),
+                .child(l(
+                    lang,
+                    "Instruções de adversário (no FM, à mão)",
+                    "Opposition instructions (by hand in FM)",
+                )),
         )
         .child(note(
             l(
                 lang,
-                "A ponte ainda não escreve instruções de oposição: define-as no FM › Instruções de Oposição e marca-as aqui. As marcas acabam com este adversário.",
+                "A ponte ainda não escreve instruções de adversário: define-as no FM › Instruções de Adversário e marca-as aqui. As marcas acabam com este adversário.",
                 "The bridge can't write opposition instructions yet: set them in FM › Opposition Instructions and tick them here. The ticks end with this opponent.",
             ),
             cx,
@@ -441,22 +682,32 @@ fn toggle_oi(this: &mut ArchitectApp, key: &str, cx: &mut Context<ArchitectApp>)
     cx.notify();
 }
 
-/// Tactic › Analyse notice while a next-match plan is active: Analyse edits the base tactic, so
-/// the plan's instructions are not shown there.
+/// Tactic › Analyse notice while a temporary next-match plan overrides ≥1 base team instruction.
 pub fn plan_banner(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> Option<Div> {
     let plan = app.state.active_plan()?;
+    let diffs = plan.diff_count(&app.state.tactic);
+    if diffs == 0 {
+        return None;
+    }
     let lang = app.state.lang;
     let theme = cx.theme();
-    let text = match lang {
-        Lang::Pt => format!(
-            "Plano do próximo jogo contra {}: {} instruções de equipa diferentes. Este ecrã mostra a tua tática base.",
-            app.state.opponent_source,
-            plan.ti.len()
+    let opp_name = if app.state.opponent_source.trim().is_empty() {
+        l(lang, "o adversário", "your opponent")
+    } else {
+        app.state.opponent_source.as_str()
+    };
+    let text = match (lang, diffs) {
+        (Lang::Pt, 1) => format!(
+            "Plano do próximo jogo contra {opp_name}: 1 instrução de equipa diferente. Este ecrã mostra a tua tática base."
         ),
-        Lang::En => format!(
-            "Next-match plan vs {}: {} team instructions differ. This screen shows your base tactic.",
-            app.state.opponent_source,
-            plan.ti.len()
+        (Lang::Pt, n) => format!(
+            "Plano do próximo jogo contra {opp_name}: {n} instruções de equipa diferentes. Este ecrã mostra a tua tática base."
+        ),
+        (Lang::En, 1) => format!(
+            "Next-match plan vs {opp_name}: 1 team instruction differs. This screen shows your base tactic."
+        ),
+        (Lang::En, n) => format!(
+            "Next-match plan vs {opp_name}: {n} team instructions differ. This screen shows your base tactic."
         ),
     };
     Some(
@@ -496,32 +747,108 @@ pub fn plan_banner(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> Option
                     .xsmall()
                     .label(l(lang, "Terminar plano", "End plan"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.match_plan = MatchPlan::default();
+                        this.state.match_plan.ti.clear();
                         plan_changed(this, cx);
                     })),
             ),
     )
 }
 
-/// Writes the plan's instructions (and the base value of any undone recommendation in `keys`)
-/// to FM for the next match only, off-thread.
-fn spawn_send_plan(this: &mut ArchitectApp, keys: &[&'static str], cx: &mut Context<ArchitectApp>) {
-    if this.analyse_ui.bridge_running {
+/// Applies `ti` directly to FM after toggling Team Instructions › Set For (`next_match`),
+/// off-thread, and updates local app state to match on success.
+fn spawn_apply_fm(
+    this: &mut ArchitectApp,
+    ti: BTreeMap<String, usize>,
+    next_match: bool,
+    cx: &mut Context<ArchitectApp>,
+) {
+    if this.analyse_ui.bridge_running || ti.is_empty() {
         return;
     }
     let lang = this.state.lang;
-    let ti: BTreeMap<String, usize> = {
-        let t = this.state.match_tactic();
-        keys.iter()
-            .map(|k| (k.to_string(), ti_val(&t, k)))
-            .collect()
-    };
+    let opp_key = this.state.opponent_key.clone();
+    let payload = ti.clone();
+    this.analyse_ui.bridge_running = true;
+    this.state.set_busy(
+        if next_match {
+            l(
+                lang,
+                "A aplicar no FM (próximo jogo)…",
+                "Applying in FM (next match)…",
+            )
+        } else {
+            l(
+                lang,
+                "A aplicar no FM (todos os jogos)…",
+                "Applying in FM (all matches)…",
+            )
+        },
+        None,
+    );
+    cx.notify();
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                BackendBridgeTransport::client(lang).apply_team_instructions(&payload, next_match)
+            })
+            .await;
+        let _ = this.update(cx, |this, cx| {
+            this.analyse_ui.bridge_running = false;
+            this.state.clear_busy();
+            match res {
+                Ok(lines) => {
+                    if this.state.opponent_key == opp_key {
+                        if next_match {
+                            let plan = this.state.plan_mut();
+                            for (k, &v) in &ti {
+                                plan.ti.insert(k.clone(), v);
+                                this.team_ui.opp_sent_keys.insert(k.clone());
+                            }
+                        } else {
+                            apply_ti_to_base(&mut this.state.tactic, &ti);
+                            for k in ti.keys() {
+                                this.state.match_plan.ti.remove(k);
+                                this.team_ui.opp_sent_keys.remove(k);
+                            }
+                        }
+                        sync_animated_pitch(this, cx);
+                        this.state.persist();
+                    }
+                    this.state.set_toast(lines.join(" · "), ToastKind::Success);
+                }
+                Err(err) => this.state.set_toast(err.to_string(), ToastKind::Error),
+            }
+            spawn_refresh_bridge_status(this, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Resets `keys` back to the base tactic's values in FM (using the chosen scope) and clears the
+/// local temporary plan on success.
+fn spawn_reset_fm(
+    this: &mut ArchitectApp,
+    keys: Vec<String>,
+    next_match: bool,
+    cx: &mut Context<ArchitectApp>,
+) {
+    if this.analyse_ui.bridge_running || keys.is_empty() {
+        return;
+    }
+    let lang = this.state.lang;
+    let opp_key = this.state.opponent_key.clone();
+    let ti: BTreeMap<String, usize> = keys
+        .iter()
+        .map(|k| (k.clone(), ti_val(&this.state.tactic, k)))
+        .collect();
     this.analyse_ui.bridge_running = true;
     this.state.set_busy(
         l(
             lang,
-            "A enviar o plano do próximo jogo…",
-            "Sending the next-match plan…",
+            "A repor instruções base no FM…",
+            "Resetting base instructions in FM…",
         ),
         None,
     );
@@ -529,13 +856,23 @@ fn spawn_send_plan(this: &mut ArchitectApp, keys: &[&'static str], cx: &mut Cont
     cx.spawn(async move |this, cx| {
         let res = cx
             .background_executor()
-            .spawn(async move { BackendBridgeTransport::client(lang).apply_next_match_tis(&ti) })
+            .spawn(async move {
+                BackendBridgeTransport::client(lang).apply_team_instructions(&ti, next_match)
+            })
             .await;
         let _ = this.update(cx, |this, cx| {
             this.analyse_ui.bridge_running = false;
             this.state.clear_busy();
             match res {
-                Ok(lines) => this.state.set_toast(lines.join(" · "), ToastKind::Success),
+                Ok(lines) => {
+                    if this.state.opponent_key == opp_key {
+                        this.state.match_plan.ti.clear();
+                        this.team_ui.opp_sent_keys.clear();
+                        sync_animated_pitch(this, cx);
+                        this.state.persist();
+                    }
+                    this.state.set_toast(lines.join(" · "), ToastKind::Success);
+                }
                 Err(err) => this.state.set_toast(err.to_string(), ToastKind::Error),
             }
             spawn_refresh_bridge_status(this, cx);

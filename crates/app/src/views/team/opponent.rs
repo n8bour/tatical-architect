@@ -188,6 +188,7 @@ pub fn render_team_opponent(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) 
                             if this.state.set_opponent(Vec::new(), String::new()) {
                                 sync_animated_pitch(this, cx);
                             }
+                            this.team_ui.clear_opponent_ui();
                             this.state.persist();
                             cx.notify();
                         })),

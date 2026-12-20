@@ -4103,4 +4103,28 @@ fn next_match_tis_switch_set_for_first_and_write_only_the_plan() {
     assert!(sends[1..]
         .iter()
         .all(|c| c.ends_with(r#"["SI.Core.DynamicNumber","21"]"#)));
+
+    // Permanent (All Matches) scope sends False first.
+    let mock_all = MockTransport::new(|cmd, _| match cmd {
+        "PING" => Ok("PONG ready".into()),
+        "VERSION" => Ok("OK 0.4.5 27.2.1".into()),
+        "REFS" => Ok("OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20".into()),
+        _ if cmd.starts_with("SENDJ ") => Ok("OK".into()),
+        _ => Err(BridgeError::Protocol(format!("unhandled: {cmd}"))),
+    });
+    let mut client_all = FmbClient::new(mock_all, Lang::En);
+    let ti_all = BTreeMap::from([("tempo".to_string(), 3)]);
+    let lines_all = client_all.apply_team_instructions(&ti_all, false).unwrap();
+    assert!(lines_all[0].contains("All Matches"));
+    let first_send = client_all
+        .transport()
+        .sent
+        .iter()
+        .find(|c| c.starts_with("SENDJ "))
+        .unwrap();
+    assert!(
+        first_send.starts_with(&format!("SENDJ {} ", FmbIds::TACTIC_SET_FOR_NEXT_MATCH))
+            && first_send.ends_with(r#"["System.Boolean","False"]"#),
+        "Set For › All Matches goes first: {first_send}"
+    );
 }

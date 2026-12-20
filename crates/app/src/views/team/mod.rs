@@ -79,12 +79,22 @@ pub struct TeamViewState {
     pub search_query: String,
     pub search_input: Option<Entity<InputState>>,
     pub selected_player_id: Option<String>,
+    /// Opponent plan FM scope toggle: `false` = Next Match (temporary, default), `true` = All Matches (permanent).
+    pub opp_all_matches: bool,
+    /// Recommended TI keys the user unchecked on the Opponent screen (all non-base items start checked).
+    pub opp_excluded_ti: std::collections::BTreeSet<String>,
+    /// TI keys already sent to FM for the current opponent (keeps Reset in FM available).
+    pub opp_sent_keys: std::collections::BTreeSet<String>,
     /// Language the search placeholder was last set in (re-applied when it changes).
     search_placeholder_lang: Option<Lang>,
     _subs: Vec<Subscription>,
 }
 
 impl TeamViewState {
+    pub fn clear_opponent_ui(&mut self) {
+        self.opp_excluded_ti.clear();
+        self.opp_sent_keys.clear();
+    }
     /// Initializes `TeamViewState` with a live GPUI search `InputState` bound to `search_query`.
     pub fn with_search_input(window: &mut Window, cx: &mut Context<ArchitectApp>) -> Self {
         let search_input = cx.new(|cx| {
@@ -150,6 +160,7 @@ pub(crate) fn apply_tactic_to_app(
 ) {
     app.state.tactic = tactic;
     app.selected_slot = Some(0);
+    app.scout_ui.signings = None;
     if open_analyser {
         app.section = NavSection::Tactic;
         app.tactic_tab = TacticTab::Analyse;
@@ -171,6 +182,9 @@ pub(crate) fn replace_squad(
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
     app.state.squad = players;
     app.training_ui.live_te = None;
+    app.team_ui.sell_only = false;
+    app.scout_ui.signings = None;
+    app.scout_ui.invalidate_cache();
     app.state.squad_source = source;
     if let Some(club) = club.filter(|c| !c.is_empty()) {
         app.state.my_club = club;
@@ -299,11 +313,15 @@ pub(crate) fn ingest_squad_text(
 
     let count = parsed.players.len();
     if to_opp {
+        let prev_key = app.state.opponent_key.clone();
         if app
             .state
             .set_opponent(parsed.players, source_name.to_string())
         {
             sync_animated_pitch(app, cx);
+        }
+        if app.state.opponent_key != prev_key {
+            app.team_ui.clear_opponent_ui();
         }
         let club_str = mc
             .club

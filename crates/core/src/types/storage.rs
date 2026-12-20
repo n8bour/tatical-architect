@@ -55,6 +55,8 @@ pub enum AppBackup {
         saved: Option<Vec<Tactic>>,
         #[serde(rename = "myClub")]
         my_club: Option<String>,
+        #[serde(rename = "matchPlan", default, skip_serializing_if = "Option::is_none")]
+        match_plan: Option<MatchPlan>,
     },
 }
 

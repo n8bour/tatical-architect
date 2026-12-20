@@ -1,6 +1,6 @@
 //! Next-match plan: team-instruction overrides on top of the base tactic, grouped by section.
 
-use crate::data::ti_by_key;
+use crate::data::{ti_by_key, ti_val};
 use crate::types::{MatchPlan, Phase, Tactic, TeamInstructionDef};
 
 /// Section of the Team Instructions screen a team instruction belongs to.
@@ -36,6 +36,14 @@ impl MatchPlan {
 
     pub fn is_empty(&self) -> bool {
         self.ti.is_empty() && self.ois_done.is_empty()
+    }
+
+    /// Number of planned team instructions whose value actually differs from `base`.
+    pub fn diff_count(&self, base: &Tactic) -> usize {
+        self.ti
+            .iter()
+            .filter(|(k, &v)| ti_val(base, k) != v)
+            .count()
     }
 
     /// Key of an opposition instruction in `ois_done`.
