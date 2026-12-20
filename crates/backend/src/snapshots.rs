@@ -9,9 +9,21 @@ use std::path::{Path, PathBuf};
 /// Readings kept per save; the oldest dates are deleted first.
 pub const SNAPSHOTS_KEPT: usize = 12;
 
+fn normalized_save_key(save_path: &str) -> String {
+    #[cfg(windows)]
+    {
+        save_path.trim().replace('\\', "/").to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        save_path.trim().to_string()
+    }
+}
+
 fn series_dir(root: &Path, save_path: &str) -> PathBuf {
+    let key = normalized_save_key(save_path);
     // FNV-1a: stable across runs and toolchains, unlike `DefaultHasher`.
-    let hash = save_path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
     root.join("snapshots").join(format!("{hash:016x}"))
@@ -67,6 +79,9 @@ pub(crate) fn write_in(
 ) -> Result<(), String> {
     if !is_date(date) {
         return Err(format!("invalid snapshot date: {date}"));
+    }
+    if bytes.is_empty() {
+        return Err("empty snapshot payload".into());
     }
     let dir = series_dir(root, save_path);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -159,6 +174,7 @@ mod tests {
         assert_eq!(list_in(&root, "a.fm"), ["2027-08-01"]);
         assert!(write_in(&root, "a.fm", "../../escape", b"x").is_err());
         assert!(write_in(&root, "a.fm", "2027-8-1", b"x").is_err());
+        assert!(write_in(&root, "a.fm", "2027-12-01", b"").is_err());
         assert_eq!(read_in(&root, "a.fm", "../../escape"), None);
 
         let _ = fs::remove_dir_all(&root);

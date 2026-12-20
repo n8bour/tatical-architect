@@ -16,7 +16,7 @@ with fmsave.open(save_path) as s:
         managed_uids = frozenset()
     # The managed club's latest finance month (only some clubs keep a series; none is fine).
     try:
-        months = [m for m in s.finances() if m.club_uid in managed_uids]
+        months = [m for m in s.finances() if m.club_uid in managed_uids and m.month is not None]
         budget_month = max(months, key=lambda m: m.month, default=None)
     except Exception:
         budget_month = None
@@ -95,26 +95,36 @@ RELEASE_FIELDS = {0x00: "general", 0x12: "domestic", 0x11: "domestic_higher", 0x
 EXPIRING_KINDS = (0x11, 0x12)
 
 def _release_fees(p, today):
-    c = p.contract
+    c = getattr(p, "contract", None)
     fees = {}
-    for cl in (c.clauses if c else ()):
-        field = RELEASE_FIELDS.get(cl.kind.raw)
-        if field is None or cl.value is None:
-            continue
-        if cl.kind.raw in EXPIRING_KINDS and cl.parameter is not None and c.start and today:
-            if c.start + datetime.timedelta(days=cl.parameter) < today:
+    for cl in ((c.clauses or ()) if c else ()):
+        try:
+            kind_raw = getattr(getattr(cl, "kind", None), "raw", None)
+            field = RELEASE_FIELDS.get(kind_raw)
+            val = getattr(cl, "value", None)
+            if field is None or val is None or val <= 0:
                 continue
-        fees[field] = min(cl.value, fees.get(field, cl.value))
+            val = int(val)
+            if val <= 0:
+                continue
+            if kind_raw in EXPIRING_KINDS and cl.parameter is not None and c.start and today:
+                start_d = c.start.date() if isinstance(c.start, datetime.datetime) else c.start
+                today_d = today.date() if isinstance(today, datetime.datetime) else today
+                if start_d + datetime.timedelta(days=int(cl.parameter)) < today_d:
+                    continue
+            fees[field] = min(val, fees.get(field, val))
+        except Exception:
+            continue
     return fees
 
-try:
-    release_rows = []
-    for p in players:
+release_rows = []
+for p in players:
+    try:
         fees = _release_fees(p, info.game_date)
         if fees:
             release_rows.append([p.uid] + [fees.get(f, "") for f in RELEASE_FIELDS.values()])
-except Exception:
-    release_rows = []
+    except Exception:
+        continue
 with open(clauses_out, "w", encoding="utf-8", newline="") as f:
     w = csv.writer(f)
     w.writerow(["uid"] + list(RELEASE_FIELDS.values()))
@@ -124,9 +134,9 @@ with open(clauses_out, "w", encoding="utf-8", newline="") as f:
 with open(budget_out, "w", encoding="utf-8", newline="") as f:
     w = csv.writer(f)
     w.writerow(["club_uid", "month", "transfer_budget_remaining", "wage_budget_weekly", "wage_payroll_weekly"])
-    if budget_month:
+    if budget_month and budget_month.month is not None:
         m = budget_month
-        w.writerow([m.club_uid, m.month.isoformat(), m.transfer_budget_remaining, m.wage_budget_weekly, m.wage_payroll_weekly])
+        w.writerow([m.club_uid, _fmt_cell(m.month), m.transfer_budget_remaining, m.wage_budget_weekly, m.wage_payroll_weekly])
 
 info_obj = {
     "fmsave_version": getattr(fmsave, "__version__", ""),
