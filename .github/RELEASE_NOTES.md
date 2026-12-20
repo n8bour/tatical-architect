@@ -1,19 +1,20 @@
-## FM27 Tactical Architect 5.7.0
+## FM27 Tactical Architect 5.8.0
 
-**Verified on FM27 27.2.1.2536568 with Tactical Bible Bridge 0.4.5 (reinstall the plugin from *Settings › Integrations* and restart FM27 if updating from 0.4.3/0.4.4).**
+**Tactical Bible Bridge stays at 0.4.5; no plugin reinstall needed when updating from 5.7.0.**
 
-- **Training & Season Planning**:
-  - Freedom78 season schedule planner with whole-week apply, read-back verification, and youth team support (`--youth` in `fmb` / team selector in the app; youth staff remain in charge when applying).
-  - Live FM27 **Tactical Effectiveness** reading to weight Tactical Understanding training priorities toward the weakest areas, plus **friendly day suggestions** to book by hand before the opener and around fixtures.
-  - Updated **ZaZ FM27 rest rules** and TU areas weighted by tested points.
-  - **Mentoring fixes**: groups of 3 built from FM27's live eligible player pool (works for any save or team), writes `MG_PROP_MEMBERS` (`1919492167`) before `MG_EV_EDIT` (`64`) so FM27 `27.2.1` persists members, discovers existing groups via `UIKEYS` fallback, updates existing groups in place (deleting extras), and adds a **Delete in FM** button.
-- **Tactics, Role Fit & Scouting**:
-  - FM27's 21 tactical tweaks with greyed-out and clash rules, plus tactic switching-cost warnings when changing shape or instructions.
-  - Per-position FM27 engine role-fit weights and in-possession-led familiarity.
-  - FM27 engine-physicals scouting preset and set-piece notes/test tips.
-- **Bridge 0.4.5 & Architecture Hardening**:
-  - Split `Plugin.cs` into modular files, fixed `RunOnMain` `ManualResetEventSlim` timeout-disposal race, and replaced per-write `Thread.Sleep` cleanup threads with `DeferredCloses` drained in `Update()`.
-  - Prevented mutating bridge command retries after timeout/EOF, typed backend errors with `thiserror`, removed global `FIT_MODE` atomic, split large core/UI modules, memoized expensive render analyses, centralized theme colors into `pal::`, and gated `clippy -D warnings` in CI.
+- **Scouting & Transfers**:
+  - Release clause data per player, a clause-below-value preset and a clause filter.
+  - Similar players in the scouting profile, changes since a baseline from stored save snapshots, and a signings package modal that fits targets to the club budget.
+  - Filter dropdowns, nation filters, age/CA/PA ranges, minimum height and a copy-name button.
+- **My Team**:
+  - Estimated sell-at-peak signal per player, with a Sell column and a Sell candidates chip in the Squad view.
+  - Next-match plan on the Opponent screen, applied directly in FM27 with a Next Match / All Matches toggle.
+  - **Auto-read whenever FM saves** now works: with the toggle on, the app re-reads the newest save once FM finishes writing it.
+- **Fixes**:
+  - Best XI pitch follows the IP / OOP / IP+OOP toggle; the generator honours *Consider inverted foot on flanks*, trims the right instructions when capping complexity, and ranks candidates with the team-plan penalty and the synergy switch.
+  - Friendly planner places as many friendlies as fit instead of none; Squad sorting keeps missing values last; unstarring removes the player from the shortlist.
+  - Guards against out-of-range saved team instructions, out-of-range CSV attributes and non-finite assignment costs.
+  - Scouting layout, filters, snapshots and cache sync; GK similarity weights; signings wage bound; tool PATH lookup, fmsave exporter and snapshot storage; bridge reconnects after a reset by the peer; translated toast messages.
 
 ### Installation
-Download `FM27-Tactical-Architect-5.7.0-setup.exe` (installer) or `FM27-Tactical-Architect-5.7.0-portable.exe` (runs without installing).
+Download `FM27-Tactical-Architect-5.8.0-setup.exe` (installer) or `FM27-Tactical-Architect-5.8.0-portable.exe` (runs without installing).
