@@ -503,16 +503,8 @@ impl AppState {
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.shortlist_entries = p.shortlist;
         self.shortlist = stored.shortlist_uids.into_iter().collect();
-        for entry in &self.shortlist_entries {
-            if let Some(uid) = entry
-                .uniq
-                .as_deref()
-                .or(Some(entry.id.as_str()))
-                .and_then(|s| s.parse::<i64>().ok())
-            {
-                self.shortlist.insert(uid);
-            }
-        }
+        self.shortlist
+            .extend(self.shortlist_entries.iter().filter_map(ShortlistEntry::fm_uid));
 
         self.auto_save_poll = p.auto.save;
         self.custom_save_dir = p.auto.save_dir;

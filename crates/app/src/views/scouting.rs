@@ -368,18 +368,13 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     }
 }
 
-/// FM unique id kept in `state.shortlist` for an entry (`uniq`, else a numeric `id`).
-fn shortlist_uid(e: &ShortlistEntry) -> Option<i64> {
-    e.uniq.as_deref().unwrap_or(&e.id).parse().ok()
-}
-
 /// Removes the entry with `id` from the shortlist, with its FM unique id. Returns whether it was there.
 fn unstar(state: &mut AppState, id: &str) -> bool {
     let Some(pos) = state.shortlist_entries.iter().position(|x| x.id == id) else {
         return false;
     };
     let e = state.shortlist_entries.remove(pos);
-    if let Some(uid) = shortlist_uid(&e) {
+    if let Some(uid) = e.fm_uid() {
         state.shortlist.remove(&uid);
     }
     true
@@ -1568,7 +1563,7 @@ pub fn render_scouting(
                                 .label(if starred { "★" } else { "☆" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !unstar(&mut this.state, &pid_star) {
-                                        if let Some(uid) = shortlist_uid(&entry_star) {
+                                        if let Some(uid) = entry_star.fm_uid() {
                                             this.state.shortlist.insert(uid);
                                         }
                                         this.state.shortlist_entries.push(entry_star.clone());

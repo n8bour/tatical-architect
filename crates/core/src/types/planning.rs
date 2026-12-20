@@ -919,3 +919,11 @@ pub struct ShortlistEntry {
     pub nat_pos: Vec<String>,
 }
 
+impl ShortlistEntry {
+    /// FM unique id for the shortlist set: a non-blank `uniq`, else a numeric `id`.
+    pub fn fm_uid(&self) -> Option<i64> {
+        let uniq = self.uniq.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        uniq.unwrap_or(&self.id).parse().ok()
+    }
+}
+
