@@ -237,7 +237,7 @@ one) → `FixtureReference` whose `1717663572` / `1718119764` are the two teams 
 `PersonReference` `1970170212` = fmsave `unique_id` → the save database gives the attributes (52/52 matched for RB Salzburg).
 
 ### Live squad from FM (verified FM27, used by Generate tactic / Squad › Refresh squad from FM)
-`TeamReference|…=<my team>` property `1851878757` = club name, `926359584` = player list (`PersonReference`).
+`TeamReference|…=<my team>` property `1851878757` = club name, `926359584` = player list (`PersonReference`). On FM27 `27.2.1`, `926359584` also includes players loaned out to other clubs, so `read_squad` intersects it with `TeamTrainingReference|1432578628` (`PROP_TRAINING_PLAYERS`, which lists only players currently at the club's team) whenever `manager > 0` and the training list is non-empty.
 Per `PersonReference`: name `1851878757` · `unique_id` `1970170212` · age `825565216` · height cm `825761824` ·
 preferred foot `1244885353` (left `842276896`, right `842211360`, 1–20) · positions `1785291618` (list of `{bit 1349481321, rating 1886680684}`) ·
 visible attributes in 5 lists: physical `1095920457`, technical `1198541656`, set pieces `1667594052`, mental `2018531687`,
