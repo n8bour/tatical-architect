@@ -180,8 +180,9 @@ impl<T: BridgeTransport> FmbClient<T> {
     }
 
     /// Map `fmsave unique_id (string)` -> FM runtime `person_id` for players eligible for
-    /// mentoring in FM27 (`TR_PROP_MENTORING_PLAYERS`), falling back to `persons_of` when
-    /// that property is empty or unavailable.
+    /// mentoring in FM27 (`TR_PROP_MENTORING_PLAYERS` unioned with members of currently active
+    /// mentoring groups, since FM27 omits already-assigned players from `TR_PROP_MENTORING_PLAYERS`),
+    /// falling back to `persons_of` when empty or unavailable.
     pub fn mentoring_persons_of(
         &mut self,
         c: BridgeContext,
@@ -195,7 +196,26 @@ impl<T: BridgeTransport> FmbClient<T> {
         if let Ok(res) = list {
             let root = res.first().and_then(|v| v.as_ref());
             let eligible = Self::field(root, FmbIds::TR_KEY_MG_ELIGIBLE).or(root);
-            let persons = Self::collect_person_ids(eligible);
+            let mut persons = Self::collect_person_ids(eligible);
+            match self.read_mentoring_group_ids(c) {
+                Ok(gids) if !gids.is_empty() => {
+                    match self.read_mentoring_groups(c, &gids) {
+                        Ok(Some(groups)) => {
+                            for (_, members) in groups {
+                                persons.extend(members);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                        Err(_) => {}
+                    }
+                }
+                Ok(_) => {}
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(_) => {}
+            }
+            persons.sort_unstable();
+            persons.dedup();
             if !persons.is_empty() {
                 return self.read_person_uid_map(persons);
             }

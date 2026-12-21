@@ -482,9 +482,54 @@ impl<T: BridgeTransport> FmbClient<T> {
         ids
     }
 
+    /// Window size for probing `MentoringGroupReference` IDs in a single batched `READ`.
+    const MG_PROBE_CHUNK: i64 = Self::READ_CHUNK_SIZE as i64;
+    /// Default upper bound when probing for active or newly created mentoring group IDs.
+    const MG_PROBE_MAX: i64 = 360;
+    /// Read-back delays after sending `TR_EV_MENTORING_ADD` to discover FM27's monotonic group ID.
+    const MG_ADD_POLL_MS: [u64; 4] = [100, 180, 300, 450];
+
+    /// Probe `MentoringGroupReference` IDs `lo..=hi` via `MG_PROP_NAME` (`1851878757`).
+    /// Returns `Ok(None)` if every slot returned `ERR` (unreadable / unsupported), otherwise
+    /// `Ok(Some(live_ids))` containing every ID whose name is non-null JSON.
+    fn probe_mentoring_window(
+        &mut self,
+        c: BridgeContext,
+        lo: i64,
+        hi: i64,
+    ) -> Result<Option<Vec<i64>>, BridgeError> {
+        if hi < lo {
+            return Ok(Some(Vec::new()));
+        }
+        let pairs: Vec<(i64, String)> = (lo..=hi)
+            .map(|gid| (gid, FmbIds::mentoring_group_pairs(c, gid)))
+            .collect();
+        let reqs: Vec<(&str, &str, i64)> = pairs
+            .iter()
+            .map(|(_, p)| ("MentoringGroupReference", p.as_str(), FmbIds::MG_PROP_NAME))
+            .collect();
+        let res = self.read(&reqs)?;
+        if res.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let live = pairs
+            .iter()
+            .zip(res.iter())
+            .filter_map(|((gid, _), val)| {
+                val.as_ref().filter(|v| !v.is_null()).map(|_| *gid)
+            })
+            .collect();
+        Ok(Some(live))
+    }
+
     /// Read active mentoring group IDs from `TeamTrainingReference|2035896393`, falling back to
-    /// `UIKEYS MentoringGroupReference` for `c.team` when `2035896393` returns empty (FM27 27.2.1).
-    pub fn read_mentoring_group_ids(&mut self, c: BridgeContext) -> Result<Vec<i64>, BridgeError> {
+    /// probing `MentoringGroupReference` directly (seeded by `UIKEYS MentoringGroupReference` so
+    /// high monotonic IDs are always covered and Training › Mentoring does not need to be open).
+    fn read_mentoring_group_ids_with_ceiling(
+        &mut self,
+        c: BridgeContext,
+        min_ceiling: i64,
+    ) -> Result<Vec<i64>, BridgeError> {
         let tp = FmbIds::training_pairs(c);
         let res = self.read(&[(
             "TeamTrainingReference",
@@ -508,17 +553,61 @@ impl<T: BridgeTransport> FmbClient<T> {
         if !ids.is_empty() {
             return Ok(ids);
         }
-        // Fallback: on FM27 27.2.1 `2035896393` returns [] even when Mentoring groups are open.
-        match self.ok("UIKEYS MentoringGroupReference", Self::READ_TIMEOUT_MS) {
-            Ok(raw) => Ok(Self::parse_mentoring_uikeys(&raw, c.team)),
-            Err(BridgeError::Transport(e)) => Err(BridgeError::Transport(e)),
-            Err(_) => Ok(Vec::new()),
+
+        // On FM27 27.2.1 `2035896393` returns `PersonReference`s instead of mentoring groups.
+        // Read `UIKEYS` first (fast hint for high IDs), then probe `MentoringGroupReference`
+        // directly so active groups are found even when Training › Mentoring is closed and
+        // ghost/deleted IDs lingering in `UIKEYS` are filtered out.
+        let uikey_ids = match self.ok("UIKEYS MentoringGroupReference", Self::READ_TIMEOUT_MS) {
+            Ok(raw) => Self::parse_mentoring_uikeys(&raw, c.team),
+            Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+            Err(_) => Vec::new(),
+        };
+        let max_uikey = uikey_ids.iter().copied().max().unwrap_or(0);
+        let hard_cap = Self::MG_PROBE_MAX.max(max_uikey.saturating_add(Self::MG_PROBE_CHUNK));
+        let mut live = Vec::new();
+        let mut lo = 1i64;
+        while lo <= hard_cap {
+            let hi = (lo + Self::MG_PROBE_CHUNK - 1).min(hard_cap);
+            match self.probe_mentoring_window(c, lo, hi) {
+                Ok(Some(found)) => live.extend(found),
+                Ok(None) => {
+                    if lo == 1 {
+                        return Ok(uikey_ids);
+                    }
+                    break;
+                }
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(_) => {
+                    if lo == 1 {
+                        return Ok(uikey_ids);
+                    }
+                    break;
+                }
+            }
+            let max_live = live.iter().copied().max().unwrap_or(0);
+            let need_more = hi < min_ceiling
+                || max_uikey > hi
+                || (max_live > 0 && max_live + 15 >= hi);
+            if !need_more {
+                break;
+            }
+            lo = hi + 1;
         }
+        live.sort_unstable();
+        live.dedup();
+        Ok(live)
+    }
+
+    /// Read active mentoring group IDs from `TeamTrainingReference|2035896393`, falling back to
+    /// `UIKEYS MentoringGroupReference` + direct `MentoringGroupReference` probing (FM27 27.2.1).
+    pub fn read_mentoring_group_ids(&mut self, c: BridgeContext) -> Result<Vec<i64>, BridgeError> {
+        self.read_mentoring_group_ids_with_ceiling(c, Self::MG_PROBE_CHUNK)
     }
 
     /// Read `(name, sorted member person_ids)` of each mentoring group in `ids` in one `READ`
     /// using live-verified `MG_PROP_NAME` (`1851878757`) and `MG_PROP_MEMBERS` (`1919492167`).
-    /// Returns `None` if any group read failed.
+    /// Returns `None` if any group read failed (`ERR`) or returned `null`.
     #[allow(clippy::type_complexity)]
     pub(super) fn read_mentoring_groups(
         &mut self,
@@ -537,7 +626,12 @@ impl<T: BridgeTransport> FmbClient<T> {
             })
             .collect();
         let res = self.read(&reqs)?;
-        if res.len() != ids.len() * 2 || res.iter().any(Option::is_none) {
+        if res.len() != ids.len() * 2
+            || res.iter().any(Option::is_none)
+            || res
+                .chunks(2)
+                .any(|r| r[0].as_ref().is_some_and(Value::is_null))
+        {
             return Ok(None);
         }
         Ok(Some(
@@ -1156,7 +1250,39 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(())
     }
 
-    /// Create a single mentoring group by explicit FM `person_id`s (`>= 3`, all `> 0`).
+    /// Discover the newly created mentoring group ID after sending `TR_EV_MENTORING_ADD`.
+    /// FM27 assigns monotonically increasing group IDs and never reuses deleted IDs, so guessing
+    /// `max + 1` targets non-existent IDs whenever groups were previously deleted.
+    fn discover_new_mentoring_group_id(
+        &mut self,
+        c: BridgeContext,
+        known: &HashSet<i64>,
+    ) -> Result<Option<i64>, BridgeError> {
+        let fast_ceiling = known
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(20)
+            .max(Self::MG_PROBE_CHUNK);
+        for (attempt, &delay_ms) in Self::MG_ADD_POLL_MS.iter().enumerate() {
+            self.transport.sleep_ms(delay_ms);
+            let ceiling = if attempt < 2 {
+                fast_ceiling
+            } else {
+                Self::MG_PROBE_MAX.max(fast_ceiling)
+            };
+            let ids = self.read_mentoring_group_ids_with_ceiling(c, ceiling)?;
+            if let Some(new_gid) = ids.into_iter().find(|gid| !known.contains(gid)) {
+                return Ok(Some(new_gid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Create a single mentoring group by explicit FM `person_id`s (`>= 3`, all `> 0`) at a
+    /// caller-supplied `group_id`. Prefer `create_mentoring_group_auto` when FM27 may assign a
+    /// non-sequential monotonic group ID.
     pub fn create_mentoring_group(
         &mut self,
         c: BridgeContext,
@@ -1175,6 +1301,33 @@ impl<T: BridgeTransport> FmbClient<T> {
         )?;
         self.transport.sleep_ms(150);
         self.write_mentoring_group_contents(c, group_id, name, &valid_pids)
+    }
+
+    /// Create a mentoring group via `TR_EV_MENTORING_ADD`, discover the real monotonic group ID
+    /// FM27 created (not in `known`), write its members and name, and return the assigned ID.
+    pub fn create_mentoring_group_auto(
+        &mut self,
+        c: BridgeContext,
+        known: &mut HashSet<i64>,
+        name: &str,
+        person_ids: &[i64],
+    ) -> Result<i64, BridgeError> {
+        let fallback_id = known.iter().copied().max().unwrap_or(0) + 1;
+        let valid_pids = self.validate_mentoring_group_args(c, fallback_id, person_ids)?;
+        let tp = FmbIds::training_pairs(c);
+        let null_ref = json!(["SI.Bindable.NullReference", "SI.Bindable.NullReference"]);
+        self.send(
+            FmbIds::TR_EV_MENTORING_ADD,
+            "TeamTrainingReference",
+            &tp,
+            &null_ref,
+        )?;
+        let gid = self
+            .discover_new_mentoring_group_id(c, known)?
+            .unwrap_or(fallback_id);
+        known.insert(gid);
+        self.write_mentoring_group_contents(c, gid, name, &valid_pids)?;
+        Ok(gid)
     }
 
     /// Update an existing mentoring group's members and name in place.
@@ -1230,8 +1383,8 @@ impl<T: BridgeTransport> FmbClient<T> {
             summary.skipped = 1;
             summary.notes.push(
                 self.l(
-                    "Nenhum grupo de mentoria ativo encontrado (abra Treino › Mentoria no FM27 uma vez e tente novamente).",
-                    "No active mentoring groups found (open Training › Mentoring in FM27 once and try again).",
+                    "Nenhum grupo de mentoria ativo encontrado.",
+                    "No active mentoring groups found.",
                 )
                 .to_string(),
             );
@@ -1246,9 +1399,9 @@ impl<T: BridgeTransport> FmbClient<T> {
         Ok(summary)
     }
 
-    /// Replace all live FM27 mentoring groups with `groups` (updating existing slots in place,
-    /// deleting extra existing ones in descending order, and creating extra targets).
-    /// Skips writes when the live groups already match by name and members.
+    /// Replace all live FM27 mentoring groups with `groups` (keeping exact matches, deleting
+    /// extra or member-conflicting groups first in descending order, updating non-conflicting
+    /// slots in place, and creating extra targets at FM27's newly discovered group IDs).
     pub fn apply_mentoring_groups(
         &mut self,
         groups: &[MentoringGroupRec],
@@ -1261,9 +1414,10 @@ impl<T: BridgeTransport> FmbClient<T> {
     }
 
     /// Replace all live FM27 mentoring groups using an already-fetched `unique_id -> person_id` map.
-    /// Updates existing groups in place when possible, deletes extra existing groups in descending
-    /// order, skips slots that already match, and refuses to wipe existing groups when every
-    /// requested group fails to resolve 3 players.
+    /// Keeps exact-matching live groups untouched, deletes extra or member-conflicting existing
+    /// groups first (freeing their players in FM27), updates non-conflicting slots in place, and
+    /// creates additional groups by discovering FM27's real monotonic group IDs. Refuses to wipe
+    /// existing groups when every requested group fails to resolve 3 players.
     pub fn apply_mentoring_groups_with_map(
         &mut self,
         c: BridgeContext,
@@ -1303,7 +1457,7 @@ impl<T: BridgeTransport> FmbClient<T> {
             self.read_mentoring_groups(c, &existing).ok().flatten()
         };
 
-        // Check unordered exact match to preserve existing behavior when nothing changed.
+        // Fast path: nothing changed when live groups already match targets (in any order).
         if existing.len() == targets.len() {
             if let Some(ref live) = live_details {
                 let mut live_sorted = live.clone();
@@ -1326,37 +1480,125 @@ impl<T: BridgeTransport> FmbClient<T> {
             }
         }
 
-        let shared = existing.len().min(targets.len());
-        for i in 0..shared {
-            let gid = existing[i];
-            let (name, pids) = &targets[i];
-            let mut want_pids = pids.clone();
-            want_pids.sort_unstable();
-            let already_matches = live_details
-                .as_ref()
-                .and_then(|l| l.get(i))
-                .is_some_and(|(lname, lpids)| lname == name && lpids == &want_pids);
-            if !already_matches {
-                self.update_mentoring_group(c, gid, name, pids)?;
-            }
-            summary.applied += 1;
-        }
+        let mut known: HashSet<i64> = existing.iter().copied().collect();
 
-        if existing.len() > targets.len() {
-            let mut extras: Vec<i64> = existing[targets.len()..].to_vec();
-            extras.sort_unstable_by(|a, b| b.cmp(a));
-            for gid in extras {
+        if let Some(live) = live_details {
+            // 1. Keep every existing group that already matches a target exactly (name + members).
+            let mut matched_existing = vec![false; existing.len()];
+            let mut matched_target = vec![false; targets.len()];
+            for (ti, (tname, tpids)) in targets.iter().enumerate() {
+                let mut want = tpids.clone();
+                want.sort_unstable();
+                if let Some(ei) = (0..existing.len()).find(|&ei| {
+                    !matched_existing[ei] && live[ei].0 == *tname && live[ei].1 == want
+                }) {
+                    matched_existing[ei] = true;
+                    matched_target[ti] = true;
+                    summary.applied += 1;
+                }
+            }
+
+            let rem_e: Vec<usize> = (0..existing.len()).filter(|&i| !matched_existing[i]).collect();
+            let rem_t: Vec<usize> = (0..targets.len()).filter(|&i| !matched_target[i]).collect();
+
+            // 2. Pair remaining existing slots to remaining targets by maximum member overlap so
+            //    minor edits stay in place.
+            let mut pairs: Vec<(usize, usize)> = Vec::new();
+            let mut used_e = HashSet::new();
+            let mut used_t = HashSet::new();
+            let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+            for &ei in &rem_e {
+                for &ti in &rem_t {
+                    let overlap = live[ei]
+                        .1
+                        .iter()
+                        .filter(|pid| targets[ti].1.contains(pid))
+                        .count();
+                    candidates.push((overlap, ei, ti));
+                }
+            }
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+            for (_, ei, ti) in candidates {
+                if used_e.insert(ei) && used_t.insert(ti) {
+                    pairs.push((ei, ti));
+                }
+            }
+
+            // 3. Any existing group that is unpaired (extra) OR holds a player needed by a
+            //    *different* remaining target must be deleted first so FM27 frees those players.
+            let mut to_delete: Vec<i64> = rem_e
+                .iter()
+                .filter(|ei| !used_e.contains(ei))
+                .map(|&ei| existing[ei])
+                .collect();
+            let mut to_update: Vec<(i64, usize)> = Vec::new();
+            let mut to_create: Vec<usize> = rem_t
+                .iter()
+                .copied()
+                .filter(|ti| !used_t.contains(ti))
+                .collect();
+
+            for (ei, ti) in pairs {
+                let conflicts_other_target = rem_t.iter().any(|&other_ti| {
+                    other_ti != ti
+                        && live[ei]
+                            .1
+                            .iter()
+                            .any(|pid| targets[other_ti].1.contains(pid))
+                });
+                if conflicts_other_target {
+                    to_delete.push(existing[ei]);
+                    to_create.push(ti);
+                } else {
+                    to_update.push((existing[ei], ti));
+                }
+            }
+
+            to_delete.sort_unstable_by(|a, b| b.cmp(a));
+            for gid in to_delete {
                 self.delete_mentoring_group(c, gid)?;
+                known.remove(&gid);
                 self.transport.sleep_ms(150);
             }
-        }
 
-        if targets.len() > existing.len() {
-            let base_id = existing.iter().copied().max().unwrap_or(0);
-            for (offset, (name, pids)) in targets[existing.len()..].iter().enumerate() {
-                let gid = base_id + 1 + offset as i64;
-                self.create_mentoring_group(c, gid, name, pids)?;
+            for (gid, ti) in to_update {
+                let (name, pids) = &targets[ti];
+                self.update_mentoring_group(c, gid, name, pids)?;
                 summary.applied += 1;
+            }
+
+            to_create.sort_unstable();
+            for ti in to_create {
+                let (name, pids) = &targets[ti];
+                self.create_mentoring_group_auto(c, &mut known, name, pids)?;
+                summary.applied += 1;
+            }
+        } else {
+            // Live group contents unreadable: delete extras first in descending order, update
+            // shared slots in place, then create any extra targets with real ID discovery.
+            if existing.len() > targets.len() {
+                let mut extras: Vec<i64> = existing[targets.len()..].to_vec();
+                extras.sort_unstable_by(|a, b| b.cmp(a));
+                for gid in extras {
+                    self.delete_mentoring_group(c, gid)?;
+                    known.remove(&gid);
+                    self.transport.sleep_ms(150);
+                }
+            }
+
+            let shared = existing.len().min(targets.len());
+            for i in 0..shared {
+                let gid = existing[i];
+                let (name, pids) = &targets[i];
+                self.update_mentoring_group(c, gid, name, pids)?;
+                summary.applied += 1;
+            }
+
+            if targets.len() > existing.len() {
+                for (name, pids) in &targets[existing.len()..] {
+                    self.create_mentoring_group_auto(c, &mut known, name, pids)?;
+                    summary.applied += 1;
+                }
             }
         }
 
