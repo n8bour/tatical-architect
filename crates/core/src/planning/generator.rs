@@ -158,6 +158,76 @@ impl<'a> Scorer<'a> {
     }
 }
 
+/// Whether a player belongs to a different club (loaned out from `my_club`, or owned/playing
+/// elsewhere when `my_club` is known and differs from `p.club`).
+fn is_not_at_club(p: &Player, my_club: Option<&str>) -> bool {
+    let Some(mine) = my_club.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let same = |other: &str| other.trim().eq_ignore_ascii_case(mine);
+    if let Some(club) = p.club.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !same(club) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Filter `players` for the tactic generator:
+/// - always removes players whose current club differs from `my_club` (e.g. loaned-out players
+///   or stray rows from another club when `my_club` is known),
+/// - removes loaned-in players (`p.loan == Some(true)`) when `exclude_loans` is set.
+///
+/// Returns `(eligible_players, excluded_count)`.
+pub fn filter_generator_squad(
+    players: &[Player],
+    my_club: Option<&str>,
+    exclude_loans: bool,
+) -> (Vec<Player>, usize) {
+    let mut kept = Vec::with_capacity(players.len());
+    let mut excluded = 0usize;
+    // Only apply the club-mismatch check when `my_club` matches at least half the non-empty
+    // club names, so short-name mismatches (e.g. "Vit. Guimarães" vs "Vitória Sport Club")
+    // never accidentally wipe the entire squad.
+    let club_filter = my_club
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|mine| {
+            let mut with_club = 0usize;
+            let mut matching = 0usize;
+            for p in players {
+                if let Some(c) = p.club.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    with_club += 1;
+                    if c.eq_ignore_ascii_case(mine) {
+                        matching += 1;
+                    }
+                }
+            }
+            with_club > 0 && matching * 2 >= with_club
+        });
+    for p in players {
+        let foreign = is_not_at_club(p, club_filter);
+        let loaned_out = club_filter.is_some_and(|mine| {
+            p.loan == Some(true)
+                && p.loan_from
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|from| !from.is_empty() && from.eq_ignore_ascii_case(mine))
+                && p.club
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|c| !c.is_empty() && !c.eq_ignore_ascii_case(mine))
+        });
+        let loaned_in = exclude_loans && p.loan == Some(true);
+        if foreign || loaned_out || loaned_in {
+            excluded += 1;
+        } else {
+            kept.push(p.clone());
+        }
+    }
+    (kept, excluded)
+}
+
 /// Team-plan penalty in fit points (0 = no issue), judged on the XI as a unit rather than slot by slot:
 /// box presence, creation, audit findings, redundant central-midfield roles, inverted front pairs,
 /// and poor-fit slots (hard floor below 50, gentle ramp below 55).
@@ -180,14 +250,16 @@ fn team_penalty(
         .iter()
         .filter(|l| l.link_type == SynergyLinkType::Chain)
         .collect();
-    if chains.len() >= 2 {
+    // Penalise extreme single-target dependence only when 3+ supply chains all funnel into one
+    // receiver; two creators feeding a lone striker is normal football in 4-2-3-1 / 4-3-3.
+    if chains.len() >= 3 {
         let mut per_receiver: HashMap<&str, usize> = HashMap::new();
         for l in &chains {
             *per_receiver.entry(l.to_code.as_str()).or_insert(0) += 1;
         }
         let top = per_receiver.values().copied().max().unwrap_or(0);
         let share = top as f64 / chains.len() as f64;
-        pen += (share - 0.5).max(0.0) * 40.0;
+        pen += ((share - 0.65).max(0.0) * 24.0).min(8.0);
     }
     pen += slot_fits
         .iter()
@@ -339,6 +411,17 @@ pub fn generate_tactic(
     lang: Lang,
     mut on_progress: impl FnMut(GenProgress),
 ) -> Option<GeneratorResult> {
+    let owned: Vec<Player>;
+    let players = if cfg.exclude_loans {
+        owned = players
+            .iter()
+            .filter(|p| p.loan != Some(true))
+            .cloned()
+            .collect();
+        owned.as_slice()
+    } else {
+        players
+    };
     if players.len() < 11 {
         return None;
     }
@@ -357,7 +440,7 @@ pub fn generate_tactic(
     let must: HashSet<&str> = cfg.must.iter().map(String::as_str).collect();
     let youth: HashSet<&str> = cfg.youth.iter().map(String::as_str).collect();
     let star = cfg.star.as_deref().filter(|s| !s.is_empty());
-    let depth = if cfg.depth == 0 { 10 } else { cfg.depth };
+    let depth = if cfg.depth == 0 { 16 } else { cfg.depth };
 
     on_progress(GenProgress {
         done: 0,
@@ -393,7 +476,7 @@ pub fn generate_tactic(
 
     // ---------- 1. Fast pre-selection across all formation pairs
     let pairs_all: Vec<FormationPair> = match cfg.style.oop_shapes() {
-        None => formation_pairs(3),
+        None => formation_pairs(4),
         Some(shapes) => formation_pairs(usize::MAX)
             .into_iter()
             .filter(|p| shapes.contains(&p.oop))
@@ -417,7 +500,7 @@ pub fn generate_tactic(
             for (pi, p) in players.iter().enumerate() {
                 let bi = ip_roles
                     .iter()
-                    .map(|r| scorer.rs(pi, r, a.group))
+                    .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, a, r))
                     .fold(0.0f64, f64::max);
                 let bo = op_roles
                     .iter()
@@ -436,12 +519,16 @@ pub fn generate_tactic(
         }
         let asg = hungarian(&cost);
         let mut sum = 0.0f64;
+        let mut wsum = 0.0f64;
         for (si, &pi) in asg.iter().enumerate() {
-            if pi < players.len() {
-                sum += best_table[si][pi];
+            if let Some(p) = players.get(pi) {
+                let w = weight(p);
+                sum += best_table[si][pi] * w;
+                wsum += w;
             }
         }
-        quick.push((pr, sum / 11.0));
+        let qscore = if wsum > 0.0 { sum / wsum } else { 0.0 };
+        quick.push((pr, qscore));
     }
     quick.sort_by(|a, b| b.1.total_cmp(&a.1));
 
@@ -577,7 +664,7 @@ pub fn generate_tactic(
                     })
                     .collect();
                 c.sort_by(|x, y| y.0.total_cmp(&x.0));
-                c.into_iter().take(4).map(|(_, pi)| pi).collect()
+                c.into_iter().take(6).map(|(_, pi)| pi).collect()
             };
             for pi in cands {
                 let prev_pid = t.slots[si].pid.clone();
@@ -857,8 +944,28 @@ pub fn generate_tactic(
         assign_limitation_pis(&mut r.tactic, players);
 
         let e = objective(&r.tactic, &mut scorer);
+        // Compute displayed XI fit without the artificial youth-priority bonus.
+        let real_fit_avg = {
+            let (mut s, mut w) = (0.0f64, 0.0f64);
+            for slot in &r.tactic.slots {
+                if let (Some(pid), Some(a), Some(b), Some(ri), Some(ro)) = (
+                    slot.pid.as_deref(),
+                    slot_info(&r.tactic.ip_form, &slot.ip_code),
+                    slot_info(&r.tactic.oop_form, &slot.oop_code),
+                    role_by_id(&slot.ip),
+                    role_by_id(&slot.oop),
+                ) {
+                    if let Some(&pi) = id_to_idx.get(pid) {
+                        let pw = weight(&players[pi]);
+                        s += scorer.fit(pi, &a, &b, ri, ro) * pw;
+                        w += pw;
+                    }
+                }
+            }
+            if w > 0.0 { s / w } else { 0.0 }
+        };
         r.score_v = e.v;
-        r.fit_avg = e.fit_avg.round() as u8;
+        r.fit_avg = real_fit_avg.round() as u8;
         r.balance = e.bal.round() as u8;
         r.audit = audit_tactic(&r.tactic, players, cfg.fit_mode, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
@@ -2917,5 +3024,41 @@ mod tests {
             warns(&new_shapes),
             "shapes are the slowest areas to relearn"
         );
+    }
+
+    #[test]
+    fn filter_generator_squad_excludes_foreign_and_optional_loans() {
+        let mk = |id: &str, club: &str, loan: bool, from: Option<&str>| {
+            let mut p = mk_player(id, id, &["MC"], &[], 12.0);
+            p.club = Some(club.into());
+            p.loan = Some(loan);
+            p.loan_from = from.map(str::to_string);
+            p
+        };
+        let squad = vec![
+            mk("own1", "My FC", false, None),
+            mk("own2", "My FC", false, None),
+            mk("own3", "My FC", false, None),
+            mk("loan_in", "My FC", true, Some("Parent FC")),
+            mk("loan_out", "Other FC", true, Some("My FC")),
+            mk("stray", "Third FC", false, None),
+        ];
+
+        // Keeping loaned-in players still excludes loaned-out & foreign-club rows.
+        let (kept, excluded) = filter_generator_squad(&squad, Some("My FC"), false);
+        let ids: Vec<&str> = kept.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["own1", "own2", "own3", "loan_in"]);
+        assert_eq!(excluded, 2);
+
+        // Excluding loans removes loaned-in players too.
+        let (kept, excluded) = filter_generator_squad(&squad, Some("My FC"), true);
+        let ids: Vec<&str> = kept.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["own1", "own2", "own3"]);
+        assert_eq!(excluded, 3);
+
+        // Short-name mismatch (e.g. FM bridge vs full save name) never wipes the squad.
+        let (kept, excluded) = filter_generator_squad(&squad, Some("My Short Name"), false);
+        assert_eq!(kept.len(), squad.len());
+        assert_eq!(excluded, 0);
     }
 }

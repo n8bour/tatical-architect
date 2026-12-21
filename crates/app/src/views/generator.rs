@@ -1,6 +1,6 @@
 //! My Team › Generate Tactic view wired to `ta_core::planning::generator`.
 
-use crate::state::{default_tactic, NavSection, TacticTab, ToastKind};
+use crate::state::{default_tactic, non_empty, NavSection, TacticTab, ToastKind};
 use crate::widgets::common::{
     badge_pill, empty_state_card, page_title, panel, panel_title, score_color, score_ring,
     suitability_bar, BadgeTone,
@@ -20,7 +20,9 @@ use ta_core::data::{
     ti_opt_name, ti_val, training_area, FM_SECTIONS,
 };
 use ta_core::engine::{recommend_pis, set_piece_plan, slot_score, training_plan};
-use ta_core::planning::{depth_chart, generate_tactic, tactic_change_note, weak_spots};
+use ta_core::planning::{
+    depth_chart, filter_generator_squad, generate_tactic, tactic_change_note, weak_spots,
+};
 use ta_core::types::{
     Expectation, GeneratorConfig, GeneratorResult, Lang, Mentality, PlanStyle, Player,
     SynergyPhase, Tactic,
@@ -51,12 +53,16 @@ fn tactic_in_use(t: &Tactic, lang: Lang) -> bool {
 /// Runs `generate_tactic` off-thread with busy indicator and stores the result.
 pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
-    let squad = app.state.squad.clone();
+    let (squad, _) = filter_generator_squad(
+        &app.state.squad,
+        non_empty(&app.state.my_club),
+        app.gen_ui.config.exclude_loans,
+    );
     if squad.len() < 11 {
         app.state.set_toast(
             lang.pick(
-                "Carregue um plantel com pelo menos 11 jogadores primeiro.",
-                "Load a squad with at least 11 players first.",
+                "São precisos pelo menos 11 jogadores elegíveis no clube.",
+                "At least 11 eligible players at the club are needed.",
             ),
             ToastKind::Warn,
         );
@@ -66,6 +72,12 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
 
     let mut cfg = app.gen_ui.config.clone();
     cfg.fit_mode = app.state.fit_mode;
+    let elig_ids: HashSet<&str> = squad.iter().map(|p| p.id.as_str()).collect();
+    cfg.must.retain(|id| elig_ids.contains(id.as_str()));
+    cfg.youth.retain(|id| elig_ids.contains(id.as_str()));
+    if cfg.star.as_deref().is_some_and(|id| !elig_ids.contains(id)) {
+        cfg.star = None;
+    }
     let baseline = tactic_in_use(&app.state.tactic, lang).then(|| app.state.tactic.clone());
     app.state.set_busy(
         lang.pick(
@@ -142,13 +154,30 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         )));
     }
 
-    let mut by_name: Vec<&Player> = squad.iter().collect();
-    by_name.sort_by(|a, b| a.name.cmp(&b.name));
+    let (eligible, excluded_n) = filter_generator_squad(
+        squad,
+        non_empty(&app.state.my_club),
+        app.gen_ui.config.exclude_loans,
+    );
+    let sort_best = |a: &&Player, b: &&Player| {
+        b.ca.unwrap_or(0.0)
+            .total_cmp(&a.ca.unwrap_or(0.0))
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    let mut by_name: Vec<&Player> = eligible.iter().collect();
+    by_name.sort_by(sort_best);
     let young: Vec<&Player> = by_name
         .iter()
         .copied()
         .filter(|p| p.age.map(|a| a <= 21.0).unwrap_or(false))
         .collect();
+    let chip_label = |p: &Player| {
+        if p.loan == Some(true) {
+            format!("{} ({})", p.name, lang.pick("E", "L"))
+        } else {
+            p.name.clone()
+        }
+    };
 
     let cfg = &app.gen_ui.config;
     let must_set: HashSet<&str> = cfg.must.iter().map(String::as_str).collect();
@@ -202,7 +231,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         star_chips = star_chips.child(
             Button::new(("gen-star", i))
                 .xsmall()
-                .label(p.name.clone())
+                .label(chip_label(p))
                 .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gen_ui.config.star = if this.gen_ui.config.star.as_deref() == Some(pid.as_str()) {
@@ -222,7 +251,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         must_chips = must_chips.child(
             Button::new(("gen-must", i))
                 .xsmall()
-                .label(p.name.clone())
+                .label(chip_label(p))
                 .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(pos) = this.gen_ui.config.must.iter().position(|x| x == &pid) {
@@ -376,6 +405,39 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                         })),
                 )
                 .child(
+                    Switch::new("gen-excl-loans")
+                        .checked(app.gen_ui.config.exclude_loans)
+                        .label(lang.pick(
+                            "Excluir jogadores emprestados",
+                            "Exclude players on loan",
+                        ))
+                        .on_change(cx.listener(|this, v: &bool, _, cx| {
+                            this.gen_ui.config.exclude_loans = *v;
+                            cx.notify();
+                        })),
+                )
+                .when(excluded_n > 0, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(match lang {
+                                Lang::Pt if excluded_n == 1 => {
+                                    "1 jogador emprestado/fora do clube excluído.".to_string()
+                                }
+                                Lang::Pt => {
+                                    format!("{excluded_n} jogadores emprestados/fora do clube excluídos.")
+                                }
+                                Lang::En if excluded_n == 1 => {
+                                    "1 loaned/other-club player excluded.".to_string()
+                                }
+                                Lang::En => {
+                                    format!("{excluded_n} loaned/other-club players excluded.")
+                                }
+                            }),
+                    )
+                })
+                .child(
                     Button::new("gen-run")
                         .primary()
                         .w_full()
@@ -487,13 +549,18 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     }
     left_col = left_col.child(cand_list);
 
-    // Precompute rich report sections
-    let pm: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
+    // Precompute rich report sections against the same eligible pool used to generate
+    let report_squad = if eligible.len() >= 11 {
+        eligible.as_slice()
+    } else {
+        squad.as_slice()
+    };
+    let pm: HashMap<&str, &Player> = report_squad.iter().map(|p| (p.id.as_str(), p)).collect();
     let fit_mode = app.state.fit_mode;
-    let sp = set_piece_plan(tac, squad, &app.state.opponent, fit_mode, lang);
-    let tp = training_plan(tac, squad, &cand.audit, lang);
-    let dc = depth_chart(tac, squad, 3, fit_mode);
-    let weak = weak_spots(tac, squad, fit_mode);
+    let sp = set_piece_plan(tac, report_squad, &app.state.opponent, fit_mode, lang);
+    let tp = training_plan(tac, report_squad, &cand.audit, lang);
+    let dc = depth_chart(tac, report_squad, 3, fit_mode);
+    let weak = weak_spots(tac, report_squad, fit_mode);
 
     // Header actions
     let tac_for_use = tac.clone();
