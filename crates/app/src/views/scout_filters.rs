@@ -28,6 +28,7 @@ pub enum NumField {
     ProfMin,
     DetMin,
     ConsMin,
+    ImpMin,
     InjMax,
     LikelyMin,
     RoleMin,
@@ -144,6 +145,14 @@ impl NumField {
             Self::ProfMin => spec("Prof", "Prof", false, &[10, 13, 15, 17], (1, 20), Num),
             Self::DetMin => spec("Det", "Det", false, &[10, 13, 15, 17], (1, 20), Num),
             Self::ConsMin => spec("Cons", "Cons", false, &[10, 12, 14, 16], (1, 20), Num),
+            Self::ImpMin => spec(
+                "Jogos imp.",
+                "Imp. matches",
+                false,
+                &[10, 12, 14, 16],
+                (1, 20),
+                Num,
+            ),
             Self::InjMax => spec("Lesões", "Inj", true, &[12, 10, 8, 6], (1, 20), Num),
             Self::LikelyMin => spec("PA%", "PA%", false, &[50, 60, 75, 85], (0, 100), Num),
             Self::RoleMin => spec("Papel", "Role", false, &[55, 65, 75, 82], (0, 100), Num),
@@ -170,6 +179,7 @@ impl NumField {
             Self::CaMax => 13,
             Self::PaMax => 14,
             Self::HeightMin => 15,
+            Self::ImpMin => 16,
             Self::AttrMin(i) => 100 + i,
         }
     }
@@ -194,6 +204,7 @@ impl NumField {
             Self::ProfMin => f.prof_min.map(i64::from),
             Self::DetMin => f.det_min.map(i64::from),
             Self::ConsMin => f.cons_min.map(i64::from),
+            Self::ImpMin => f.imp_min.map(i64::from),
             Self::InjMax => f.inj_max.map(i64::from),
             Self::LikelyMin => f.likely_min.map(i64::from),
             Self::RoleMin => f.role_min.map(i64::from),
@@ -262,6 +273,7 @@ impl NumField {
             Self::ProfMin => f.prof_min = small,
             Self::DetMin => f.det_min = small,
             Self::ConsMin => f.cons_min = small,
+            Self::ImpMin => f.imp_min = small,
             Self::InjMax => f.inj_max = small,
             Self::LikelyMin => f.likely_min = small,
             Self::RoleMin => f.role_min = small,
@@ -725,6 +737,12 @@ mod tests {
         assert_eq!(NumField::HeightMin.parse("185 cm", Lang::En), Ok(185));
         assert!(NumField::HeightMin.parse("120", Lang::En).is_err());
         assert!(NumField::ValueMax.parse("0", Lang::En).is_err());
+        assert_eq!(NumField::ImpMin.parse("14", Lang::En), Ok(14));
+        assert!(NumField::ImpMin.parse("21", Lang::En).is_err());
+        let mut filter = super::ScoutFilter::default();
+        NumField::ImpMin.set(&mut filter, Some(14));
+        assert_eq!(filter.imp_min, Some(14));
+        assert_eq!(NumField::ImpMin.get(&filter), Some(14));
         // Every preset is inside its own range, so `set` never truncates.
         use NumField::*;
         for f in [
@@ -741,6 +759,7 @@ mod tests {
             ProfMin,
             DetMin,
             ConsMin,
+            ImpMin,
             InjMax,
             LikelyMin,
             RoleMin,

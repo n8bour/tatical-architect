@@ -1362,6 +1362,7 @@ pub fn render_scouting(
         .child(num_filter(app, NumField::ProfMin, cx))
         .child(num_filter(app, NumField::DetMin, cx))
         .child(num_filter(app, NumField::ConsMin, cx))
+        .child(num_filter(app, NumField::ImpMin, cx))
         .child(num_filter(app, NumField::InjMax, cx))
         .child(num_filter(app, NumField::LikelyMin, cx));
 
