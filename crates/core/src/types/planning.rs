@@ -111,8 +111,6 @@ pub struct GeneratorConfig {
     pub fit_mode: FitMode,
     /// Penalise wide players whose preferred foot doesn't suit the role's side (see `foot_factor`).
     pub weak_foot_flanks: bool,
-    /// Exclude players currently on loan at the club when generating a tactic.
-    pub exclude_loans: bool,
 }
 
 impl Default for GeneratorConfig {
@@ -127,7 +125,6 @@ impl Default for GeneratorConfig {
             style: PlanStyle::Auto,
             fit_mode: FitMode::Pure,
             weak_foot_flanks: true,
-            exclude_loans: false,
         }
     }
 }

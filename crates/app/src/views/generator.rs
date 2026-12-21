@@ -53,11 +53,7 @@ fn tactic_in_use(t: &Tactic, lang: Lang) -> bool {
 /// Runs `generate_tactic` off-thread with busy indicator and stores the result.
 pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
-    let (squad, _) = filter_generator_squad(
-        &app.state.squad,
-        non_empty(&app.state.my_club),
-        app.gen_ui.config.exclude_loans,
-    );
+    let (squad, _) = filter_generator_squad(&app.state.squad, non_empty(&app.state.my_club));
     if squad.len() < 11 {
         app.state.set_toast(
             lang.pick(
@@ -154,11 +150,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         )));
     }
 
-    let (eligible, excluded_n) = filter_generator_squad(
-        squad,
-        non_empty(&app.state.my_club),
-        app.gen_ui.config.exclude_loans,
-    );
+    let (eligible, excluded_n) = filter_generator_squad(squad, non_empty(&app.state.my_club));
     let sort_best = |a: &&Player, b: &&Player| {
         b.ca.unwrap_or(0.0)
             .total_cmp(&a.ca.unwrap_or(0.0))
@@ -171,13 +163,6 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         .copied()
         .filter(|p| p.age.map(|a| a <= 21.0).unwrap_or(false))
         .collect();
-    let chip_label = |p: &Player| {
-        if p.loan == Some(true) {
-            format!("{} ({})", p.name, lang.pick("E", "L"))
-        } else {
-            p.name.clone()
-        }
-    };
 
     let cfg = &app.gen_ui.config;
     let must_set: HashSet<&str> = cfg.must.iter().map(String::as_str).collect();
@@ -231,7 +216,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         star_chips = star_chips.child(
             Button::new(("gen-star", i))
                 .xsmall()
-                .label(chip_label(p))
+                .label(p.name.clone())
                 .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gen_ui.config.star = if this.gen_ui.config.star.as_deref() == Some(pid.as_str()) {
@@ -251,7 +236,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         must_chips = must_chips.child(
             Button::new(("gen-must", i))
                 .xsmall()
-                .label(chip_label(p))
+                .label(p.name.clone())
                 .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(pos) = this.gen_ui.config.must.iter().position(|x| x == &pid) {
@@ -404,18 +389,6 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                             cx.notify();
                         })),
                 )
-                .child(
-                    Switch::new("gen-excl-loans")
-                        .checked(app.gen_ui.config.exclude_loans)
-                        .label(lang.pick(
-                            "Excluir jogadores emprestados",
-                            "Exclude players on loan",
-                        ))
-                        .on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.gen_ui.config.exclude_loans = *v;
-                            cx.notify();
-                        })),
-                )
                 .when(excluded_n > 0, |d| {
                     d.child(
                         div()
@@ -423,16 +396,16 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                             .text_color(theme.muted_foreground)
                             .child(match lang {
                                 Lang::Pt if excluded_n == 1 => {
-                                    "1 jogador emprestado/fora do clube excluído.".to_string()
+                                    "1 jogador fora do clube (emprestado) excluído.".to_string()
                                 }
                                 Lang::Pt => {
-                                    format!("{excluded_n} jogadores emprestados/fora do clube excluídos.")
+                                    format!("{excluded_n} jogadores fora do clube (emprestados) excluídos.")
                                 }
                                 Lang::En if excluded_n == 1 => {
-                                    "1 loaned/other-club player excluded.".to_string()
+                                    "1 player away from the club (loaned out) excluded.".to_string()
                                 }
                                 Lang::En => {
-                                    format!("{excluded_n} loaned/other-club players excluded.")
+                                    format!("{excluded_n} players away from the club (loaned out) excluded.")
                                 }
                             }),
                     )

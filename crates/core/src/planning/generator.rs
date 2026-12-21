@@ -173,53 +173,50 @@ fn is_not_at_club(p: &Player, my_club: Option<&str>) -> bool {
     false
 }
 
-/// Filter `players` for the tactic generator:
-/// - always removes players whose current club differs from `my_club` (e.g. loaned-out players
-///   or stray rows from another club when `my_club` is known),
-/// - removes loaned-in players (`p.loan == Some(true)`) when `exclude_loans` is set.
+/// Filter `players` for the tactic generator, keeping only players currently at the club:
+/// - **keeps** club-owned players and players **loaned in** to the club,
+/// - **excludes** players currently at another club (including players **loaned out**).
+///
+/// Matches `my_club` when it agrees with at least half of the squad's club names, otherwise falls
+/// back to the squad's majority club (when >= 50%) so short-name mismatches (e.g. `"Vit. Guimarães"`
+/// vs `"Vitória Sport Club"`) still exclude loaned-out players without wiping the squad.
 ///
 /// Returns `(eligible_players, excluded_count)`.
-pub fn filter_generator_squad(
-    players: &[Player],
-    my_club: Option<&str>,
-    exclude_loans: bool,
-) -> (Vec<Player>, usize) {
-    let mut kept = Vec::with_capacity(players.len());
-    let mut excluded = 0usize;
-    // Only apply the club-mismatch check when `my_club` matches at least half the non-empty
-    // club names, so short-name mismatches (e.g. "Vit. Guimarães" vs "Vitória Sport Club")
-    // never accidentally wipe the entire squad.
-    let club_filter = my_club
+pub fn filter_generator_squad(players: &[Player], my_club: Option<&str>) -> (Vec<Player>, usize) {
+    let mut with_club = 0usize;
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+    for p in players {
+        if let Some(c) = p.club.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            with_club += 1;
+            let entry = counts
+                .entry(c.to_ascii_lowercase())
+                .or_insert_with(|| (c.to_string(), 0));
+            entry.1 += 1;
+        }
+    }
+    let club_filter: Option<String> = my_club
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .filter(|mine| {
-            let mut with_club = 0usize;
-            let mut matching = 0usize;
-            for p in players {
-                if let Some(c) = p.club.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    with_club += 1;
-                    if c.eq_ignore_ascii_case(mine) {
-                        matching += 1;
-                    }
-                }
-            }
-            with_club > 0 && matching * 2 >= with_club
+            let n = counts
+                .get(&mine.to_ascii_lowercase())
+                .map(|(_, c)| *c)
+                .unwrap_or(0);
+            with_club > 0 && n * 2 >= with_club
+        })
+        .map(str::to_string)
+        .or_else(|| {
+            counts
+                .into_values()
+                .max_by_key(|(_, c)| *c)
+                .filter(|(_, c)| with_club > 0 && *c * 2 >= with_club)
+                .map(|(name, _)| name)
         });
+
+    let mut kept = Vec::with_capacity(players.len());
+    let mut excluded = 0usize;
     for p in players {
-        let foreign = is_not_at_club(p, club_filter);
-        let loaned_out = club_filter.is_some_and(|mine| {
-            p.loan == Some(true)
-                && p.loan_from
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|from| !from.is_empty() && from.eq_ignore_ascii_case(mine))
-                && p.club
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|c| !c.is_empty() && !c.eq_ignore_ascii_case(mine))
-        });
-        let loaned_in = exclude_loans && p.loan == Some(true);
-        if foreign || loaned_out || loaned_in {
+        if is_not_at_club(p, club_filter.as_deref()) {
             excluded += 1;
         } else {
             kept.push(p.clone());
@@ -411,17 +408,6 @@ pub fn generate_tactic(
     lang: Lang,
     mut on_progress: impl FnMut(GenProgress),
 ) -> Option<GeneratorResult> {
-    let owned: Vec<Player>;
-    let players = if cfg.exclude_loans {
-        owned = players
-            .iter()
-            .filter(|p| p.loan != Some(true))
-            .cloned()
-            .collect();
-        owned.as_slice()
-    } else {
-        players
-    };
     if players.len() < 11 {
         return None;
     }
@@ -3027,7 +3013,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_generator_squad_excludes_foreign_and_optional_loans() {
+    fn filter_generator_squad_excludes_only_players_away_from_club() {
         let mk = |id: &str, club: &str, loan: bool, from: Option<&str>| {
             let mut p = mk_player(id, id, &["MC"], &[], 12.0);
             p.club = Some(club.into());
@@ -3044,21 +3030,17 @@ mod tests {
             mk("stray", "Third FC", false, None),
         ];
 
-        // Keeping loaned-in players still excludes loaned-out & foreign-club rows.
-        let (kept, excluded) = filter_generator_squad(&squad, Some("My FC"), false);
+        // Keeps own players AND players loaned IN; excludes loaned-out & foreign-club rows.
+        let (kept, excluded) = filter_generator_squad(&squad, Some("My FC"));
         let ids: Vec<&str> = kept.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, vec!["own1", "own2", "own3", "loan_in"]);
         assert_eq!(excluded, 2);
 
-        // Excluding loans removes loaned-in players too.
-        let (kept, excluded) = filter_generator_squad(&squad, Some("My FC"), true);
+        // Short-name mismatch (e.g. FM bridge vs full save name) falls back to majority club:
+        // still keeps loaned-in and excludes loaned-out / foreign rows without wiping the squad.
+        let (kept, excluded) = filter_generator_squad(&squad, Some("My Short Name"));
         let ids: Vec<&str> = kept.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, vec!["own1", "own2", "own3"]);
-        assert_eq!(excluded, 3);
-
-        // Short-name mismatch (e.g. FM bridge vs full save name) never wipes the squad.
-        let (kept, excluded) = filter_generator_squad(&squad, Some("My Short Name"), false);
-        assert_eq!(kept.len(), squad.len());
-        assert_eq!(excluded, 0);
+        assert_eq!(ids, vec!["own1", "own2", "own3", "loan_in"]);
+        assert_eq!(excluded, 2);
     }
 }
