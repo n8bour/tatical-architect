@@ -621,12 +621,13 @@ fn intensity(
 fn mentoring_create(ctx: &mut Ctx, name: &str, person_ids: &[i64]) -> Result<()> {
     ctx.require_yes(&format!("create mentoring group '{name}'"))?;
     let c = ctx.context()?;
-    let existing = ctx.fmb.read_mentoring_group_ids(c)?;
-    let next_id = existing.iter().copied().max().unwrap_or(0) + 1;
-    ctx.fmb
-        .create_mentoring_group(c, next_id, name, person_ids)?;
+    let mut known: std::collections::HashSet<i64> =
+        ctx.fmb.read_mentoring_group_ids(c)?.into_iter().collect();
+    let created_id = ctx
+        .fmb
+        .create_mentoring_group_auto(c, &mut known, name, person_ids)?;
     println!(
-        "mentoring-create: group={next_id} name={name:?} members={}",
+        "mentoring-create: group={created_id} name={name:?} members={}",
         person_ids.len()
     );
     Ok(())

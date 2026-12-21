@@ -2359,10 +2359,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "OK 1001\x1e1002\x1e1003",
             &format!("OK {mg_list}"),
             "OK ERR\x1eERR\x1eERR\x1eERR", // read_mentoring_groups fallback
+            "OK", // delete extra group 3 first
             "OK", // write members on group 1
             "OK", // edit group 1
             "OK", // rename group 1
-            "OK", // delete extra group 3
         ]);
         let mut client = FmbClient::new(mock, Lang::En);
         let groups = vec![
@@ -2416,25 +2416,25 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert_eq!(summary.applied, 1);
         assert_eq!(summary.skipped, 1);
         let sent = &client.transport().sent;
-        // Updates existing group 1 in place, then deletes extra group 3.
+        // Deletes extra group 3 first (freeing its players), then updates existing group 1 in place.
         let mg1 = FmbIds::mentoring_group_pairs(BridgeContext { manager: 10, team: 20 }, 1);
-        assert!(sent[5].starts_with(&format!(
-            "WRITE FM.UI.MentoringGroupReference|{mg1}|{} ",
-            FmbIds::MG_PROP_MEMBERS
-        )));
-        assert!(sent[6].starts_with(&format!(
-            "SENDJ {} FM.UI.MentoringGroupReference {mg1} ",
-            FmbIds::MG_EV_EDIT
-        )));
-        assert!(sent[7].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference ", FmbIds::MG_EV_RENAME)));
         assert_eq!(
-            sent[8],
+            sent[5],
             format!(
                 "SENDJ {} FM.UI.TeamTrainingReference {} [\"SI.Core.DynamicNumber\",\"3\"]",
                 FmbIds::TR_EV_MENTORING_DELETE,
                 FmbIds::training_pairs(BridgeContext { manager: 10, team: 20 })
             )
         );
+        assert!(sent[6].starts_with(&format!(
+            "WRITE FM.UI.MentoringGroupReference|{mg1}|{} ",
+            FmbIds::MG_PROP_MEMBERS
+        )));
+        assert!(sent[7].starts_with(&format!(
+            "SENDJ {} FM.UI.MentoringGroupReference {mg1} ",
+            FmbIds::MG_EV_EDIT
+        )));
+        assert!(sent[8].starts_with(&format!("SENDJ {} FM.UI.MentoringGroupReference ", FmbIds::MG_EV_RENAME)));
     }
 
     #[test]
@@ -2532,12 +2532,42 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "GGG HHH FM.UI.MentoringGroupReference|825307168=65;1198877028=99;1769566810=777;1835493732=9|1851878757",
         ]
         .join("\x1e");
+        let err_probe = format!("OK {}", vec!["ERR"; 60].join("\x1e"));
         let mock = MockTransport::from_replies(vec![
             &format!("OK {empty_list}"),
             &format!("OK {uikeys}"),
+            &err_probe,
         ]);
         let mut client = FmbClient::new(mock, Lang::En);
         assert_eq!(client.read_mentoring_group_ids(c).unwrap(), vec![1, 3]);
+    }
+
+    #[test]
+    fn read_mentoring_group_ids_probes_live_groups_when_uikeys_empty_and_drops_null() {
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let empty_list = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_LIST,
+            "System.Collections.Generic.List`1",
+            json!([]),
+        )]);
+        // UIKEYS contains a stale deleted ID (2) and misses live groups 14 and 15.
+        let stale_uikeys =
+            "AAA BBB FM.UI.MentoringGroupReference|825307168=65;1198877028=99;1769566810=20;1835493732=2|1851878757";
+        let mut probe_slots = vec!["null".to_string(); 60];
+        probe_slots[0] = "\"Defenders 1\"".into();
+        probe_slots[13] = "\"Attackers 1\"".into();
+        probe_slots[14] = "\"Midfielders 1\"".into();
+        let probe_reply = format!("OK {}", probe_slots.join("\x1e"));
+        let mock = MockTransport::from_replies(vec![
+            &format!("OK {empty_list}"),
+            &format!("OK {stale_uikeys}"),
+            &probe_reply,
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        assert_eq!(client.read_mentoring_group_ids(c).unwrap(), vec![1, 14, 15]);
     }
 
     #[test]
@@ -2556,9 +2586,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "CCC DDD FM.UI.MentoringGroupReference|825307168=65;1198877028=99;1769566810=20;1835493732=5|1851878757",
         ]
         .join("\x1e");
+        let err_probe = format!("OK {}", vec!["ERR"; 60].join("\x1e"));
         let mock = MockTransport::from_replies(vec![
             &format!("OK {empty_list}"),
             &format!("OK {uikeys}"),
+            &err_probe,
             "OK",
             "OK",
         ]);
@@ -2637,14 +2669,33 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 [FmbIds::REF_PERSON, person_ref(702)],
             ]),
         )]);
+        let mg_list = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_LIST,
+            "System.Collections.Generic.List`1",
+            json!([[FmbIds::REF_MENTORING_GROUP, {
+                "type": FmbIds::REF_MENTORING_GROUP,
+                "pairs": [[FmbIds::PAIR_MG_GROUP_KEY, 1]]
+            }]]),
+        )]);
+        let active_members = json!([
+            [FmbIds::REF_PERSON, person_ref(703)],
+            [FmbIds::REF_PERSON, person_ref(704)],
+            [FmbIds::REF_PERSON, person_ref(705)],
+        ]);
         let mock = MockTransport::from_replies(vec![
             &format!("OK {eligible_reply}"),
-            "OK 2001\x1e2002",
+            &format!("OK {mg_list}"),
+            &format!("OK \"Defenders 1\"\x1e{active_members}"),
+            "OK 2001\x1e2002\x1e2003\x1e2004\x1e2005",
         ]);
         let mut client = FmbClient::new(mock, Lang::En);
         let map = client.mentoring_persons_of(c).unwrap();
         assert_eq!(map.get("2001"), Some(&701));
         assert_eq!(map.get("2002"), Some(&702));
+        // Players already assigned to an active mentoring group are unioned back in.
+        assert_eq!(map.get("2003"), Some(&703));
+        assert_eq!(map.get("2004"), Some(&704));
+        assert_eq!(map.get("2005"), Some(&705));
         assert!(
             client.transport().sent[0].contains(&FmbIds::TR_PROP_MENTORING_PLAYERS.to_string()),
             "should query TR_PROP_MENTORING_PLAYERS first"
@@ -2655,9 +2706,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "System.Collections.Generic.List`1",
             json!([]),
         )]);
+        let empty_mg_list = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_LIST,
+            "System.Collections.Generic.List`1",
+            json!([]),
+        )]);
+        let null_probe = format!("OK {}", vec!["null"; 60].join("\x1e"));
         let fallback_players = json!([[FmbIds::REF_PERSON, person_ref(801)]]);
         let fallback_mock = MockTransport::from_replies(vec![
             &format!("OK {empty_eligible}"),
+            &format!("OK {empty_mg_list}"),
+            "OK ",
+            &null_probe,
             &format!("OK {fallback_players}"),
             "OK 3001",
         ]);
@@ -2665,10 +2725,103 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         let fallback_map = fallback_client.mentoring_persons_of(c).unwrap();
         assert_eq!(fallback_map.get("3001"), Some(&801));
         assert!(
-            fallback_client.transport().sent[1]
-                .contains(&FmbIds::PROP_TRAINING_PLAYERS.to_string()),
-            "should fall back to PROP_TRAINING_PLAYERS when eligible list is empty"
+            fallback_client
+                .transport()
+                .sent
+                .iter()
+                .any(|s| s.contains(&FmbIds::PROP_TRAINING_PLAYERS.to_string())),
+            "should fall back to PROP_TRAINING_PLAYERS when eligible list and active groups are empty"
         );
+    }
+
+    #[test]
+    fn apply_mentoring_groups_discovers_non_sequential_monotonic_ids() {
+        let c = BridgeContext {
+            manager: 10,
+            team: 20,
+        };
+        let empty_list = dyn_ref(vec![dyn_entry(
+            FmbIds::TR_KEY_MG_LIST,
+            "System.Collections.Generic.List`1",
+            json!([]),
+        )]);
+        let probe_with = |live: &[(usize, &str)]| {
+            let mut slots = vec!["null".to_string(); 60];
+            for &(id, name) in live {
+                slots[id - 1] = format!("\"{name}\"");
+            }
+            format!("OK {}", slots.join("\x1e"))
+        };
+        let g1_members = json!([
+            [FmbIds::REF_PERSON, person_ref(501)],
+            [FmbIds::REF_PERSON, person_ref(502)],
+            [FmbIds::REF_PERSON, person_ref(503)],
+        ]);
+        let mock = MockTransport::from_replies(vec![
+            // Initial read_mentoring_group_ids -> [1]
+            &format!("OK {empty_list}"),
+            "OK ",
+            &probe_with(&[(1, "Defenders 1")]),
+            // read_mentoring_groups([1]) -> exact match for Defenders 1
+            &format!("OK \"Defenders 1\"\x1e{g1_members}"),
+            // Create Midfielders 1: TR_EV_MENTORING_ADD -> FM allocates monotonic ID 14 (not 2!)
+            "OK",
+            &format!("OK {empty_list}"),
+            "OK ",
+            &probe_with(&[(1, "Defenders 1"), (14, "Group 2")]),
+            "OK", // WRITE members on 14
+            "OK", // SENDJ 64 on 14
+            "OK", // SENDJ 74 on 14
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let mk_group = |name: &str, uids: [&str; 3]| MentoringGroupRec {
+            name: name.into(),
+            unit: "DEF",
+            members: uids
+                .map(|id| crate::types::MentoringMember {
+                    player_id: id.into(),
+                    player_name: "P".into(),
+                    is_mentor: false,
+                    age: 20,
+                    prof: None,
+                    det: None,
+                })
+                .to_vec(),
+            reason: String::new(),
+        };
+        let uid_map: HashMap<String, i64> = [
+            ("1001", 501),
+            ("1002", 502),
+            ("1003", 503),
+            ("1004", 504),
+            ("1005", 505),
+            ("1006", 506),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let groups = vec![
+            mk_group("Defenders 1", ["u1001", "u1002", "u1003"]),
+            mk_group("Midfielders 1", ["u1004", "u1005", "u1006"]),
+        ];
+
+        let summary = client
+            .apply_mentoring_groups_with_map(c, &groups, &[], &uid_map)
+            .unwrap();
+        assert_eq!(summary.applied, 2);
+        let mg14 = FmbIds::mentoring_group_pairs(c, 14);
+        let writes: Vec<&str> = client
+            .transport()
+            .sent
+            .iter()
+            .filter(|s| s.starts_with("WRITE ") || s.starts_with("SENDJ "))
+            .map(String::as_str)
+            .collect();
+        // Group 1 was kept untouched; new group wrote directly to discovered ID 14 (never ID 2).
+        assert_eq!(writes.len(), 4, "{writes:?}");
+        assert!(writes[1].contains(&mg14), "WRITE must target ID 14: {}", writes[1]);
+        assert!(writes[2].contains(&mg14), "EDIT must target ID 14: {}", writes[2]);
+        assert!(writes[3].contains(&mg14), "RENAME must target ID 14: {}", writes[3]);
     }
 
     #[test]
