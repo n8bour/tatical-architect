@@ -49,6 +49,16 @@ use ta_core::types::{
 
 const PAGE_SIZE: usize = 50;
 
+/// Returns `(page, total_pages, start, end)` for a scouting results list, clamped so
+/// `start <= end && end <= total_matches` always holds.
+fn scout_page_window(total_matches: usize, raw_page: usize) -> (usize, usize, usize, usize) {
+    let total_pages = total_matches.div_ceil(PAGE_SIZE).max(1);
+    let page = raw_page.min(total_pages - 1);
+    let start = page.saturating_mul(PAGE_SIZE).min(total_matches);
+    let end = start.saturating_add(PAGE_SIZE).min(total_matches);
+    (page, total_pages, start, end)
+}
+
 /// Persistent `InputState` handles for Scouting search text fields.
 pub struct ScoutingInputs {
     pub search_q: Entity<InputState>,
@@ -780,12 +790,10 @@ fn spawn_live_refresh_scout_players(app: &mut ArchitectApp, cx: &mut Context<Arc
             return;
         };
         let matches = &app.scout_ui.cached_matches;
-        let total_matches = matches.len();
-        let total_pages = (total_matches + PAGE_SIZE - 1).div_ceil(PAGE_SIZE).max(1);
-        let page = app.scout_ui.page.min(total_pages.saturating_sub(1));
-        let start = page * PAGE_SIZE;
-        let end = (start + PAGE_SIZE).min(total_matches);
-        matches[start..end]
+        let (_, _, start, end) = scout_page_window(matches.len(), app.scout_ui.page);
+        matches
+            .get(start..end)
+            .unwrap_or(&[])
             .iter()
             .filter_map(|m| db.players.get(m.index))
             .map(to_shortlist_entry)
@@ -1048,8 +1056,8 @@ pub fn render_scouting(
     let presets = scout_presets(&ctx, lang);
     let matches = &app.scout_ui.cached_matches;
     let total_matches = matches.len();
-    let total_pages = (total_matches + PAGE_SIZE - 1).div_ceil(PAGE_SIZE).max(1);
-    let page = app.scout_ui.page.min(total_pages.saturating_sub(1));
+    let (page, total_pages, page_start, page_end) =
+        scout_page_window(total_matches, app.scout_ui.page);
     let shortlist_ids: HashSet<&str> = app
         .state
         .shortlist_entries
@@ -1354,6 +1362,7 @@ pub fn render_scouting(
         .child(num_filter(app, NumField::ProfMin, cx))
         .child(num_filter(app, NumField::DetMin, cx))
         .child(num_filter(app, NumField::ConsMin, cx))
+        .child(num_filter(app, NumField::ImpMin, cx))
         .child(num_filter(app, NumField::InjMax, cx))
         .child(num_filter(app, NumField::LikelyMin, cx));
 
@@ -1606,9 +1615,12 @@ pub fn render_scouting(
             );
         }
     } else {
-        let start = page * PAGE_SIZE;
-        let end = (start + PAGE_SIZE).min(total_matches);
-        for (offset, m) in matches[start..end].iter().enumerate() {
+        for (offset, m) in matches
+            .get(page_start..page_end)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+        {
             let Some(p) = db.players.get(m.index) else {
                 continue;
             };
@@ -1718,8 +1730,8 @@ pub fn render_scouting(
                                     .xsmall()
                                     .disabled(page == 0)
                                     .label("‹")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.scout_ui.page = this.scout_ui.page.saturating_sub(1);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.scout_ui.page = page.saturating_sub(1);
                                         cx.notify();
                                     })),
                             )
@@ -1735,8 +1747,8 @@ pub fn render_scouting(
                                     .xsmall()
                                     .disabled(page + 1 >= total_pages)
                                     .label("›")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.scout_ui.page += 1;
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.scout_ui.page = (page + 1).min(total_pages - 1);
                                         cx.notify();
                                     })),
                             ),
@@ -2029,4 +2041,35 @@ fn render_player_profile_modal(
         }),
         cx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scout_page_window, PAGE_SIZE};
+
+    #[test]
+    fn page_window_counts_exact_pages_and_never_inverts_slice_bounds() {
+        assert_eq!(scout_page_window(0, 0), (0, 1, 0, 0));
+        assert_eq!(scout_page_window(0, 5), (0, 1, 0, 0));
+        assert_eq!(scout_page_window(1, 0), (0, 1, 0, 1));
+        assert_eq!(scout_page_window(PAGE_SIZE, 0), (0, 1, 0, PAGE_SIZE));
+        assert_eq!(scout_page_window(PAGE_SIZE, 1), (0, 1, 0, PAGE_SIZE));
+        assert_eq!(scout_page_window(PAGE_SIZE + 1, 1), (1, 2, PAGE_SIZE, PAGE_SIZE + 1));
+        // Previously `(52 + 49).div_ceil(50) == 3`, causing `matches[100..52]` panic on page 2.
+        assert_eq!(scout_page_window(PAGE_SIZE + 2, 2), (1, 2, PAGE_SIZE, PAGE_SIZE + 2));
+        assert_eq!(scout_page_window(PAGE_SIZE * 2, 1), (1, 2, PAGE_SIZE, PAGE_SIZE * 2));
+        assert_eq!(scout_page_window(PAGE_SIZE * 2, 99), (1, 2, PAGE_SIZE, PAGE_SIZE * 2));
+        assert_eq!(
+            scout_page_window(PAGE_SIZE * 2 + 1, 2),
+            (2, 3, PAGE_SIZE * 2, PAGE_SIZE * 2 + 1)
+        );
+        for total in [0, 1, 2, 49, 50, 51, 52, 99, 100, 101] {
+            for raw in [0, 1, 2, 3, 10, usize::MAX] {
+                let (page, total_pages, start, end) = scout_page_window(total, raw);
+                assert!(total_pages >= 1);
+                assert!(page < total_pages);
+                assert!(start <= end && end <= total);
+            }
+        }
+    }
 }
