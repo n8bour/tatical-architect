@@ -120,7 +120,7 @@ impl Default for GeneratorConfig {
             must: Vec::new(),
             youth: Vec::new(),
             star: None,
-            depth: 10,
+            depth: 16,
             use_synergy: true,
             style: PlanStyle::Auto,
             fit_mode: FitMode::Pure,

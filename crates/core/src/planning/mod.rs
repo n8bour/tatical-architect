@@ -14,8 +14,9 @@ pub mod training;
 
 pub use gameplans::{game_intent, game_plan, scenario_meta};
 pub use generator::{
-    changed_familiarity_areas, depth_chart, form_depth, formation_pairs, generate_tactic,
-    generate_tis, pair_cost, tactic_change_note, weak_spots, FormationPair, GeneratedTis,
+    changed_familiarity_areas, depth_chart, filter_generator_squad, form_depth, formation_pairs,
+    generate_tactic, generate_tis, pair_cost, tactic_change_note, weak_spots, FormationPair,
+    GeneratedTis,
 };
 pub use release_clause::{
     applicable_clause, apply_release_clauses, clause_within_value, my_club_nation,

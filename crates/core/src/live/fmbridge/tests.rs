@@ -1281,7 +1281,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "OK 0.4.2 27.1.0",
             "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
             &format!(
-                "OK \"\\u0001fmt\\u0002Sporting CP\\u0001\"\x1e{}",
+                "OK \"\\u0001fmt\\u0002Sporting CP\\u0001\"\x1e{}\x1e{}",
+                json!([
+                    ["FM.UI.PersonReference", person_ref(700)],
+                    ["FM.UI.PersonReference", person_ref(701)],
+                ]),
+                // 701 is loaned out (present in TEAM_PLAYERS, absent from PROP_TRAINING_PLAYERS).
                 json!([["FM.UI.PersonReference", person_ref(700)]])
             ),
             &format!(
