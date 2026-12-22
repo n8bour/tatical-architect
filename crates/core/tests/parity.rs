@@ -941,7 +941,7 @@ fn parity_21_scouting_columns_5k_presets_filters_and_100k_benchmark() {
             "expiring" => {
                 assert!(!res.is_empty());
                 assert!(res.iter().all(|m| {
-                    months_until(&db.players[m.index].end, &date).is_some_and(|mo| mo <= 6.0)
+                    months_until(&db.players[m.index].end, &date).is_some_and(|mo| mo <= 6)
                 }));
             }
             "free" => {

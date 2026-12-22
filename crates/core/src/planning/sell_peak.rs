@@ -4,6 +4,7 @@
 //! near) the age where value stops growing, has little room left to improve, and still has a
 //! contract long enough to command a fee".
 
+use super::scouting::months_until;
 use super::snapshots::ScoutBaseline;
 use crate::types::{Attr, AttrLookup, Player, PosGroup};
 
@@ -98,19 +99,6 @@ pub fn peak_kind(p: &Player) -> PeakKind {
     }
 }
 
-fn ymd(s: &str) -> Option<(i32, i32, i32)> {
-    let mut parts = s.get(..10)?.split('-');
-    let mut next = || parts.next()?.parse().ok();
-    Some((next()?, next()?, next()?))
-}
-
-/// Whole calendar months from `from` to `to` (`YYYY-MM-DD`); negative once `to` has passed.
-fn months_between(from: &str, to: &str) -> Option<i32> {
-    let (fy, fm, fd) = ymd(from)?;
-    let (ty, tm, td) = ymd(to)?;
-    Some((ty - fy) * 12 + (tm - fm) - i32::from(td < fd))
-}
-
 /// Id the squad player is filed under in a snapshot (`stable_id` without the `id` fallback,
 /// which for a squad is not the save's id).
 fn snapshot_id(p: &Player) -> Option<&str> {
@@ -147,7 +135,7 @@ pub fn sell_signal(
     let peak = kind.peak_age();
     let months = game_date
         .zip(p.end.as_deref())
-        .and_then(|(date, end)| months_between(date, end));
+        .and_then(|(date, end)| months_until(end, date));
     let fee_falling = months.is_some_and(|m| m < FEE_MONTHS);
 
     let at_peak = age >= f32::from(peak);
