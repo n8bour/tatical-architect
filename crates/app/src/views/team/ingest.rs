@@ -73,8 +73,13 @@ pub(super) fn flatten_json_players_to_tsv(raw: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// Fetches the live managed-club squad from FM27 via `FmbClient::read_squad` on a background thread.
+/// Fetches the live managed-club squad and each player's current training focus from FM27 on a
+/// background thread.
 pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.training_ui.bridge_running || app.state.training_season_busy {
+        return;
+    }
+    app.training_ui.bridge_running = true;
     let lang = app.state.lang;
     app.state.set_busy(
         l(lang, "A ler o plantel do FM…", "Reading squad from FM…"),
@@ -87,17 +92,21 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             .background_executor()
             .spawn(async move {
                 let mut client = BackendBridgeTransport::client(lang);
-                let squad_res = client.read_squad(|_| {});
+                let squad_res = client.read_squad(|_| {}).map(|r| {
+                    let focuses = client.read_player_focuses(&r.players);
+                    (r, focuses)
+                });
                 let person_ids = client.person_id_cache().clone();
                 (squad_res, person_ids)
             })
             .await;
 
         let _ = this.update(cx, |this, cx| {
+            this.training_ui.bridge_running = false;
             this.state.clear_busy();
             let lang = this.state.lang;
             match res {
-                (Ok(mut r), person_ids) if !r.players.is_empty() => {
+                (Ok((mut r, focuses)), person_ids) if !r.players.is_empty() => {
                     this.state.bridge_person_ids.extend(person_ids);
                     // Keep fmsave-only extras by unique_id: previous squad first, then scout DB.
                     fill_save_extras(&mut r.players, &this.state.squad, false);
@@ -127,13 +136,22 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                     } else {
                         format!(" — {}", club)
                     };
-                    this.state.set_toast(
-                        match lang {
-                            Lang::Pt => format!("Plantel atualizado do FM{}: {} jogadores.", suffix, count),
-                            Lang::En => format!("Squad refreshed from FM{}: {} players.", suffix, count),
-                        },
-                        ToastKind::Success,
-                    );
+                    let mut msg = match lang {
+                        Lang::Pt => format!("Plantel atualizado do FM{}: {} jogadores.", suffix, count),
+                        Lang::En => format!("Squad refreshed from FM{}: {} players.", suffix, count),
+                    };
+                    let kind = match focuses {
+                        Ok(live) => {
+                            this.training_ui.live_focus = live;
+                            ToastKind::Success
+                        }
+                        Err(err) => {
+                            let what = l(lang, "Focos de treino não lidos", "Training focuses not read");
+                            msg.push_str(&format!(" {what}: {err}"));
+                            ToastKind::Warn
+                        }
+                    };
+                    this.state.set_toast(msg, kind);
                 }
                 (Ok(_), person_ids) => {
                     this.state.bridge_person_ids.extend(person_ids);
@@ -290,6 +308,7 @@ pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<Archite
     let ps = make_sample_squad();
     app.state.squad = ps;
     app.training_ui.live_te = None;
+    app.training_ui.live_focus.clear();
     app.state.squad_source = l(lang, "exemplo (fictício)", "sample (fictional)").to_string();
     app.state.my_club.clear();
     auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);

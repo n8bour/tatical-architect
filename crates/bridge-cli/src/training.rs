@@ -5,7 +5,7 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use clap::Subcommand;
 use ta_core::planning::training::{
-    fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
+    additional_focus, fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
 };
 use ta_core::planning::{optimize_coach_assignments, suggest_friendly_days};
 use ta_core::types::{
@@ -23,6 +23,8 @@ pub enum TrainingCmd {
     Effectiveness,
     /// Print current rest / condition intensity rules.
     Rest,
+    /// Print each squad player's current Additional Focus.
+    Focuses,
     /// Print active mentoring group IDs.
     Mentoring,
     /// Print live calendar days and 3 slots per day (`READAT auto` with overview fallback).
@@ -175,6 +177,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
         TrainingCmd::Calendar => calendar(ctx),
         TrainingCmd::Weeks { date, count, youth } => weeks(ctx, &date, count, team_of(youth)),
         TrainingCmd::Schedules => schedules(ctx),
+        TrainingCmd::Focuses => focuses(ctx),
         TrainingCmd::SeasonScan => season_scan(ctx),
         TrainingCmd::Friendlies { count, gap } => friendlies(ctx, count, gap),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
@@ -565,6 +568,19 @@ fn coaches_optimize(ctx: &mut Ctx) -> Result<()> {
         "coaches-optimize: applied {} changes ({}/{} categories covered)",
         summary.applied, plan.covered_categories, plan.total_categories
     );
+    Ok(())
+}
+
+fn focuses(ctx: &mut Ctx) -> Result<()> {
+    let squad = ctx.fmb.read_squad(|_| {})?;
+    let live = ctx.fmb.read_player_focuses(&squad.players)?;
+    for p in &squad.players {
+        let current = match live.get(&p.id) {
+            Some(&id) => format!("{id} {}", additional_focus(id).map_or("?", |f| f.en)),
+            None => "unavailable".to_string(),
+        };
+        println!("  {:<28} age {:<3} {current}", p.name, p.age.unwrap_or(0.0));
+    }
     Ok(())
 }
 

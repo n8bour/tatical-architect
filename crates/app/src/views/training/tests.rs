@@ -1,6 +1,6 @@
     use super::{
         derive_season_end_date, next_editable_week, parse_season_month_end_ymd,
-        step_template_for_mode, visible_individual_recs, TacticKey, TrainingViewState,
+        step_template_for_mode, individual_scope, TacticKey, TrainingViewState,
     };
     use crate::state::{AppState, NavSection};
     use crate::ArchitectApp;
@@ -56,7 +56,7 @@
     }
 
     #[test]
-    fn visible_individual_recs_respects_xi_vs_full_squad_toggle() {
+    fn individual_scope_filters_xi_full_squad_and_focus_changes() {
         let csv = include_str!("../../../../../tests/fixtures/fmsave_players.csv");
         let squad = parse_squad(csv, Lang::En).players;
         let mut tactic = tactic_from_template(&TEMPLATES[0]);
@@ -72,8 +72,21 @@
             Lang::En,
         );
 
-        let xi = visible_individual_recs(&plan, false);
-        let all = visible_individual_recs(&plan, true);
+        let unread = std::collections::HashMap::new();
+        let xi = individual_scope(&plan, false, false, &unread).visible;
+        let all = individual_scope(&plan, true, false, &unread).visible;
+
+        // Changes only: a followed focus and an unread player drop out, an outdated one stays.
+        let live = std::collections::HashMap::from([
+            (xi[0].player_id.clone(), xi[0].focus_id),
+            (xi[1].player_id.clone(), -1),
+        ]);
+        let changed = individual_scope(&plan, true, true, &live);
+        assert_eq!(changed.to_change, 1);
+        assert_eq!(changed.visible.len(), 1);
+        assert_eq!(changed.visible[0].player_id, xi[1].player_id);
+        // Unread players are never reported as following the plan.
+        assert_eq!(changed.unread, all.len() - 2);
         assert_eq!(xi.len(), 11);
         assert!(xi.iter().all(|r| r.is_starter));
         assert_eq!(all.len(), squad.len());

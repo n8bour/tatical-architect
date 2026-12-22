@@ -268,94 +268,178 @@ pub(super) fn fallback_slot_for_player(player: &Player) -> (String, &'static str
     }
 }
 
-pub(super) fn weak_role_attrs(player: &Player, ip_role: &Role, oop_role: &Role) -> Vec<(Attr, u8)> {
-    let mut seen = HashSet::new();
-    let mut list: Vec<(Attr, f32)> = ip_role
-        .key
+/// Last age at which outfield players still train physical attributes first. FM27 players report
+/// that physicals barely grow from about 25, while technical and mental attributes still do.
+const PHYSICAL_GROWTH_MAX_AGE: f32 = 24.0;
+
+/// Attribute level a role-gap focus aims for.
+const ROLE_ATTR_TARGET: u8 = 15;
+
+/// One development step: keep `focus_id` until every goal is reached, then move to the next step.
+struct FocusStage {
+    focus_id: i32,
+    goals: &'static [(Attr, u8)],
+}
+
+// Goals follow Troodon's FM27 youth study (FM-Arena, FMPortugal). The study gives no end goal for
+// Resistance, Chance Conversion or the keepers' Agility and Balance: 15 there is an app choice.
+const SHOT_STOPPING: FocusStage = FocusStage { focus_id: 29, goals: &[(Attr::Ref, 15), (Attr::Pos, 15)] };
+const AGILITY_BALANCE: FocusStage = FocusStage { focus_id: 10, goals: &[(Attr::Agi, 15), (Attr::Bal, 15)] };
+const ENDURANCE: FocusStage = FocusStage { focus_id: 12, goals: &[(Attr::Sta, 13), (Attr::Wor, 9)] };
+const RESISTANCE: FocusStage = FocusStage { focus_id: 11, goals: &[(Attr::Str, 15), (Attr::Jum, 15)] };
+const QUICKNESS: FocusStage = FocusStage { focus_id: 9, goals: &[(Attr::Pac, 15), (Attr::Acc, 15)] };
+const CHANCE_CONVERSION: FocusStage = FocusStage { focus_id: 13, goals: &[(Attr::Fin, 15), (Attr::Cmp, 15)] };
+
+/// Additional Focus picked for one player.
+pub(super) struct FocusPick {
+    pub spec: &'static AdditionalFocusSpec,
+    /// Attributes to watch, with current values.
+    pub attrs: Vec<(Attr, u8)>,
+    pub reason: String,
+}
+
+/// Attribute as FM shows it (whole 1-20 value); unknown attributes count as an average 10.
+fn shown_attr(player: &Player, attr: Attr) -> u8 {
+    player.attr(attr).unwrap_or(10.0).round().clamp(0.0, 20.0) as u8
+}
+
+fn focus_spec(id: i32) -> &'static AdditionalFocusSpec {
+    additional_focus(id).expect("focus id exists in ADDITIONAL_FOCUSES")
+}
+
+/// The first development step whose goals the player has not reached yet.
+fn current_stage(player: &Player, ip_role: &Role, is_gk: bool) -> Option<&'static FocusStage> {
+    let in_group = |g: PosGroup| ip_role.groups.contains(&g);
+    let is_key = |a: Attr| ip_role.key.contains(&a);
+    let growing = !is_gk && player.age.unwrap_or(PHYSICAL_GROWTH_MAX_AGE) <= PHYSICAL_GROWTH_MAX_AGE;
+    let runs_a_lot = [PosGroup::DLr, PosGroup::WbLr, PosGroup::Dm].into_iter().any(in_group);
+    let aerial = in_group(PosGroup::Dc) || (in_group(PosGroup::St) && is_key(Attr::Jum));
+
+    let ladder: [(bool, &'static FocusStage); 6] = [
+        (is_gk, &SHOT_STOPPING),
+        (is_gk, &AGILITY_BALANCE),
+        (growing && runs_a_lot, &ENDURANCE),
+        (growing && aerial, &RESISTANCE),
+        (growing, &QUICKNESS),
+        (growing && is_key(Attr::Fin), &CHANCE_CONVERSION),
+    ];
+    ladder
+        .into_iter()
+        .filter(|&(applies, _)| applies)
+        .map(|(_, stage)| stage)
+        .find(|stage| stage.goals.iter().any(|&(a, goal)| shown_attr(player, a) < goal))
+}
+
+fn stage_pick(player: &Player, stage: &FocusStage, lang: Lang) -> FocusPick {
+    let goals = stage
+        .goals
         .iter()
-        .chain(oop_role.key.iter())
-        .copied()
-        .filter(|a| seen.insert(*a))
-        .filter_map(|a| player.attr(a).map(|v| (a, v)))
-        .collect();
-    list.sort_by(|a, b| a.1.total_cmp(&b.1));
-    list.truncate(2);
-    list.into_iter()
-        .map(|(a, v)| (a, v.round().clamp(0.0, 20.0) as u8))
-        .collect()
+        .map(|&(a, goal)| format!("{} {goal}", attr_name(a, lang)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    FocusPick {
+        spec: focus_spec(stage.focus_id),
+        attrs: stage.goals.iter().map(|&(a, _)| (a, shown_attr(player, a))).collect(),
+        reason: format!("{} {goals}", l(lang, "Muda ao chegar a:", "Changes at:")),
+    }
 }
 
-pub(super) fn pick_additional_focus(
-    player: &Player,
-    ip_role: &Role,
-    oop_role: &Role,
-) -> &'static AdditionalFocusSpec {
-    let none_focus = additional_focus(-1).expect("None focus (-1) exists");
+/// How much the role needs `attr`: 2 for key attributes, 1 for preferred ones, else 0.
+fn role_need(attr: Attr, ip_role: &Role) -> u8 {
+    if ip_role.key.contains(&attr) {
+        2
+    } else {
+        u8::from(ip_role.pref.contains(&attr))
+    }
+}
+
+/// The technical or mental focus with the largest average gap on the attributes the role needs.
+/// Averaging over all its attributes penalizes focuses that also train what the role ignores.
+/// Only the in-possession role counts: the out-of-possession one matters far less in FM27 and
+/// would send strikers to defensive focuses. Aerial (28) is left out: it only trains Heading and
+/// Bravery.
+fn role_gap_pick(player: &Player, ip_role: &Role, lang: Lang) -> Option<FocusPick> {
+    let gap = |spec: &AdditionalFocusSpec| {
+        let total: u32 = spec
+            .attrs
+            .iter()
+            .map(|&a| {
+                let missing = ROLE_ATTR_TARGET.saturating_sub(shown_attr(player, a));
+                u32::from(missing) * u32::from(role_need(a, ip_role))
+            })
+            .sum();
+        total as f32 / spec.attrs.len() as f32
+    };
+    let (spec, _) = ADDITIONAL_FOCUSES
+        .iter()
+        .filter(|f| (13..=27).contains(&f.id))
+        .map(|f| (f, gap(f)))
+        .filter(|&(_, g)| g > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(FocusPick {
+        spec,
+        attrs: spec
+            .attrs
+            .iter()
+            .filter(|&&a| role_need(a, ip_role) > 0)
+            .map(|&a| (a, shown_attr(player, a)))
+            .collect(),
+        reason: l(
+            lang,
+            "Maior lacuna para o papel; muda quando outra for maior.",
+            "Largest gap for the role; changes when another gap is larger.",
+        )
+        .to_string(),
+    })
+}
+
+/// The focus in `ids` whose attributes are lowest on average.
+fn weakest_pick(player: &Player, ids: &[i32], reason: &str) -> FocusPick {
+    let mean = |spec: &AdditionalFocusSpec| {
+        let total: u32 = spec.attrs.iter().map(|&a| u32::from(shown_attr(player, a))).sum();
+        total as f32 / spec.attrs.len() as f32
+    };
+    let spec = ids
+        .iter()
+        .map(|&id| focus_spec(id))
+        .min_by(|a, b| mean(a).total_cmp(&mean(b)))
+        .expect("at least one focus id");
+    FocusPick {
+        spec,
+        attrs: spec.attrs.iter().map(|&a| (a, shown_attr(player, a))).collect(),
+        reason: reason.to_string(),
+    }
+}
+
+/// Picks the focus for the player's current development stage, so the advice moves on as
+/// attributes and age change. Never "None": in the FM27 tests, players without a focus lost
+/// Jumping Reach and Work Rate.
+pub(super) fn pick_additional_focus(player: &Player, ip_role: &Role, lang: Lang) -> FocusPick {
     let is_gk = ip_role.groups.contains(&PosGroup::Gk) || player.is_only_gk();
+    if let Some(stage) = current_stage(player, ip_role, is_gk) {
+        return stage_pick(player, stage, lang);
+    }
     if is_gk {
-        let agi_bal = (player.attr(Attr::Agi).unwrap_or(10.0)
-            + player.attr(Attr::Bal).unwrap_or(10.0))
-            / 2.0;
-        let str_jum = (player.attr(Attr::Str).unwrap_or(10.0)
-            + player.attr(Attr::Jum).unwrap_or(10.0))
-            / 2.0;
-        if agi_bal >= 15.0 && str_jum >= 15.0 {
-            return none_focus;
-        }
-        return if agi_bal <= str_jum {
-            additional_focus(10).expect("Agility & Balance focus (10) exists")
-        } else {
-            additional_focus(11).expect("Resistance focus (11) exists")
-        };
+        let why = l(lang, "Área de guarda-redes mais fraca agora.", "Weakest goalkeeping area now.");
+        return weakest_pick(player, &[30, 31, 32], why);
     }
-
-    let mut best: Option<(&'static AdditionalFocusSpec, f32)> = None;
-    for focus in ADDITIONAL_FOCUSES {
-        if !(9..=28).contains(&focus.id) || focus.attrs.is_empty() {
-            continue;
-        }
-        let mut raw = 0.0_f32;
-        for &attr in focus.attrs {
-            let role_weight = if ip_role.key.contains(&attr) || oop_role.key.contains(&attr) {
-                2.0
-            } else if ip_role.pref.contains(&attr) || oop_role.pref.contains(&attr) {
-                1.2
-            } else {
-                0.25
-            };
-            let val = player.attr(attr).unwrap_or(10.0);
-            let deficit = (14.5 - val).clamp(0.0, 8.0);
-            let meta_bonus = if matches!(attr, Attr::Pac | Attr::Acc | Attr::Sta) && val < 16.0 {
-                0.75
-            } else {
-                0.0
-            };
-            raw += deficit * role_weight + meta_bonus * role_weight.min(1.2);
-        }
-        let score = raw / (focus.attrs.len() as f32).sqrt();
-        if best.is_none_or(|(_, b_score)| score > b_score) {
-            best = Some((focus, score));
-        }
-    }
-
-    match best {
-        Some((focus, score)) if score > 0.1 => focus,
-        _ => none_focus,
-    }
+    role_gap_pick(player, ip_role, lang).unwrap_or_else(|| {
+        let why = l(
+            lang,
+            "Sem lacunas no papel: mantém os atributos físicos.",
+            "No role gaps: keeps physical attributes up.",
+        );
+        weakest_pick(player, &[11, 12], why)
+    })
 }
 
+/// `Automatic` lets the rest rules decide (double when fit, nothing when tired). Only players at
+/// high injury risk get a fixed lighter load.
 pub(super) fn pick_intensity(player: &Player) -> TrainingIntensity {
     let age = player.age.unwrap_or(24.0);
     let inj = player.hid.get("inj").copied().unwrap_or(10.0);
-    let headroom = match (player.pa, player.ca) {
-        (Some(pa), Some(ca)) => pa - ca,
-        _ => 0.0,
-    };
-
     if inj >= 15.0 || age >= 32.0 {
         TrainingIntensity::Half
-    } else if age <= 23.0 && headroom >= 10.0 && inj <= 11.0 {
-        TrainingIntensity::Double
     } else {
         TrainingIntensity::Automatic
     }
@@ -377,35 +461,7 @@ pub(super) fn build_individual_rec(
         .expect("fallback OOP role exists");
 
     let (oop_training_id, oop_training_label) = oop_role_to_training_id(oop_role.id);
-    let focus = pick_additional_focus(player, ip_role, oop_role);
-    let weak_attrs = weak_role_attrs(player, ip_role, oop_role);
-    let intensity = pick_intensity(player);
-
-    let weak_txt = if weak_attrs.is_empty() {
-        l(lang, "equilibrado", "balanced").to_string()
-    } else {
-        weak_attrs
-            .iter()
-            .map(|&(a, v)| format!("{} {v}", attr_name(a, lang)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    let focus_label = lang.pick(focus.pt, focus.en);
-    let starter_tag = if is_starter {
-        l(lang, "Titular", "Starter")
-    } else {
-        l(lang, "Suplente", "Rotation")
-    };
-    let intensity_note = match intensity {
-        TrainingIntensity::Double => l(lang, "Dupla (jovem c/ margem PA)", "Double (high PA headroom)"),
-        TrainingIntensity::Half => l(lang, "Meia (idade/propensão lesões)", "Half (age/injury risk)"),
-        _ => l(lang, "Automática", "Automatic"),
-    };
-    let reason = format!(
-        "{starter_tag} {slot_code} · {}: {focus_label} ({weak_txt}) · {intensity_note}",
-        l(lang, "Foco", "Focus")
-    );
+    let focus = pick_additional_focus(player, ip_role, lang);
 
     IndividualTrainingRec {
         player_id: player.id.clone(),
@@ -416,12 +472,12 @@ pub(super) fn build_individual_rec(
         oop_role_id: oop_role.id,
         oop_training_id,
         oop_training_label,
-        focus_id: focus.id,
-        focus_en: focus.en,
-        focus_pt: focus.pt,
-        weak_attrs,
-        intensity,
-        reason,
+        focus_id: focus.spec.id,
+        focus_en: focus.spec.en,
+        focus_pt: focus.spec.pt,
+        focus_attrs: focus.attrs,
+        intensity: pick_intensity(player),
+        reason: focus.reason,
     }
 }
 

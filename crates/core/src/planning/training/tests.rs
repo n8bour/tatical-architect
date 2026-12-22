@@ -104,6 +104,62 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         (tactic, squad)
     }
 
+    /// Focus id for a player of `age` whose listed attributes override an all-`base` profile.
+    fn focus_for(pos: &str, role: &str, age: f32, base: f32, attrs: &[(Attr, f32)]) -> i32 {
+        let mut p = make_player("p", "P", &[pos], age, 120.0, 150.0);
+        for v in p.a.values_mut() {
+            *v = base;
+        }
+        p.a.extend(attrs.iter().copied());
+        let ip = crate::data::role_by_id(role).unwrap();
+        pick_additional_focus(&p, ip, Lang::En).spec.id
+    }
+
+    #[test]
+    fn focus_moves_to_the_next_stage_as_attributes_and_age_change() {
+        use Attr::*;
+        let quick = [(Pac, 15.0), (Acc, 15.0)];
+
+        // Keeper: Shot Stopping -> Agility and Balance -> weakest goalkeeping area.
+        let stops = [(Ref, 15.0), (Pos, 15.0)];
+        assert_eq!(focus_for("GK", "gk_ip", 30.0, 12.0, &[]), 29);
+        assert_eq!(focus_for("GK", "gk_ip", 30.0, 12.0, &stops), 10);
+        assert_eq!(focus_for("GK", "gk_ip", 30.0, 16.0, &[(Kic, 8.0), (Thr, 8.0)]), 32);
+
+        // Young striker: Quickness -> Chance Conversion.
+        assert_eq!(focus_for("ST", "cf_ip", 19.0, 12.0, &[]), 9);
+        assert_eq!(focus_for("ST", "cf_ip", 19.0, 12.0, &quick), 13);
+        // One attribute short still counts as unfinished.
+        assert_eq!(focus_for("ST", "cf_ip", 19.0, 12.0, &[(Pac, 15.0), (Acc, 14.0)]), 9);
+
+        // Young centre-back and target forward: Resistance first, then Quickness.
+        let strong = [(Str, 15.0), (Jum, 15.0)];
+        assert_eq!(focus_for("DC", "cb_ip", 20.0, 12.0, &[]), 11);
+        assert_eq!(focus_for("DC", "cb_ip", 20.0, 12.0, &strong), 9);
+        assert_eq!(focus_for("ST", "tf", 20.0, 12.0, &[]), 11);
+
+        // Young full-back: Endurance only until Stamina 13 and Work Rate 9.
+        assert_eq!(focus_for("D_LR", "fb_ip", 20.0, 12.0, &[]), 12);
+        assert_eq!(focus_for("D_LR", "fb_ip", 20.0, 12.0, &[(Sta, 13.0)]), 9);
+
+        // The same striker leaves the physical stages after 24.
+        assert_eq!(focus_for("ST", "cf_ip", 24.0, 12.0, &[]), 9);
+        assert!((13..=27).contains(&focus_for("ST", "cf_ip", 25.0, 12.0, &[])));
+    }
+
+    #[test]
+    fn senior_focus_follows_role_gaps_and_never_aerial_or_none() {
+        use Attr::*;
+        // Heading and Bravery are a centre-back's worst attributes, yet Aerial is never advised.
+        assert_ne!(focus_for("DC", "cb_ip", 28.0, 14.0, &[(Hea, 6.0), (Bra, 6.0)]), 28);
+        assert_eq!(focus_for("DC", "cb_ip", 28.0, 15.0, &[(Mar, 8.0)]), 27);
+        // A senior striker's poor defending never outranks his in-possession role.
+        let poor_defending = [(Pos, 5.0), (Mar, 5.0), (Tck, 5.0), (Wor, 7.0), (Fin, 11.0)];
+        assert_eq!(focus_for("ST", "cf_ip", 29.0, 14.0, &poor_defending), 22);
+        // No gaps left: keep the weaker physical pair up instead of "None".
+        assert_eq!(focus_for("MC", "cm_ip", 28.0, 16.0, &[(Sta, 12.0)]), 12);
+    }
+
     #[test]
     fn rest_rules_cap_good_condition_at_normal_for_pressing_with_injury_prone_squad() {
         let (mut tactic, mut squad) = test_squad_and_tactic();
@@ -130,12 +186,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     }
 
     #[test]
-    fn additional_focuses_25_and_calendar_sessions_valid() {
-        assert_eq!(ADDITIONAL_FOCUSES.len(), 25);
+    fn additional_focuses_29_and_calendar_sessions_valid() {
+        assert_eq!(ADDITIONAL_FOCUSES.len(), 29);
         let focus_ids: HashSet<i32> = ADDITIONAL_FOCUSES.iter().map(|f| f.id).collect();
-        assert_eq!(focus_ids.len(), 25);
+        assert_eq!(focus_ids.len(), 29);
         assert!(focus_ids.contains(&-1));
-        for id in 5..=28 {
+        for id in 5..=32 {
             assert!(focus_ids.contains(&id), "missing focus id {id}");
             let f = additional_focus(id).unwrap();
             assert!(!f.en.is_empty() && !f.pt.is_empty() && !f.attrs.is_empty());
@@ -222,14 +278,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert!(plan.individual[..11].iter().all(|r| r.is_starter));
         assert!(plan.individual[11..].iter().all(|r| !r.is_starter));
 
-        // Youth high-PA -> Double intensity
+        // Fit youngster -> Automatic, so the rest rules set the load
         let wonderkid = plan
             .individual
             .iter()
             .find(|r| r.player_id == "mc3")
             .unwrap();
-        assert_eq!(wonderkid.intensity, TrainingIntensity::Double);
-        assert_eq!(wonderkid.intensity.fm_id(), 2);
+        assert_eq!(wonderkid.intensity, TrainingIntensity::Automatic);
 
         // Injury-prone or age >= 32 veteran -> Half intensity
         let fragile = plan

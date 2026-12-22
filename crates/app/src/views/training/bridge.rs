@@ -94,6 +94,27 @@ pub(super) fn finish_apply_summary(
     app.state.set_toast(msg, kind);
 }
 
+/// Re-reads the focuses after an apply. A failed read is reported in `summary` and returns `None`,
+/// so the last focuses read stay on screen.
+fn read_back_focuses<T: ta_core::types::BridgeTransport>(
+    client: &mut FmbClient<T>,
+    squad: &[Player],
+    summary: &mut BridgeTrainingApplySummary,
+    lang: Lang,
+) -> Option<HashMap<String, i32>> {
+    match client.read_player_focuses(squad) {
+        Ok(live) => Some(live),
+        Err(err) => {
+            summary.failed += 1;
+            summary.notes.push(format!(
+                "{}: {err}",
+                l(lang, "Focos não confirmados no FM", "Focuses not confirmed in FM")
+            ));
+            None
+        }
+    }
+}
+
 pub(super) fn merge_summary(
     total: &mut BridgeTrainingApplySummary,
     label: &str,
@@ -765,6 +786,7 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                 let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, live_te.as_ref(), lang);
                 let mut client = BackendBridgeTransport::client(lang);
                 let c = client.context()?;
+                let mut live_focus = None;
 
                 let mut total = BridgeTrainingApplySummary {
                     section: l(lang, "Aplicar Tudo (Treino)", "Apply All (Training)").to_string(),
@@ -791,6 +813,7 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                 );
                 if !plan.individual.is_empty() {
                     let ind_res = client.apply_individual_training(&plan.individual, &squad, |_| {});
+                    live_focus = read_back_focuses(&mut client, &squad, &mut total, lang);
                     merge_summary(
                         &mut total,
                         l(lang, "Individual", "Individual"),
@@ -905,7 +928,7 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                     }
                 }
 
-                Ok::<_, BridgeError>((total, coach_out))
+                Ok::<_, BridgeError>((total, coach_out, live_focus))
             }
         });
 
@@ -926,7 +949,10 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
             this.training_ui.bridge_running = false;
             this.state.clear_busy();
             match res {
-                Ok((summary, coach_out)) => {
+                Ok((summary, coach_out, live_focus)) => {
+                    if let Some(live) = live_focus {
+                        this.training_ui.live_focus = live;
+                    }
                     if let Some((live, cplan)) = coach_out {
                         this.training_ui.live_coaches = Some(live);
                         this.training_ui.coach_plan = Some(cplan);
@@ -1139,9 +1165,13 @@ pub(super) fn spawn_apply_individual(
             let mut client = BackendBridgeTransport::client(lang);
             let mut summary = client.apply_individual_training(&recs, &squad, |_| {})?;
             summary.section = l(lang, "Treino Individual", "Individual Training").to_string();
-            Ok(summary)
+            let live_focus = read_back_focuses(&mut client, &squad, &mut summary, lang);
+            Ok((summary, live_focus))
         },
-        |this, summary, _| {
+        |this, (summary, live_focus), _| {
+            if let Some(live) = live_focus {
+                this.training_ui.live_focus = live;
+            }
             let lang = this.state.lang;
             finish_apply_summary(this, summary, lang);
         },

@@ -8,7 +8,7 @@ use crate::ArchitectApp;
 use gpui_kit::component::{ActiveTheme, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use ta_core::data::{l, t_name};
 use ta_core::types::{
     BridgeCoachAssignments,
@@ -33,6 +33,10 @@ use season::*;
 pub struct TrainingViewState {
     pub mode: ScheduleMode,
     pub full_squad: bool, // false = XI only, true = Full squad
+    /// Show (and apply) only players whose focus in FM differs from the recommended one.
+    pub focus_changes_only: bool,
+    /// Additional Focus FM holds per player id, read with the squad. Empty until then.
+    pub live_focus: HashMap<String, i32>,
     pub bridge_running: bool,
     pub season_auto_scanned: bool,
     pub season_status_is_err: bool,

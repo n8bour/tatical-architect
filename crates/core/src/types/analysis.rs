@@ -204,8 +204,10 @@ pub struct IndividualTrainingRec {
     pub focus_id: i32,
     pub focus_en: &'static str,
     pub focus_pt: &'static str,
-    pub weak_attrs: Vec<(Attr, u8)>,
+    /// Attributes to watch while this focus is set, with the player's current values.
+    pub focus_attrs: Vec<(Attr, u8)>,
     pub intensity: TrainingIntensity,
+    /// Why this focus now, and what makes it change.
     pub reason: String,
 }
 
