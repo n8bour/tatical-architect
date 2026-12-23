@@ -7,6 +7,7 @@ use crate::data::tactics_data::{
     has_player_instruction, slot_info, template_by_id, ti_val, TEMPLATES,
 };
 use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
+use crate::engine::own_team::own_team;
 use crate::engine::parsers::{majority_club, surname};
 use crate::engine::scoring::{slot_score, FitMode};
 use crate::types::{
@@ -36,7 +37,7 @@ fn avg_of(p: &Player, keys: &[Attr]) -> Option<f32> {
     (count > 0).then(|| sum / count as f32)
 }
 
-fn avg_players(players: &[&Player], keys: &[Attr]) -> Option<f32> {
+pub(super) fn avg_players(players: &[&Player], keys: &[Attr]) -> Option<f32> {
     let mut sum = 0.0_f32;
     let mut count = 0_usize;
     for &p in players {
@@ -464,11 +465,11 @@ const OPP_SECTORS: &[OppSectorDef] = &[
     },
 ];
 
-struct XiSlotRef<'a> {
-    p: &'a Player,
+pub(super) struct XiSlotRef<'a> {
+    pub(super) p: &'a Player,
     code: String,
-    group: PosGroup,
-    side: crate::types::Side,
+    pub(super) group: PosGroup,
+    pub(super) side: crate::types::Side,
 }
 
 impl XiSlotRef<'_> {
@@ -580,6 +581,7 @@ pub fn opponent_report(
         })
         .collect();
 
+    let own = own_team(t, &us, &sectors);
     let by_key: HashMap<&str, &OpponentSector> = sectors.iter().map(|s| (s.key, s)).collect();
     let d = |k: &str| by_key.get(k).and_then(|s| s.diff);
 
@@ -669,17 +671,19 @@ pub fn opponent_report(
                 } else {
                     &dr_ref.p.name
                 };
+                let flank = if weak_left { &own.right } else { &own.left };
+                let mine = flank.best.as_ref().map_or(String::new(), |n| format!(" ({n})"));
                 push(
                     "progress",
                     if weak_left { 3 } else { 0 },
                     match lang {
                         Lang::Pt => format!(
-                            "O lateral {} deles ({weak_name}) é o elo fraco: ataca pelo teu flanco {}.",
+                            "O lateral {} deles ({weak_name}) é o elo fraco: ataca pelo teu flanco {}{mine}.",
                             if weak_left { "esquerdo" } else { "direito" },
                             if weak_left { "direito" } else { "esquerdo" }
                         ),
                         Lang::En => format!(
-                            "Their {} full-back ({weak_name}) is the weak link: attack down your {} flank.",
+                            "Their {} full-back ({weak_name}) is the weak link: attack down your {} flank{mine}.",
                             if weak_left { "left" } else { "right" },
                             if weak_left { "right" } else { "left" }
                         ),
@@ -760,22 +764,6 @@ pub fn opponent_report(
             },
         );
     }
-    if let Some(mc) = by_key.get("mid_create").and_then(|s| s.them_val) {
-        if mc >= 14.0 {
-            push(
-                "press_trap",
-                2,
-                match lang {
-                    Lang::Pt => format!(
-                        "O meio-campo deles cria muito ({mc:.1}): empurra o jogo para as alas."
-                    ),
-                    Lang::En => format!(
-                        "Their midfield creates a lot ({mc:.1}): push play out wide."
-                    ),
-                },
-            );
-        }
-    }
     if by_key
         .get("wing")
         .and_then(|s| s.them_val)
@@ -847,7 +835,7 @@ pub fn opponent_report(
     let mut seen_ti = HashSet::new();
     let uplan: Vec<OpponentPlanItem> = plan
         .into_iter()
-        .filter(|x| seen_ti.insert(x.ti))
+        .filter(|x| own.can_do(x.ti, x.value) && seen_ti.insert(x.ti))
         .collect();
 
     OpponentReport {
@@ -859,6 +847,7 @@ pub fn opponent_report(
         weaknesses,
         dangers: dangers_out,
         club: majority_club(opp_players).club,
+        own,
     }
 }
 

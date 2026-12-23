@@ -105,7 +105,7 @@ fn ip_candidates(slot: &SlotMeta) -> Vec<&'static Role> {
 
 /// Out-of-possession role for a position. The same tests defend with a Sweeper Keeper and each
 /// outfield position's plain role.
-const fn oop_role(group: PosGroup) -> &'static str {
+pub(super) const fn oop_role(group: PosGroup) -> &'static str {
     match group {
         PosGroup::Gk => "swk",
         _ => default_role(group, Phase::Oop),
