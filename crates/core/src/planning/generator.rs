@@ -1,14 +1,15 @@
 //! Tactic generator: evaluates all valid IP×OOP formation pairs, runs 2-pass
 //! coordinate descent alternating Hungarian XI assignment with greedy per-slot
-//! IP/OOP role search (cohesion-first 36% fit / 34% synergy / 30% audit balance),
+//! IP role search (cohesion-first 36% fit / 34% synergy / 30% audit balance),
+//! defends with each position's plain role,
 //! generates reasoned Team Instructions, conservative limitation-aware PIs,
 //! depth chart, and weak-spot report.
 
 use crate::data::pi_rules::{pi_allowed, pi_conflicts};
 use crate::data::roles::{role_index, ROLES};
 use crate::data::{
-    l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role, FORMATIONS,
-    TRAINING_AREAS,
+    default_role, l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role,
+    FORMATIONS, TRAINING_AREAS,
 };
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
@@ -86,6 +87,23 @@ pub fn formation_pairs(per_ip: usize) -> Vec<FormationPair> {
         out.extend(cands);
     }
     out
+}
+
+/// In-possession roles the generator may give a slot. No-Nonsense roles are left out: the best
+/// tested FM27 tactics (metaFM, 27.2.1) avoid them.
+fn ip_candidates(slot: &SlotMeta) -> Vec<&'static Role> {
+    let mut roles = roles_for(slot.group, Phase::Ip, Some(&slot.code), slot.wide_cb);
+    roles.retain(|r| !matches!(r.id, "nncb" | "nngk"));
+    roles
+}
+
+/// Out-of-possession role for a position. The same tests defend with a Sweeper Keeper and each
+/// outfield position's plain role.
+const fn oop_role(group: PosGroup) -> &'static str {
+    match group {
+        PosGroup::Gk => "swk",
+        _ => default_role(group, Phase::Oop),
+    }
 }
 
 /// One evaluation of a candidate tactic by the generator objective.
@@ -481,17 +499,14 @@ pub fn generate_tactic(
         let mut cost = vec![vec![1000.0f64; m]; n];
         let mut best_table = vec![vec![0.0f64; players.len()]; n];
         for (si, (a, b)) in metas.iter().enumerate() {
-            let ip_roles = roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb);
-            let op_roles = roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb);
+            let ip_roles = ip_candidates(a);
+            let op_role = role_by_id(oop_role(b.group));
             for (pi, p) in players.iter().enumerate() {
                 let bi = ip_roles
                     .iter()
                     .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, a, r))
                     .fold(0.0f64, f64::max);
-                let bo = op_roles
-                    .iter()
-                    .map(|r| scorer.rs(pi, r, b.group))
-                    .fold(0.0f64, f64::max);
+                let bo = op_role.map_or(0.0, |r| scorer.rs(pi, r, b.group));
                 let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                 let bp = (bi * 0.55 + bo * 0.45) * pf;
                 best_table[si][pi] = bp;
@@ -612,7 +627,7 @@ pub fn generate_tactic(
     };
 
     // Team-level local search: try the best bench candidates in each non-must slot (ranked by
-    // best fit across all valid IP/OOP roles, optimizing roles jointly), then swap XI pairs
+    // best fit across the candidate IP roles, optimizing the IP role), then swap XI pairs
     // (including role swaps for matching IP position groups). Accepts only strict gains.
     let improve = |t: &mut Tactic, scorer: &mut Scorer<'_>| {
         let mut best = objective(&*t, &mut *scorer).v;
@@ -629,8 +644,8 @@ pub fn generate_tactic(
             ) else {
                 continue;
             };
-            let ip_roles = roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb);
-            let oop_roles = roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb);
+            let ip_roles = ip_candidates(&a);
+            let op_role = role_by_id(oop_role(b.group));
             let cands: Vec<usize> = {
                 let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
                 let mut c: Vec<(f64, usize)> = (0..players.len())
@@ -641,10 +656,7 @@ pub fn generate_tactic(
                             .iter()
                             .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, &a, r))
                             .fold(0.0f64, f64::max);
-                        let bo = oop_roles
-                            .iter()
-                            .map(|r| scorer.rs(pi, r, b.group))
-                            .fold(0.0f64, f64::max);
+                        let bo = op_role.map_or(0.0, |r| scorer.rs(pi, r, b.group));
                         let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
                         ((bi * 0.55 + bo * 0.45) * pf, pi)
                     })
@@ -655,7 +667,6 @@ pub fn generate_tactic(
             for pi in cands {
                 let prev_pid = t.slots[si].pid.clone();
                 let prev_ip = t.slots[si].ip.clone();
-                let prev_oop = t.slots[si].oop.clone();
                 t.slots[si].pid = Some(players[pi].id.clone());
 
                 let mut best_ip = prev_ip.clone();
@@ -670,24 +681,11 @@ pub fn generate_tactic(
                 }
                 t.slots[si].ip = best_ip;
 
-                let mut best_oop = prev_oop.clone();
-                let mut best_v = f64::NEG_INFINITY;
-                for r in &oop_roles {
-                    t.slots[si].oop = r.id.to_string();
-                    let v = objective(&*t, &mut *scorer).v;
-                    if v > best_v + 1e-9 {
-                        best_v = v;
-                        best_oop = r.id.to_string();
-                    }
-                }
-                t.slots[si].oop = best_oop;
-
-                if best_v > best + 1e-9 {
-                    best = best_v;
+                if best_ip_v > best + 1e-9 {
+                    best = best_ip_v;
                 } else {
                     t.slots[si].pid = prev_pid;
                     t.slots[si].ip = prev_ip;
-                    t.slots[si].oop = prev_oop;
                 }
             }
         }
@@ -699,32 +697,16 @@ pub fn generate_tactic(
 
                 let can_swap_roles = match (
                     slot_info(&t.ip_form, &t.slots[si].ip_code),
-                    slot_info(&t.oop_form, &t.slots[si].oop_code),
                     slot_info(&t.ip_form, &t.slots[sj].ip_code),
-                    slot_info(&t.oop_form, &t.slots[sj].oop_code),
                 ) {
-                    (Some(ai), Some(bi), Some(aj), Some(bj)) if ai.group == aj.group => {
+                    (Some(ai), Some(aj)) if ai.group == aj.group => {
                         valid_role(&t.slots[sj].ip, ai.group, Phase::Ip, Some(&ai.code), ai.wide_cb)
-                            && valid_role(
-                                &t.slots[sj].oop,
-                                bi.group,
-                                Phase::Oop,
-                                Some(&bi.code),
-                                bi.wide_cb,
-                            )
                             && valid_role(
                                 &t.slots[si].ip,
                                 aj.group,
                                 Phase::Ip,
                                 Some(&aj.code),
                                 aj.wide_cb,
-                            )
-                            && valid_role(
-                                &t.slots[si].oop,
-                                bj.group,
-                                Phase::Oop,
-                                Some(&bj.code),
-                                bj.wide_cb,
                             )
                     }
                     _ => false,
@@ -733,19 +715,16 @@ pub fn generate_tactic(
                 if can_swap_roles {
                     let (lo, hi) = t.slots.split_at_mut(sj);
                     std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
-                    std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
                     let v_both = objective(&*t, &mut *scorer).v;
                     if v_both > v_pid && v_both > best + 1e-9 {
                         best = v_both;
                     } else if v_pid > best + 1e-9 {
                         let (lo, hi) = t.slots.split_at_mut(sj);
                         std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
-                        std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
                         best = v_pid;
                     } else {
                         let (lo, hi) = t.slots.split_at_mut(sj);
                         std::mem::swap(&mut lo[si].ip, &mut hi[0].ip);
-                        std::mem::swap(&mut lo[si].oop, &mut hi[0].oop);
                         std::mem::swap(&mut lo[si].pid, &mut hi[0].pid);
                     }
                 } else if v_pid > best + 1e-9 {
@@ -772,6 +751,11 @@ pub fn generate_tactic(
             ),
         });
         let mut t = new_tactic(pr.ip, pr.oop, lang);
+        for s in &mut t.slots {
+            if let Some(b) = slot_info(pr.oop, &s.oop_code) {
+                s.oop = oop_role(b.group).to_string();
+            }
+        }
         t.ment = exp.mentality();
         t.name = format!("{} ({})", pr.ip, l(lang, "gerada", "generated"));
         assign(&mut t, &mut scorer);
@@ -784,18 +768,12 @@ pub fn generate_tactic(
                 if t.slots[si].pid.is_none() {
                     continue;
                 }
-                let ip_code = t.slots[si].ip_code.clone();
-                let oop_code = t.slots[si].oop_code.clone();
-                let (Some(a), Some(b)) = (
-                    slot_info(&t.ip_form, &ip_code),
-                    slot_info(&t.oop_form, &oop_code),
-                ) else {
+                let Some(a) = slot_info(&t.ip_form, &t.slots[si].ip_code) else {
                     continue;
                 };
-                // Optimize IP role
                 let mut best_ip = t.slots[si].ip.clone();
                 let mut best_v = f64::NEG_INFINITY;
-                for r in roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb) {
+                for r in ip_candidates(&a) {
                     t.slots[si].ip = r.id.to_string();
                     let v = objective(&t, &mut scorer).v;
                     if v > best_v + 1e-9 {
@@ -804,19 +782,6 @@ pub fn generate_tactic(
                     }
                 }
                 t.slots[si].ip = best_ip;
-
-                // Optimize OOP role
-                let mut best_oop = t.slots[si].oop.clone();
-                let mut best_v = f64::NEG_INFINITY;
-                for r in roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb) {
-                    t.slots[si].oop = r.id.to_string();
-                    let v = objective(&t, &mut scorer).v;
-                    if v > best_v + 1e-9 {
-                        best_v = v;
-                        best_oop = r.id.to_string();
-                    }
-                }
-                t.slots[si].oop = best_oop;
             }
             assign(&mut t, &mut scorer);
             if pass == 0 {
@@ -871,18 +836,13 @@ pub fn generate_tactic(
             if r.tactic.slots[si].pid.is_none() {
                 continue;
             }
-            let ip_code = r.tactic.slots[si].ip_code.clone();
-            let oop_code = r.tactic.slots[si].oop_code.clone();
-            let (Some(a), Some(b)) = (
-                slot_info(&r.tactic.ip_form, &ip_code),
-                slot_info(&r.tactic.oop_form, &oop_code),
-            ) else {
+            let Some(a) = slot_info(&r.tactic.ip_form, &r.tactic.slots[si].ip_code) else {
                 continue;
             };
             let orig_ip = r.tactic.slots[si].ip.clone();
             let mut best_ip = orig_ip.clone();
             let mut best_v = objective(&r.tactic, &mut scorer).v;
-            for role in roles_for(a.group, Phase::Ip, Some(&a.code), a.wide_cb) {
+            for role in ip_candidates(&a) {
                 if role.id == orig_ip {
                     continue;
                 }
@@ -897,25 +857,6 @@ pub fn generate_tactic(
                 role_changed = true;
             }
             r.tactic.slots[si].ip = best_ip;
-
-            let orig_oop = r.tactic.slots[si].oop.clone();
-            let mut best_oop = orig_oop.clone();
-            let mut best_v = objective(&r.tactic, &mut scorer).v;
-            for role in roles_for(b.group, Phase::Oop, Some(&b.code), b.wide_cb) {
-                if role.id == orig_oop {
-                    continue;
-                }
-                r.tactic.slots[si].oop = role.id.to_string();
-                let v = objective(&r.tactic, &mut scorer).v;
-                if v > best_v + 1e-9 {
-                    best_v = v;
-                    best_oop = role.id.to_string();
-                }
-            }
-            if best_oop != orig_oop {
-                role_changed = true;
-            }
-            r.tactic.slots[si].oop = best_oop;
         }
 
         if role_changed {

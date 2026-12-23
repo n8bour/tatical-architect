@@ -764,6 +764,12 @@ fn parity_15_generator_3_squads_x_3_expectations() {
                     let b = slot_info(&t.oop_form, &s.oop_code).unwrap();
                     assert!(valid_role(&s.ip, a.group, Phase::Ip, Some(&a.code), a.wide_cb));
                     assert!(valid_role(&s.oop, b.group, Phase::Oop, Some(&b.code), b.wide_cb));
+                    let simple = match b.group {
+                        PosGroup::Gk => "swk",
+                        g => ta_core::data::default_role(g, Phase::Oop),
+                    };
+                    assert_eq!(s.oop, simple, "{} out of possession", b.code);
+                    assert!(!matches!(s.ip.as_str(), "nncb" | "nngk"), "{} is {}", a.code, s.ip);
                 }
                 assert!(
                     !cand.audit.findings.iter().any(|q| q.sev == Severity::Crit),
