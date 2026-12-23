@@ -344,8 +344,8 @@ fn parity_01_02_roles_attrs_unique_ids_and_all_groups() {
 }
 
 #[test]
-fn parity_03_all_17x17_formation_pairs_match_11_distinct_and_gk() {
-    assert_eq!(FORMATIONS.len(), 17);
+fn parity_03_all_formation_pairs_match_11_distinct_and_gk() {
+    assert_eq!(FORMATIONS.len(), 24);
     for a in &FORMATIONS {
         assert_eq!(a.slots.len(), 11);
         for b in &FORMATIONS {
@@ -764,6 +764,12 @@ fn parity_15_generator_3_squads_x_3_expectations() {
                     let b = slot_info(&t.oop_form, &s.oop_code).unwrap();
                     assert!(valid_role(&s.ip, a.group, Phase::Ip, Some(&a.code), a.wide_cb));
                     assert!(valid_role(&s.oop, b.group, Phase::Oop, Some(&b.code), b.wide_cb));
+                    let simple = match b.group {
+                        PosGroup::Gk => "swk",
+                        g => ta_core::data::default_role(g, Phase::Oop),
+                    };
+                    assert_eq!(s.oop, simple, "{} out of possession", b.code);
+                    assert!(!matches!(s.ip.as_str(), "nncb" | "nngk"), "{} is {}", a.code, s.ip);
                 }
                 assert!(
                     !cand.audit.findings.iter().any(|q| q.sev == Severity::Crit),
@@ -814,7 +820,7 @@ fn parity_18_generator_synergy_on_beats_off() {
             );
             assert!(on.fit_avg as i16 >= off.fit_avg as i16 - 3, "fit dropped {f} {ex:?}");
             assert!(sb.box_n >= 3, "box_n < 3 in {f} {ex:?}: {}", sb.box_n);
-            assert!((1..=3).contains(&sb.creators), "creators out of 1..=3 in {f} {ex:?}");
+            assert!(sb.creators <= 3, "too many creators in {f} {ex:?}: {}", sb.creators);
         }
     }
 }
@@ -1612,9 +1618,6 @@ fn i18n_pt_terms_translates_all_roles_tis_pis_mentalities_and_preserves_sheet_en
     assert_eq!(t_name(&tac, Lang::Pt), "Nova tática");
     assert_eq!(t_name(&tac, Lang::En), "New tactic");
 
-    // Verify all 17 formations exist cleanly
-    assert_eq!(
-        FORMATIONS.iter().filter(|f| formation_slots(f.name).is_some()).count(),
-        17
-    );
+    // Verify every formation resolves by name
+    assert!(FORMATIONS.iter().all(|f| formation_slots(f.name).is_some()));
 }

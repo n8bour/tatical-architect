@@ -546,26 +546,7 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
         .into_iter()
         .filter(|x| !matches!(x.a.group, PosGroup::Gk | PosGroup::Dc))
         .collect();
-    if cr.is_empty() {
-        add(
-            AuditCat::Ip,
-            Severity::Warn,
-            lang.pick("Sem criador designado", "No designated creator")
-                .to_string(),
-            lang.pick(
-                "Nenhum papel expressivo/organizador — a progressão depende só das instruções.",
-                "No expressive/playmaking role — progression relies on team instructions alone.",
-            )
-            .to_string(),
-            Some(
-                lang.pick(
-                    "Deep-Lying Playmaker, Midfield Playmaker, Advanced Playmaker ou Playmaking Winger.",
-                    "Deep-Lying Playmaker, Midfield Playmaker, Advanced Playmaker or Playmaking Winger.",
-                )
-                .to_string(),
-            ),
-        );
-    } else if cr.len() >= 4 {
+    if cr.len() >= 4 {
         let abs = cr
             .iter()
             .filter_map(|x| x.ip.map(|r| r.ab))
@@ -698,26 +679,6 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
     let atr = ti_val(t, "att_trans");
     let hp = oop_tag(RoleTag::Hp).len();
 
-    if loe >= 3 && hp <= 1 {
-        add(
-            AuditCat::Oop,
-            Severity::Warn,
-            lang.pick("Pressão alta sem pressionadores", "High press without pressers")
-                .to_string(),
-            lang.pick(
-                "Linha de pressão alta mas quase nenhum papel OOP assertivo.",
-                "A high line of engagement but almost no aggressive out-of-possession roles.",
-            )
-            .to_string(),
-            Some(
-                lang.pick(
-                    "Pressing CM/DM/FB, Tracking Centre Forward, Stopping CB.",
-                    "Pressing CM/DM/FB, Tracking Centre Forward, Stopping CB.",
-                )
-                .to_string(),
-            ),
-        );
-    }
     if loe <= 1 && hp >= 4 {
         add(
             AuditCat::Oop,
@@ -736,34 +697,6 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                 lang.pick(
                     "Use Screening/Covering ou suba a Line of Engagement.",
                     "Use Screening/Covering roles or raise the Line of Engagement.",
-                )
-                .to_string(),
-            ),
-        );
-    }
-    if loe - dl >= 2 {
-        let loe_lbl = ti_label("loe", loe_raw).unwrap_or("");
-        let dl_lbl = ti_label("dline", dl as usize).unwrap_or("");
-        add(
-            AuditCat::Oop,
-            Severity::Warn,
-            lang.pick(
-                "Distância entre linhas (pressão alta, defesa baixa)",
-                "Gap between the lines (high press, deep defence)",
-            )
-            .to_string(),
-            match lang {
-                Lang::Pt => format!(
-                    "LoE {loe_lbl} com linha {dl_lbl}: espaço enorme entre médios e defesa."
-                ),
-                Lang::En => format!(
-                    "LoE {loe_lbl} with a {dl_lbl} line: a huge gap between midfield and defence."
-                ),
-            },
-            Some(
-                lang.pick(
-                    "Aproxime as linhas (suba a defesa ou baixe a pressão).",
-                    "Bring the lines closer (push the defence up or drop the press).",
                 )
                 .to_string(),
             ),
@@ -817,29 +750,6 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                 lang.pick(
                     "Mude o papel OOP do GR para Sweeper Keeper.",
                     "Change the goalkeeper’s out-of-possession role to Sweeper Keeper.",
-                )
-                .to_string(),
-            ),
-        );
-    }
-    if dl <= 1 && gk.is_some_and(|g| g.oop.is_some_and(|r| r.id == "swk")) {
-        add(
-            AuditCat::Oop,
-            Severity::Info,
-            lang.pick(
-                "Sweeper Keeper com linha baixa",
-                "Sweeper Keeper with a low line",
-            )
-            .to_string(),
-            lang.pick(
-                "Pouco espaço para varrer; o GR sai sem necessidade.",
-                "Little space to sweep; the keeper rushes out needlessly.",
-            )
-            .to_string(),
-            Some(
-                lang.pick(
-                    "Considere Goalkeeper ou Line-Holding Keeper.",
-                    "Consider Goalkeeper or Line-Holding Keeper.",
                 )
                 .to_string(),
             ),
@@ -951,35 +861,6 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                 lang.pick(
                     "Proteja as três faixas com um Half Back, Inside Full-Back ou Inside Wing-Back, ou baixe a linha.",
                     "Cover the three lanes with a Half Back, Inside Full-Back or Inside Wing-Back, or drop the line.",
-                )
-                .to_string(),
-            ),
-        );
-    }
-    let trap = ti_val(t, "press_trap");
-    if trap == 2
-        && !slots.iter().any(|x| {
-            x.oop
-                .is_some_and(|r| matches!(r.id, "pfb" | "prwb" | "tw" | "twm" | "swcb"))
-        })
-    {
-        add(
-            AuditCat::Oop,
-            Severity::Info,
-            lang.pick(
-                "Pressing Trap Outside sem quem feche o corredor",
-                "Pressing Trap Outside with nobody closing the channel",
-            )
-            .to_string(),
-            lang.pick(
-                "Força para fora mas ninguém está instruído a apertar na ala.",
-                "It forces play wide but nobody is set to squeeze the flank.",
-            )
-            .to_string(),
-            Some(
-                lang.pick(
-                    "Pressing Full-Back/Wing-Back ou Tracking Winger.",
-                    "Pressing Full-Back/Wing-Back or Tracking Winger.",
                 )
                 .to_string(),
             ),

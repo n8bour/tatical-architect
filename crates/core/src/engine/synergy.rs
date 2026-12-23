@@ -141,11 +141,24 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
         .filter(|x| x.tag(RoleTag::Run) || x.tag(RoleTag::Box))
         .collect();
 
+    // The best tested FM27 tactics have no playmaker: midfielders and wide players supply the
+    // forwards, so they are rated on how well they actually create.
+    let suppliers: Vec<&SynSlot<'_>> = if creators.is_empty() {
+        out.iter()
+            .copied()
+            .filter(|x| {
+                matches!(x.si.group, PosGroup::Dm | PosGroup::Mc | PosGroup::Amc | PosGroup::MLr)
+            })
+            .collect()
+    } else {
+        creators.clone()
+    };
+
     let mut chains: Vec<f32> = Vec::new();
     let mut chain_targets: Vec<usize> = Vec::new();
     let mut first_target_label: Option<String> = None;
 
-    for &c in &creators {
+    for &c in &suppliers {
         let best = receivers
             .iter()
             .copied()
@@ -230,7 +243,7 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
                 .to_string(),
         });
     }
-    if creators.is_empty() {
+    if suppliers.is_empty() {
         issues.push(SynergyIssue {
             key: "chain".to_string(),
             phase: SynergyPhase::Att,
@@ -1012,24 +1025,6 @@ pub fn synergy_report(t: &Tactic, players: &[Player], lang: Lang) -> SynergyRepo
         }
         sum / pressers.len() as f32
     } else {
-        if ti_val(t, "loe") == 2 {
-            d_iss.push(SynergyIssue {
-                key: "press".to_string(),
-                phase: SynergyPhase::Def,
-                text: lang
-                    .pick(
-                        "Linha de pressão alta sem nenhum papel que saia a pressionar.",
-                        "A high line of engagement with no role that steps out to press.",
-                    )
-                    .to_string(),
-                fix: lang
-                    .pick(
-                        "Médio Trabalhador, Lateral Trabalhador ou Avançado Esforçado.",
-                        "Pressing Central Midfielder, Pressing Full-Back or Tracking Centre Forward.",
-                    )
-                    .to_string(),
-            });
-        }
         0.65
     };
 
