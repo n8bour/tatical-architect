@@ -76,6 +76,7 @@ or `SETDATA`; the diagnostic toggles (`SEQ`, `DATAHOOK`, `RECORD`, `EVENTS`, `TA
 | `fmb training rest-set T0 T1 T2 T3 T4` **writes** | set the 5 rest / condition intensity tiers (`0..=3` for tiers `0..=4`) |
 | `fmb training coach-assign INTERNAL_ID CAT_ID` / `coach-unassign …` **writes** | assign or unassign one coach (by internal ID) on coaching category `0..=8` |
 | `fmb training coaches-optimize` **writes** | read live coaches, run `optimize_coach_assignments`, and apply the diff |
+| `fmb training focuses` | each squad player's current Additional Focus |
 | `fmb training focus` / `oop` / `intensity PERSON_ID ID LABEL` **writes** | set a player's Additional Focus, OOP role training, or training intensity (`-1` Auto, `0` Half, `1` Normal, `2` Double, `9` No pitch/gym) |
 | `fmb training mentoring-create NAME PERSON_IDS…` / `mentoring-delete ID` **writes** | create a mentoring group (3+ FM `person_id`s) or delete an existing group by ID |
 | `fmb training calendar-set DATE SLOT CUR_ID NEW_ID` **writes** | replace one calendar slot session for `YYYY-MM-DD` (begin → select/confirm → commit + read-back retry) |
@@ -321,7 +322,7 @@ All IDs live in `FmbIds` (`crates/core/src/live/fmbridge/ids.rs`) and are exerci
 - **Safety rule (`PlayerTrainingReference`):** **never send `PlayerTrainingReference` with `person_id <= 0` — it crashes FM27.** `FmbClient::validate_player_training_ctx` enforces `person_id > 0`, `team > 0`, and `manager > 0` before every read or `SENDJ`.
 - **Individual Training (`FM.UI.PlayerTrainingReference`, pair type `77`):**
   Pairs `825307168=77;<session>;1348620377=<manager>;1348825715=<person_id>;1416196963=1`. Read-mutate-`SENDJ` in place:
-  - Additional Focus: prop `1347709286`, key `1916366157`, event `1280659764` (`-1` None, `5..=8` set pieces, `9..=28` outfield/GK).
+  - Additional Focus: prop `1347709286`, key `1916366157`, event `1280659764` (`-1` None, `5..=8` set pieces, `9..=12` everyone, `13..=28` outfield, `29..=32` GK Shot Stopping / Handling / Sweeping / Distribution; `-2` is reported for players out on loan). `PT_PROP_FOCUS_OPTIONS` lists the options FM allows for that player, with the attributes each one trains.
   - IP Position / Role: prop `1347707238`, key `1484020313` (pos bit `1349481321` + role bit `1886680684`), event `2052018511`.
   - OOP Role Training: prop `1180201071`, key `1177831020`, event `1176516205` (`-28..=7` outfield OOP roles, `50` None/GK).
   - Intensity: prop `1347709266`, event `1735948081` (`-1` Automatic, `0` Half, `1` Normal, `2` Double, `9` No pitch or gym work; context `1702257780` with `DynamicReference` team `1416914273` + staff `1313885274`).

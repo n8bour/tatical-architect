@@ -3017,7 +3017,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 focus_id: 13,
                 focus_en: "Chance Conversion",
                 focus_pt: "Finalização de Oportunidades",
-                weak_attrs: vec![],
+                focus_attrs: vec![],
                 intensity: TrainingIntensity::Double,
                 reason: String::new(),
             },
@@ -3033,7 +3033,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 focus_id: -1,
                 focus_en: "None",
                 focus_pt: "Nenhum",
-                weak_attrs: vec![],
+                focus_attrs: vec![],
                 intensity: TrainingIntensity::Automatic,
                 reason: String::new(),
             },
@@ -3063,6 +3063,44 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             .find(|c| c.starts_with(&format!("SENDJ {} ", FmbIds::TR_EV_PLAYER_INTENSITY)))
             .unwrap();
         assert!(int_send.contains("777") && int_send.contains("\"Double Intensity\""));
+    }
+
+    #[test]
+    fn read_player_focuses_returns_current_ids_and_leaves_out_untrainable_players() {
+        let focus_rec = |id: i32| {
+            dyn_ref(vec![dyn_entry(
+                FmbIds::PT_KEY_FOCUS_CUR,
+                "SI.Bindable.DynamicReference",
+                dyn_ref(vec![dyn_num(FmbIds::KEY_NUMBER, id)]),
+            )])
+        };
+        let persons = json!([
+            ["FM.UI.PersonReference", person_ref(501)],
+            ["FM.UI.PersonReference", person_ref(502)],
+            ["FM.UI.PersonReference", person_ref(503)]
+        ]);
+        let mock = MockTransport::from_replies(vec![
+            "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
+            &format!("OK {persons}"),
+            "OK 1001\x1e1002\x1e1003",
+            // 1002 has no focus set; 1003 is out on loan (FM reports -2).
+            &format!("OK {}\x1e{}\x1e{}", focus_rec(29), focus_rec(-1), focus_rec(-2)),
+        ]);
+        let mut client = FmbClient::new(mock, Lang::En);
+        let player = |id: &str, uid: &str| Player {
+            id: id.into(),
+            uniq: Some(uid.into()),
+            ..Player::default()
+        };
+        let squad = [
+            player("p1", "1001"),
+            player("p2", "1002"),
+            player("p3", "1003"),
+            player("p4", "9999"),
+        ];
+
+        let live = client.read_player_focuses(&squad).unwrap();
+        assert_eq!(live, HashMap::from([("p1".to_string(), 29), ("p2".to_string(), -1)]));
     }
 
     #[test]
@@ -3116,7 +3154,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             focus_id: 13,
             focus_en: "Chance Conversion",
             focus_pt: "Finalização de Oportunidades",
-            weak_attrs: vec![],
+            focus_attrs: vec![],
             intensity: TrainingIntensity::Double,
             reason: String::new(),
         }];

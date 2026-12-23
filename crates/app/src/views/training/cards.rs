@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::{NavSection, TeamTab, ToastKind};
 use crate::views::fm_bridge_ui::{bridge_off_reason, bridge_ready, fm_button};
-use crate::views::team::sync_animated_pitch;
+use crate::views::team::{spawn_refresh_squad_from_fm, sync_animated_pitch};
 use crate::widgets::common::{
     attr_chip, badge_pill, collapsible_card, with_alpha,
     BadgeTone, ToggleStyle, RADIUS,
@@ -717,6 +717,39 @@ pub(super) fn render_coaches_card(
     .into_any_element()
 }
 
+/// The recommended focus against FM's current one, the attributes to watch, and why.
+fn render_focus_cell(
+    rec: &IndividualTrainingRec,
+    live_focus: &HashMap<String, i32>,
+    lang: Lang,
+    cx: &App,
+) -> impl IntoElement {
+    let mut chips = div().h_flex().flex_wrap().gap_1();
+    for &(attr, val) in &rec.focus_attrs {
+        chips = chips.child(attr_chip(attr_name(attr, lang), val as f32, cx));
+    }
+    div()
+        .v_flex()
+        .flex_1()
+        .min_w(px(160.0))
+        .gap(px(3.0))
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .truncate()
+                .child(focus_label(rec, live_focus, lang)),
+        )
+        .child(chips)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(rec.reason.clone()),
+        )
+}
+
 pub(super) fn render_indiv_card(
     app: &ArchitectApp,
     plan: &OptimizedTrainingPlan,
@@ -725,7 +758,11 @@ pub(super) fn render_indiv_card(
 ) -> AnyElement {
     let squad = &app.state.squad;
     let full_squad = app.training_ui.full_squad;
-    let visible = visible_individual_recs(plan, full_squad);
+    let live_focus = &app.training_ui.live_focus;
+    let has_live = !live_focus.is_empty();
+    let changes_only = has_live && app.training_ui.focus_changes_only;
+    let IndividualScope { visible, to_change, unread, is_empty } =
+        individual_scope(plan, full_squad, changes_only, live_focus);
     let visible_owned: Vec<IndividualTrainingRec> = visible.iter().map(|&r| r.clone()).collect();
     let squad_owned = squad.clone();
 
@@ -745,7 +782,30 @@ pub(super) fn render_indiv_card(
             this.training_ui.full_squad = true;
             cx.notify();
         }));
+    let changes_btn = has_live.then(|| {
+        Button::new("training-focus-changes")
+            .xsmall()
+            .toggle_style(changes_only)
+            .label(format!("{} ({to_change})", l(lang, "Focos a mudar", "Focus changes")))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.training_ui.focus_changes_only = !this.training_ui.focus_changes_only;
+                cx.notify();
+            }))
+    });
     let any_busy = app.training_ui.bridge_running || app.state.training_season_busy;
+    let refresh_btn = fm_button(
+        app,
+        "training-refresh-focus",
+        l(lang, "Atualizar do FM", "Refresh from FM"),
+        l(
+            lang,
+            "Lê os atributos e o foco atual de cada jogador no FM27 e recalcula os focos. Basta repetir de poucos em poucos meses.",
+            "Reads each player's attributes and current focus from FM27 and recalculates the focuses. Every few months is enough.",
+        ),
+        any_busy,
+        spawn_refresh_squad_from_fm,
+        cx,
+    );
     let apply_indiv_btn = (!visible_owned.is_empty()).then(|| {
         fm_button(
             app,
@@ -764,7 +824,7 @@ pub(super) fn render_indiv_card(
         )
     });
 
-    let empty_cta_btn = if visible.is_empty() {
+    let empty_cta_btn = if is_empty {
         if squad.len() >= 11 {
             Some(
                 Button::new("training-auto-xi")
@@ -821,13 +881,29 @@ pub(super) fn render_indiv_card(
                 .items_center()
                 .gap_1()
                 .child(scope_xi_btn)
-                .child(scope_all_btn),
+                .child(scope_all_btn)
+                .when_some(changes_btn, |d, btn| d.child(btn)),
         )
-        .when_some(apply_indiv_btn, |d, btn| d.child(btn));
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(refresh_btn)
+                .when_some(apply_indiv_btn, |d, btn| d.child(btn)),
+        );
 
     indiv_body = indiv_body.child(controls);
 
-    if visible.is_empty() {
+    if visible.is_empty() && !is_empty {
+        indiv_body = indiv_body.child(
+            div()
+                .text_xs()
+                .text_color(muted_fg)
+                .child(no_changes_text(unread, lang)),
+        );
+    } else if is_empty {
         indiv_body = indiv_body
             .child(
                 div()
@@ -886,30 +962,7 @@ pub(super) fn render_indiv_card(
             let oop_lbl = role_by_id(rec.oop_role_id)
                 .map(|r| role_name(r, lang))
                 .unwrap_or_else(|| rec.oop_role_id.to_string());
-
-            let focus_lbl = lang.pick(rec.focus_pt, rec.focus_en);
             let (int_lbl, int_tone) = individual_intensity_badge(rec.intensity, lang);
-
-            let mut focus_cell = div()
-                .v_flex()
-                .flex_1()
-                .min_w(px(160.0))
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(fg)
-                        .truncate()
-                        .child(focus_lbl),
-                );
-            if !rec.weak_attrs.is_empty() {
-                let mut chips = div().h_flex().flex_wrap().gap_1();
-                for &(attr, val) in &rec.weak_attrs {
-                    chips = chips.child(attr_chip(attr_name(attr, lang), val as f32, cx));
-                }
-                focus_cell = focus_cell.child(chips);
-            }
 
             indiv_body = indiv_body.child(
                 div()
@@ -977,7 +1030,7 @@ pub(super) fn render_indiv_card(
                                     .child(format!("OOP: {oop_lbl}")),
                             ),
                     )
-                    .child(focus_cell)
+                    .child(render_focus_cell(rec, live_focus, lang, cx))
                     .child(
                         div()
                             .w(px(90.0))

@@ -1054,6 +1054,41 @@ impl<T: BridgeTransport> FmbClient<T> {
             .collect())
     }
 
+    /// Reads the Additional Focus FM currently holds for each player in `squad`, by player id
+    /// (`-1` = None). Players FM can't match or can't train here (FM reports `-2` for players
+    /// loaned out) are left out.
+    pub fn read_player_focuses(
+        &mut self,
+        squad: &[Player],
+    ) -> Result<HashMap<String, i32>, BridgeError> {
+        let c = self.context()?;
+        let uid_map = self.persons_of(c)?;
+        let targets: Vec<(&Player, i64)> = squad
+            .iter()
+            .filter_map(|p| player_person_id(p, &uid_map).map(|pid| (p, pid)))
+            .collect();
+        for &(_, pid) in &targets {
+            self.validate_player_training_ctx(c, pid)?;
+        }
+        let pairs: Vec<String> = targets
+            .iter()
+            .map(|&(_, pid)| FmbIds::player_training_pairs(c, pid))
+            .collect();
+        let reqs: Vec<(&str, &str, i64)> = pairs
+            .iter()
+            .map(|p| ("PlayerTrainingReference", p.as_str(), FmbIds::PT_PROP_FOCUS))
+            .collect();
+        let recs = self.read(&reqs)?;
+        Ok(targets
+            .iter()
+            .zip(recs)
+            .filter_map(|(&(p, _), rec)| {
+                let id = Self::cur_id_of(&rec?, FmbIds::PT_KEY_FOCUS_CUR)?;
+                (id >= -1).then(|| (p.id.clone(), id))
+            })
+            .collect())
+    }
+
     /// Apply individual training recommendations (focus, OOP role, IP position/role, intensity)
     /// for all matched players in `squad`.
     pub fn apply_individual_training(
