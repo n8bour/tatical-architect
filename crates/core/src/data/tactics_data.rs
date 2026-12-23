@@ -9,8 +9,9 @@ use crate::types::{
 };
 use TweakMove::{Down, Set, Up};
 
-/// All 17 formations with normalized coordinates: x 0(left)..100(right), y 0(own goal)..100(opp goal).
-pub const FORMATIONS: [Formation; 17] = [
+/// Every formation with normalized coordinates: x 0(left)..100(right), y 0(own goal)..100(opp goal).
+/// `tested::TESTED_SHAPES` says which of the newest ones attack and which defend.
+pub const FORMATIONS: [Formation; 24] = [
     Formation {
         name: "4-3-3 DM Wide",
         slots: [
@@ -281,6 +282,118 @@ pub const FORMATIONS: [Formation; 17] = [
             FormationSlot { code: "MCR", x: 68.0, y: 44.0 },
             FormationSlot { code: "MR", x: 90.0, y: 44.0 },
             FormationSlot { code: "ST", x: 50.0, y: 72.0 },
+        ],
+    },
+    Formation {
+        name: "2-3-2-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 36.0, y: 20.0 },
+            FormationSlot { code: "DCR", x: 64.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "AMCL", x: 36.0, y: 66.0 },
+            FormationSlot { code: "AMCR", x: 64.0, y: 66.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "2-5-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 36.0, y: 20.0 },
+            FormationSlot { code: "DCR", x: 64.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MCL", x: 36.0, y: 52.0 },
+            FormationSlot { code: "MCR", x: 64.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "2-4-1-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 36.0, y: 20.0 },
+            FormationSlot { code: "DCR", x: 64.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MCL", x: 38.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "AMCR", x: 62.0, y: 66.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "3-4-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 28.0, y: 20.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 18.0 },
+            FormationSlot { code: "DCR", x: 72.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MC", x: 50.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "3-3-1-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 28.0, y: 20.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 18.0 },
+            FormationSlot { code: "DCR", x: 72.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "AMCR", x: 62.0, y: 66.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "5-2-3 WB",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 30.0, y: 18.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 16.0 },
+            FormationSlot { code: "DCR", x: 70.0, y: 18.0 },
+            FormationSlot { code: "WBL", x: 8.0, y: 28.0 },
+            FormationSlot { code: "WBR", x: 92.0, y: 28.0 },
+            FormationSlot { code: "DML", x: 38.0, y: 36.0 },
+            FormationSlot { code: "DMR", x: 62.0, y: 36.0 },
+            FormationSlot { code: "AML", x: 14.0, y: 62.0 },
+            FormationSlot { code: "AMC", x: 50.0, y: 60.0 },
+            FormationSlot { code: "AMR", x: 86.0, y: 62.0 },
+        ],
+    },
+    Formation {
+        name: "5-2-3",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DL", x: 8.0, y: 22.0 },
+            FormationSlot { code: "DCL", x: 30.0, y: 18.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 16.0 },
+            FormationSlot { code: "DCR", x: 70.0, y: 18.0 },
+            FormationSlot { code: "DR", x: 92.0, y: 22.0 },
+            FormationSlot { code: "DML", x: 38.0, y: 36.0 },
+            FormationSlot { code: "DMR", x: 62.0, y: 36.0 },
+            FormationSlot { code: "AML", x: 14.0, y: 62.0 },
+            FormationSlot { code: "AMC", x: 50.0, y: 60.0 },
+            FormationSlot { code: "AMR", x: 86.0, y: 62.0 },
         ],
     },
 ];

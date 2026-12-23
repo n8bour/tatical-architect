@@ -68,10 +68,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to read fixture {name}: {e}"))
     }
 
-    // #3: All 17x17 formation pairs match 11 distinct OOP slots with GK -> GK
+    // #3: All formation pairs match 11 distinct OOP slots with GK -> GK
     #[test]
     fn parity_03_all_formation_pairs_match_11_distinct_and_gk() {
-        assert_eq!(FORMATIONS.len(), 17);
+        assert_eq!(FORMATIONS.len(), 24);
         for a in &FORMATIONS {
             assert_eq!(a.slots.len(), 11, "11 slots in {}", a.name);
             for b in &FORMATIONS {

@@ -1,27 +1,24 @@
 //! Tactic generator: evaluates all valid IP×OOP formation pairs, runs 2-pass
 //! coordinate descent alternating Hungarian XI assignment with greedy per-slot
 //! IP role search (cohesion-first 36% fit / 34% synergy / 30% audit balance),
-//! defends with each position's plain role,
-//! generates reasoned Team Instructions, conservative limitation-aware PIs,
-//! depth chart, and weak-spot report.
+//! defends with each position's plain role, favours tested roles and shapes (`data::tested`),
+//! and adds instructions (`instructions`), depth chart and weak-spot report.
 
-use crate::data::pi_rules::{pi_allowed, pi_conflicts};
+use super::instructions::{assign_pis, avg_of_player, generate_tis, GeneratedTis};
 use crate::data::roles::{role_index, ROLES};
+use crate::data::tested::{is_tested_shape, tested_ip_roles, TESTED_SHAPES};
 use crate::data::{
-    default_role, l, pair_synergy, role_by_id, roles_for, slot_info, ti_by_key, ti_val, valid_role,
-    FORMATIONS, TRAINING_AREAS,
+    default_role, l, role_by_id, role_fits, roles_for, slot_info, ti_val, valid_role, FORMATIONS,
+    TRAINING_AREAS,
 };
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
-use crate::engine::insights::sp_aerial;
-use crate::engine::scoring::{
-    complexity_of, foot_factor, role_score, slot_pos_factor, slot_score, FitMode,
-};
+use crate::engine::scoring::{foot_factor, role_score, slot_pos_factor, slot_score, FitMode};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
-    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Mentality, Phase, PlanStyle,
-    Player, PosGroup, Role, RoleTag, Severity, Side, SlotMeta, SynergyLink, SynergyLinkType,
+    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Phase, PlanStyle,
+    Player, PosGroup, Role, RoleTag, Severity, SlotMeta, SynergyLink, SynergyLinkType,
     SynergyReport, Tactic, WeakSpot,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -67,14 +64,23 @@ pub fn form_depth(form: &str) -> f64 {
     }
 }
 
-/// All valid `(ip, oop)` formation pairs: for each IP formation, pick the `per_ip` closest
-/// OOP formations with `form_depth(ip) >= form_depth(oop) - 0.5`.
+/// All valid `(ip, oop)` formation pairs: the tested pairs, and for each other IP formation the
+/// `per_ip` closest OOP formations with `form_depth(ip) >= form_depth(oop) - 0.5`.
 pub fn formation_pairs(per_ip: usize) -> Vec<FormationPair> {
-    let mut out = Vec::new();
-    for ip_f in &FORMATIONS {
+    let attacks_only = |name: &str| TESTED_SHAPES.iter().any(|&(ip, _)| ip == name);
+    let defends_only = |name: &str| TESTED_SHAPES.iter().any(|&(_, oop)| oop == name);
+    let mut out: Vec<FormationPair> = TESTED_SHAPES
+        .iter()
+        .map(|&(ip, oop)| FormationPair { ip, oop, cost: pair_cost(ip, oop) })
+        .collect();
+    for ip_f in FORMATIONS
+        .iter()
+        .filter(|f| !attacks_only(f.name) && !defends_only(f.name))
+    {
         let ip_d = form_depth(ip_f.name);
         let mut cands: Vec<FormationPair> = FORMATIONS
             .iter()
+            .filter(|oop_f| !attacks_only(oop_f.name))
             .filter(|oop_f| ip_d >= form_depth(oop_f.name) - 0.5)
             .map(|oop_f| FormationPair {
                 ip: ip_f.name,
@@ -106,9 +112,25 @@ const fn oop_role(group: PosGroup) -> &'static str {
     }
 }
 
+/// Role-score points an untested in-possession role must beat every tested one by to be justified.
+const CLEARLY_BETTER_FIT: f64 = 8.0;
+/// Fit points lost per unjustified role: always more than the synergy it could bring.
+const UNTESTED_ROLE_COST: f64 = 200.0;
+/// Final-score points a tested pair of shapes is worth: another shape must suit the squad this much
+/// better to rank above it.
+const TESTED_SHAPE_BONUS: f64 = 8.0;
+
+fn shape_bonus(ip_form: &str, oop_form: &str) -> f64 {
+    if is_tested_shape(ip_form, oop_form) {
+        TESTED_SHAPE_BONUS
+    } else {
+        0.0
+    }
+}
+
 /// One evaluation of a candidate tactic by the generator objective.
 struct Eval {
-    /// Optimised value: weighted fit (+ pair synergy), synergy and balance, minus `pen`.
+    /// Optimised value: weighted fit (less unjustified roles), synergy and balance, minus `pen`.
     v: f64,
     fit_avg: f64,
     bal: f64,
@@ -173,6 +195,20 @@ impl<'a> Scorer<'a> {
         let base = self.rs(pi, ri, a.group) * 0.55 + self.rs(pi, ro, b.group) * 0.45;
         let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
         base * pf * self.ff(pi, a, ri)
+    }
+
+    /// Whether the role is a tested one for the slot, or suits the player clearly better than those.
+    fn role_is_justified(&mut self, pi: usize, slot: &SlotMeta, role: &'static Role) -> bool {
+        let tested = tested_ip_roles(slot.group);
+        if tested.is_empty() || tested.contains(&role.id) {
+            return true;
+        }
+        let own = self.rs(pi, role, slot.group);
+        tested
+            .iter()
+            .filter_map(|id| role_by_id(id))
+            .filter(|r| role_fits(r, slot.group, Phase::Ip, Some(&slot.code), slot.wide_cb))
+            .all(|r| own >= self.rs(pi, r, slot.group) + CLEARLY_BETTER_FIT)
     }
 }
 
@@ -254,12 +290,7 @@ fn team_penalty(
     slot_fits: &[f64],
 ) -> f64 {
     let mut pen = 2usize.saturating_sub(sr.box_n) as f64 * 15.0;
-    pen += match sr.creators {
-        0 => 15.0,
-        1 => 8.0,
-        2..=3 => 0.0,
-        c => (c - 3) as f64 * 5.0,
-    };
+    pen += sr.creators.saturating_sub(3) as f64 * 5.0;
     let chains: Vec<&SynergyLink> = sr
         .links
         .iter()
@@ -529,6 +560,7 @@ pub fn generate_tactic(
             }
         }
         let qscore = if wsum > 0.0 { sum / wsum } else { 0.0 };
+        let qscore = qscore + shape_bonus(pr.ip, pr.oop);
         quick.push((pr, qscore));
     }
     quick.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -581,7 +613,7 @@ pub fn generate_tactic(
 
     let objective = |t: &Tactic, scorer: &mut Scorer<'_>| -> Eval {
         let mut sum = 0.0f64;
-        let mut pair_sum = 0.0f64;
+        let mut role_cost = 0.0f64;
         let mut wsum = 0.0f64;
         let mut slot_fits: Vec<f64> = Vec::with_capacity(t.slots.len());
         for s in &t.slots {
@@ -604,9 +636,9 @@ pub fn generate_tactic(
             let fit = scorer.fit(pi, &a, &b, ri, ro);
             slot_fits.push(fit);
             sum += (fit + bonus(p)) * w;
-            // Curated IP/OOP pair synergy, in fit points: breaks ties and near-ties between
-            // role pairs without outweighing a clearly better player fit.
-            pair_sum += pair_synergy(ri.id, ro.id).bonus as f64 * w;
+            if !scorer.role_is_justified(pi, &a, ri) {
+                role_cost += UNTESTED_ROLE_COST * w;
+            }
             wsum += w;
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
@@ -615,8 +647,8 @@ pub fn generate_tactic(
         let sr = synergy_report(t, players, lang);
         let pen = team_penalty(t, players, &sr, &au, &slot_fits);
         let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
-        let pair_avg = if wsum > 0.0 { pair_sum / wsum } else { 0.0 };
-        let v = (fit_avg + pair_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
+        let role_cost = if wsum > 0.0 { role_cost / wsum } else { 0.0 };
+        let v = (fit_avg - role_cost) * w_fit + syn * w_syn + bal * w_bal - pen;
         Eval {
             v,
             fit_avg,
@@ -827,11 +859,9 @@ pub fn generate_tactic(
         apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
         r.tactic.ti = g.ti;
         r.tactic.ment = g.ment;
-        r.reasons = g.reasons;
         r.ment_why = g.ment_why;
 
         // One final TI-aware role polish pass against final TIs and mentality
-        let mut role_changed = false;
         for si in 0..r.tactic.slots.len() {
             if r.tactic.slots[si].pid.is_none() {
                 continue;
@@ -853,22 +883,15 @@ pub fn generate_tactic(
                     best_ip = role.id.to_string();
                 }
             }
-            if best_ip != orig_ip {
-                role_changed = true;
-            }
             r.tactic.slots[si].ip = best_ip;
         }
 
-        if role_changed {
-            let mut g2 = generate_tis(&r.tactic, players, exp, lang);
-            apply_style(&mut g2, cfg.style, exp, shape_gap(&r.tactic), lang);
-            r.tactic.ti = g2.ti;
-            r.tactic.ment = g2.ment;
-            r.reasons = g2.reasons;
-            r.ment_why = g2.ment_why;
-        }
-
-        assign_limitation_pis(&mut r.tactic, players);
+        // Player instructions first: they count towards the complexity the team ones must fit in.
+        assign_pis(&mut r.tactic, players);
+        let mut g = generate_tis(&r.tactic, players, exp, lang);
+        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
+        r.tactic.ti = g.ti;
+        r.reasons = g.reasons;
 
         let e = objective(&r.tactic, &mut scorer);
         // Compute displayed XI fit without the artificial youth-priority bonus.
@@ -897,7 +920,8 @@ pub fn generate_tactic(
         r.audit = audit_tactic(&r.tactic, players, cfg.fit_mode, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
-        r.total = (e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen)
+        let shape = shape_bonus(&r.tactic.ip_form, &r.tactic.oop_form);
+        r.total = (e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen + shape)
             .round()
             .clamp(0.0, 100.0) as u8;
     }
@@ -911,9 +935,14 @@ pub fn generate_tactic(
     let main = iter.next()?;
     let mut seen: HashSet<String> = HashSet::new();
     seen.insert(main.tactic.ip_form.clone());
-    let mut alts = Vec::new();
+    let mut alts: Vec<GeneratedCandidate> = Vec::new();
+    let tested = |c: &GeneratedCandidate| is_tested_shape(&c.tactic.ip_form, &c.tactic.oop_form);
     for r in iter {
         if seen.contains(&r.tactic.ip_form) {
+            continue;
+        }
+        // The last alternative is a conventional shape when everything above it is a tested one.
+        if alts.len() == 2 && tested(&r) && tested(&main) && alts.iter().all(tested) {
             continue;
         }
         seen.insert(r.tactic.ip_form.clone());
@@ -930,1607 +959,6 @@ pub fn generate_tactic(
         optimised,
         expect: exp,
     })
-}
-
-// ============================================================================
-// Reasoned Team Instructions (`generateTIs`)
-// ============================================================================
-
-pub struct GeneratedTis {
-    pub ti: BTreeMap<String, usize>,
-    pub reasons: BTreeMap<String, String>,
-    pub ment: Mentality,
-    pub ment_why: String,
-}
-
-fn avg_of_player(p: &Player, attrs: &[Attr]) -> Option<f64> {
-    let (mut s, mut n) = (0.0f64, 0usize);
-    for &k in attrs {
-        if let Some(v) = p.attr(k) {
-            s += v as f64;
-            n += 1;
-        }
-    }
-    (n > 0).then(|| s / n as f64)
-}
-
-fn avg_players(ps: &[&Player], attrs: &[Attr]) -> Option<f64> {
-    let (mut s, mut n) = (0.0f64, 0usize);
-    for p in ps {
-        if let Some(v) = avg_of_player(p, attrs) {
-            s += v;
-            n += 1;
-        }
-    }
-    (n > 0).then(|| s / n as f64)
-}
-
-fn f1(x: Option<f64>) -> String {
-    x.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into())
-}
-
-fn top_outfield_players(players: &[Player]) -> Vec<&Player> {
-    let mut top: Vec<&Player> = players.iter().collect();
-    top.sort_by(|a, b| {
-        let va = avg_of_player(a, &Attr::ALL).unwrap_or(0.0);
-        let vb = avg_of_player(b, &Attr::ALL).unwrap_or(0.0);
-        vb.total_cmp(&va)
-    });
-    top.truncate(18);
-    top.into_iter().filter(|p| !p.is_only_gk()).collect()
-}
-
-fn squad_baseline(players: &[Player]) -> f64 {
-    let top_outfield = top_outfield_players(players);
-    avg_players(
-        &top_outfield,
-        &[
-            Attr::Pas,
-            Attr::Tec,
-            Attr::Dec,
-            Attr::Pac,
-            Attr::Acc,
-            Attr::Sta,
-            Attr::Wor,
-        ],
-    )
-    .unwrap_or(10.0)
-}
-
-pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang) -> GeneratedTis {
-    let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
-    struct Xi<'a> {
-        p: &'a Player,
-        a: SlotMeta,
-        ip: Option<&'static Role>,
-    }
-    let xi: Vec<Xi<'_>> = t
-        .slots
-        .iter()
-        .filter_map(|s| {
-            let p = s.pid.as_deref().and_then(|id| pm.get(id).copied())?;
-            let a = slot_info(&t.ip_form, &s.ip_code)?;
-            Some(Xi {
-                p,
-                a,
-                ip: role_by_id(&s.ip),
-            })
-        })
-        .collect();
-    let grp = |gs: &[PosGroup]| -> Vec<&Player> {
-        xi.iter()
-            .filter(|x| gs.contains(&x.a.group))
-            .map(|x| x.p)
-            .collect()
-    };
-
-    let top_outfield = top_outfield_players(players);
-    let sq = |ks: &[Attr]| avg_players(&top_outfield, ks).unwrap_or(10.0);
-    let sq_base = squad_baseline(players);
-    let has_air_st = xi
-        .iter()
-        .any(|x| x.a.group == PosGroup::St && x.ip.is_some_and(|r| r.has_tag(RoleTag::Air)));
-
-    let ti = std::cell::RefCell::new(BTreeMap::new());
-    let reasons = std::cell::RefCell::new(BTreeMap::new());
-    let set = |k: &str, val: usize, why: String| {
-        if let Some(d) = ti_by_key(k) {
-            if val != d.def {
-                ti.borrow_mut().insert(k.to_string(), val);
-            } else {
-                ti.borrow_mut().remove(k);
-            }
-        }
-        reasons.borrow_mut().insert(k.to_string(), why);
-    };
-    let keep = |k: &str, why: String| {
-        reasons.borrow_mut().insert(k.to_string(), why);
-    };
-
-    let out: Vec<&Player> = xi
-        .iter()
-        .filter(|x| x.a.group != PosGroup::Gk)
-        .map(|x| x.p)
-        .collect();
-    let dc = grp(&[PosGroup::Dc]);
-    let fb = grp(&[PosGroup::DLr, PosGroup::WbLr]);
-    let mid = grp(&[PosGroup::Dm, PosGroup::Mc, PosGroup::Amc]);
-    let wide = grp(&[PosGroup::MLr, PosGroup::AmLr]);
-    let st = grp(&[PosGroup::St]);
-    let att = grp(&[PosGroup::St, PosGroup::AmLr, PosGroup::Amc, PosGroup::MLr]);
-    let gk = grp(&[PosGroup::Gk]);
-
-    let dc_mid_fb: Vec<&Player> = dc
-        .iter()
-        .chain(mid.iter())
-        .chain(fb.iter())
-        .copied()
-        .collect();
-    let tech = avg_players(&dc_mid_fb, &[Attr::Pas, Attr::Tec, Attr::Fir, Attr::Cmp]);
-    let phys = avg_players(&out, &[Attr::Pac, Attr::Acc, Attr::Str]);
-    let press = avg_players(&out, &[Attr::Wor, Attr::Sta, Attr::Acc, Attr::Agg]);
-    let sq_press = sq(&[Attr::Wor, Attr::Sta, Attr::Acc, Attr::Agg]);
-    let att_pace = avg_players(&att, &[Attr::Pac, Attr::Acc]);
-    let sq_pace = sq(&[Attr::Pac, Attr::Acc]);
-    let cb_pace = avg_players(&dc, &[Attr::Pac, Attr::Acc]);
-    let st_air = avg_players(&st, &[Attr::Hea, Attr::Jum, Attr::Str]);
-    let cb_air = avg_players(&dc, &[Attr::Hea, Attr::Jum, Attr::Str]);
-    let gk_dc: Vec<&Player> = gk.iter().chain(dc.iter()).copied().collect();
-    let build_q = avg_players(&gk_dc, &[Attr::Pas, Attr::Cmp, Attr::Fir]);
-    let flair = avg_players(&att, &[Attr::Fla, Attr::Dec, Attr::Vis]);
-    let dri = avg_players(&att, &[Attr::Dri, Attr::Agi]);
-    let lon = {
-        let mut ls: Vec<f64> = out
-            .iter()
-            .map(|p| p.attr(Attr::Lon).unwrap_or(0.0) as f64)
-            .collect();
-        ls.sort_by(|a, b| b.total_cmp(a));
-        ls.truncate(3);
-        if ls.is_empty() {
-            0.0
-        } else {
-            ls.iter().sum::<f64>() / ls.len() as f64
-        }
-    };
-    let wide_fb: Vec<&Player> = wide.iter().chain(fb.iter()).copied().collect();
-    let wide_q = avg_players(&wide_fb, &[Attr::Cro, Attr::Dri, Attr::Acc]);
-    let centre_q = avg_players(&mid, &[Attr::Pas, Attr::Vis, Attr::Dec]);
-    let dm = grp(&[PosGroup::Dm]);
-    let def_grp: Vec<&Player> = dc
-        .iter()
-        .chain(fb.iter())
-        .chain(dm.iter())
-        .copied()
-        .collect();
-    let def_t = avg_players(&def_grp, &[Attr::Tck, Attr::Agg]);
-    let inside = xi
-        .iter()
-        .filter(|x| {
-            matches!(x.a.group, PosGroup::MLr | PosGroup::AmLr)
-                && x.ip.is_some_and(|r| r.has_tag(crate::types::RoleTag::In))
-        })
-        .count();
-    let wide_w = xi
-        .iter()
-        .filter(|x| {
-            matches!(x.a.group, PosGroup::MLr | PosGroup::AmLr)
-                && x.ip.is_some_and(|r| r.has_tag(crate::types::RoleTag::W))
-        })
-        .count();
-    let side_q = |side: Side| -> Option<f64> {
-        let ps: Vec<&Player> = xi
-            .iter()
-            .filter(|x| x.a.side == side && x.a.group != PosGroup::Gk && x.a.group != PosGroup::Dc)
-            .map(|x| x.p)
-            .collect();
-        avg_players(
-            &ps,
-            &[Attr::Dri, Attr::Cro, Attr::Pas, Attr::Acc, Attr::Otb],
-        )
-    };
-
-    // Mentality
-    let ment = exp.mentality();
-    let mut ment_why = match lang {
-        Lang::Pt => format!(
-            "{}: {} dá iniciativa sem expor a equipa.",
-            exp.label(Lang::Pt),
-            ment.as_str()
-        ),
-        Lang::En => format!(
-            "{}: {} takes the initiative without exposing the team.",
-            exp.label(Lang::En),
-            ment.as_str()
-        ),
-    };
-    if exp.press_bias() < 0.0 {
-        ment_why.push_str(l(
-            lang,
-            " Contra equipas mais fortes, prudência primeiro.",
-            " Against stronger sides, caution first.",
-        ));
-    }
-
-    // ---- In Possession
-    let has_short_pm = xi
-        .iter()
-        .any(|x| x.ip.is_some_and(|r| matches!(r.id, "dlp" | "mp" | "ap" | "fr" | "f9")));
-    let phys_direct = match (tech, phys) {
-        (Some(te), Some(ph)) => ph - te >= 1.2,
-        _ => false,
-    };
-    let target_direct = has_air_st && build_q.is_some_and(|b| b <= 10.5) && !has_short_pm;
-    match (tech, phys) {
-        (Some(te), Some(ph)) if te - ph >= 1.0 => set(
-            "passing",
-            1,
-            match lang {
-                Lang::Pt => format!(
-                    "Os teus defesas e médios são mais técnicos ({}) do que físicos ({}): passe curto.",
-                    f1(tech),
-                    f1(phys)
-                ),
-                Lang::En => format!(
-                    "Your defenders and midfielders are more technical ({}) than physical ({}): short passing.",
-                    f1(tech),
-                    f1(phys)
-                ),
-            },
-        ),
-        _ if (phys_direct || target_direct) && st_air.is_some_and(|a| a >= 12.5) => {
-            let why = if phys_direct {
-                match lang {
-                    Lang::Pt => format!(
-                        "Equipa mais física ({}) do que técnica ({}) e avançados fortes no ar: jogo mais directo.",
-                        f1(phys),
-                        f1(tech)
-                    ),
-                    Lang::En => format!(
-                        "A more physical ({}) than technical ({}) side with strikers strong in the air: play more directly.",
-                        f1(phys),
-                        f1(tech)
-                    ),
-                }
-            } else {
-                l(
-                    lang,
-                    "Avançado de referência aérea e saída curta limitada: passe mais directo.",
-                    "Aerial target striker and limited short build-up: play more directly.",
-                )
-                .to_string()
-            };
-            set("passing", 3, why);
-        }
-        _ => keep(
-            "passing",
-            match lang {
-                Lang::Pt => format!("Técnica ({}) e físico ({}) equilibrados.", f1(tech), f1(phys)),
-                Lang::En => format!("Technique ({}) and physique ({}) are balanced.", f1(tech), f1(phys)),
-            },
-        ),
-    }
-
-    let mid_dec = avg_players(&mid, &[Attr::Dec, Attr::Tec]);
-    if mid_dec.is_some_and(|v| v >= sq(&[Attr::Dec, Attr::Tec]) + 1.0) {
-        set(
-            "tempo",
-            3,
-            match lang {
-                Lang::Pt => format!(
-                    "O meio-campo decide e executa bem ({}): podes acelerar.",
-                    f1(mid_dec)
-                ),
-                Lang::En => format!(
-                    "Your midfield decides and executes well ({}): you can speed up.",
-                    f1(mid_dec)
-                ),
-            },
-        );
-    } else if exp.press_bias() < 0.0 {
-        set(
-            "tempo",
-            1,
-            l(
-                lang,
-                "Como underdog, ritmo mais baixo controla o jogo e poupa energia.",
-                "As the underdog, a lower tempo controls the game and saves energy.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "tempo",
-            l(
-                lang,
-                "Ritmo normal para o nível do meio-campo.",
-                "Normal tempo for your midfield’s level.",
-            )
-            .to_string(),
-        );
-    }
-
-    match (wide_q, centre_q) {
-        (Some(w), Some(c)) if w - c >= 1.2 => set(
-            "width",
-            3,
-            match lang {
-                Lang::Pt => format!(
-                    "Corredores mais fortes ({}) do que o meio ({}): abre o jogo.",
-                    f1(wide_q),
-                    f1(centre_q)
-                ),
-                Lang::En => format!(
-                    "Your flanks are stronger ({}) than the centre ({}): stretch the game.",
-                    f1(wide_q),
-                    f1(centre_q)
-                ),
-            },
-        ),
-        (Some(w), Some(c)) if c - w >= 1.2 => set(
-            "width",
-            1,
-            match lang {
-                Lang::Pt => format!(
-                    "Meio-campo mais forte ({}) do que os corredores ({}): joga mais por dentro.",
-                    f1(centre_q),
-                    f1(wide_q)
-                ),
-                Lang::En => format!(
-                    "Your midfield is stronger ({}) than the flanks ({}): play more through the middle.",
-                    f1(centre_q),
-                    f1(wide_q)
-                ),
-            },
-        ),
-        _ => keep(
-            "width",
-            l(
-                lang,
-                "Corredores e meio-campo ao mesmo nível.",
-                "Flanks and midfield at the same level.",
-            )
-            .to_string(),
-        ),
-    }
-
-    if flair.is_some_and(|v| v >= 14.0) {
-        set(
-            "creative",
-            2,
-            match lang {
-                Lang::Pt => format!(
-                    "Atacantes criativos (Talento/Decisões/Visão {}): mais liberdade.",
-                    f1(flair)
-                ),
-                Lang::En => format!(
-                    "Creative attackers (Flair/Decisions/Vision {}): more freedom.",
-                    f1(flair)
-                ),
-            },
-        );
-    } else if flair.is_some_and(|v| v <= 10.5) {
-        set(
-            "creative",
-            0,
-            match lang {
-                Lang::Pt => format!(
-                    "Talento/Decisões baixos na frente ({}): mais disciplina.",
-                    f1(flair)
-                ),
-                Lang::En => format!(
-                    "Low Flair/Decisions up front ({}): more discipline.",
-                    f1(flair)
-                ),
-            },
-        );
-    } else {
-        keep(
-            "creative",
-            l(
-                lang,
-                "Criatividade média: equilíbrio.",
-                "Average creativity: balance.",
-            )
-            .to_string(),
-        );
-    }
-
-    if att_pace.is_some_and(|v| v >= 14.0f64.max(sq_pace + 1.0)) || exp.press_bias() < 0.0 {
-        let why = if att_pace.is_some_and(|v| v >= 14.0) {
-            match lang {
-                Lang::Pt => format!(
-                    "Atacantes rápidos ({}): ataca a desorganização adversária.",
-                    f1(att_pace)
-                ),
-                Lang::En => format!(
-                    "Quick attackers ({}): exploit the opponent’s disorganisation.",
-                    f1(att_pace)
-                ),
-            }
-        } else {
-            l(
-                lang,
-                "Como underdog, o contra-ataque é a melhor arma.",
-                "As the underdog, the counter-attack is your best weapon.",
-            )
-            .to_string()
-        };
-        set("att_trans", 2, why);
-    } else if exp.press_bias() > 0.0 && tech.is_some_and(|v| v >= 13.0) {
-        set(
-            "att_trans",
-            0,
-            l(
-                lang,
-                "Favorito e técnico: depois de recuperar, assume a posse.",
-                "Favourites and technical: after winning the ball, take control of possession.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "att_trans",
-            l(lang, "Transição equilibrada.", "A balanced transition.").to_string(),
-        );
-    }
-
-    if exp.press_bias() > 0.0 {
-        set(
-            "timewaste",
-            0,
-            l(
-                lang,
-                "Favorito: queres ritmo, não queimar tempo.",
-                "Favourites: you want tempo, not to run down the clock.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "timewaste",
-            l(
-                lang,
-                "Ajusta durante o jogo conforme o resultado.",
-                "Adjust during the match depending on the score.",
-            )
-            .to_string(),
-        );
-    }
-
-    let mut air_vals: Vec<f64> = out.iter().map(|p| sp_aerial(*p) as f64).collect();
-    air_vals.sort_by(|a, b| b.total_cmp(a));
-    air_vals.truncate(4);
-    let air_top = if air_vals.is_empty() {
-        0.0
-    } else {
-        air_vals.iter().sum::<f64>() / air_vals.len() as f64
-    };
-    if air_top >= 14.0 {
-        set(
-            "set_pieces",
-            2,
-            match lang {
-                Lang::Pt => format!("Quatro jogadores fortes no ar (média {air_top:.1}): procura cantos e livres."),
-                Lang::En => format!("Four players strong in the air (average {air_top:.1}): go for corners and free kicks."),
-            },
-        );
-    } else if air_top <= 11.0 {
-        set(
-            "set_pieces",
-            0,
-            match lang {
-                Lang::Pt => format!("Pouca presença aérea ({air_top:.1}): mantém a bola em jogo."),
-                Lang::En => {
-                    format!("Little aerial presence ({air_top:.1}): keep the ball in play.")
-                }
-            },
-        );
-    } else {
-        keep(
-            "set_pieces",
-            l(lang, "Presença aérea média.", "Average aerial presence.").to_string(),
-        );
-    }
-
-    let att_otb = avg_players(&att, &[Attr::Otb]);
-    let att_tech = avg_players(&att, &[Attr::Fir, Attr::Tec]);
-    if att_pace.is_some_and(|v| v >= 14.0) && att_otb.is_some_and(|v| v >= 12.5) {
-        set(
-            "reception",
-            0,
-            match lang {
-                Lang::Pt => format!(
-                    "Avançados rápidos e com bom movimento ({} / {}): passe para o espaço.",
-                    f1(att_pace),
-                    f1(att_otb)
-                ),
-                Lang::En => format!(
-                    "Quick forwards with good movement ({} / {}): pass into space.",
-                    f1(att_pace),
-                    f1(att_otb)
-                ),
-            },
-        );
-    } else if att_tech.is_some_and(|v| v >= att_pace.unwrap_or(0.0) + 1.5) {
-        set(
-            "reception",
-            2,
-            l(
-                lang,
-                "Avançados mais técnicos do que rápidos: passe ao pé.",
-                "Forwards more technical than quick: pass to feet.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "reception",
-            l(
-                lang,
-                "Mistura de passe ao pé e para o espaço.",
-                "A mix of passes to feet and into space.",
-            )
-            .to_string(),
-        );
-    }
-
-    if build_q.is_some_and(|v| v >= 13.5) {
-        set(
-            "buildup",
-            0,
-            match lang {
-                Lang::Pt => format!(
-                    "GR e centrais bons com bola ({}): sai a jogar contra a pressão.",
-                    f1(build_q)
-                ),
-                Lang::En => format!(
-                    "Keeper and centre-backs good on the ball ({}): play through the press.",
-                    f1(build_q)
-                ),
-            },
-        );
-    } else if build_q.is_some_and(|v| v <= 10.5) {
-        set(
-            "buildup",
-            2,
-            match lang {
-                Lang::Pt => format!(
-                    "GR e centrais fracos com bola ({}): salta a pressão.",
-                    f1(build_q)
-                ),
-                Lang::En => format!(
-                    "Keeper and centre-backs weak on the ball ({}): bypass the press.",
-                    f1(build_q)
-                ),
-            },
-        );
-    } else {
-        keep(
-            "buildup",
-            match lang {
-                Lang::Pt => format!("Qualidade de construção média ({}).", f1(build_q)),
-                Lang::En => format!("Average build-up quality ({}).", f1(build_q)),
-            },
-        );
-    }
-
-    if build_q.is_some_and(|v| v >= 13.5) {
-        set(
-            "goal_kicks",
-            0,
-            l(
-                lang,
-                "Construção curta a partir do GR.",
-                "Short build-up from the keeper.",
-            )
-            .to_string(),
-        );
-    } else if build_q.is_some_and(|v| v <= 10.5) && st_air.is_some_and(|v| v >= 13.5) {
-        set(
-            "goal_kicks",
-            2,
-            match lang {
-                Lang::Pt => format!(
-                    "Pontapés longos para o teu avançado forte no ar ({}).",
-                    f1(st_air)
-                ),
-                Lang::En => format!(
-                    "Long kicks to your striker who is strong in the air ({}).",
-                    f1(st_air)
-                ),
-            },
-        );
-    } else {
-        keep(
-            "goal_kicks",
-            l(lang, "Mistura curto e longo.", "A mix of short and long.").to_string(),
-        );
-    }
-
-    if ti.borrow().get("att_trans") == Some(&2) {
-        set(
-            "gk_speed",
-            2,
-            l(
-                lang,
-                "Contra-ataque: o GR repõe rápido.",
-                "Counter-attack: the keeper distributes quickly.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "gk_speed",
-            l(
-                lang,
-                "Ritmo normal de reposição.",
-                "Normal distribution speed.",
-            )
-            .to_string(),
-        );
-    }
-
-    let buildup_val = ti.borrow().get("buildup").copied();
-    if buildup_val == Some(2) && st_air.is_some_and(|v| v >= 14.0) {
-        set(
-            "gk_target",
-            4,
-            l(
-                lang,
-                "Bola longa para a referência aérea.",
-                "Long ball to the aerial target.",
-            )
-            .to_string(),
-        );
-    } else if buildup_val == Some(0)
-        && avg_players(&fb, &[Attr::Pas, Attr::Fir]).is_some_and(|v| v >= 13.0)
-    {
-        set(
-            "gk_target",
-            1,
-            l(
-                lang,
-                "Laterais bons com bola: começa por eles.",
-                "Full-backs good on the ball: start through them.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "gk_target",
-            l(lang, "Distribuição variada.", "Varied distribution.").to_string(),
-        );
-    }
-
-    if inside >= 1 && wide_w == 0 {
-        set(
-            "support_runs",
-            2,
-            l(
-                lang,
-                "Os teus alas entram por dentro: os laterais sobrepõem por fora.",
-                "Your wide players come inside: the full-backs overlap outside.",
-            )
-            .to_string(),
-        );
-    } else if wide_w >= 2 {
-        set(
-            "support_runs",
-            0,
-            l(
-                lang,
-                "Alas abertos: os laterais apoiam por dentro.",
-                "Wide wingers: the full-backs support inside.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "support_runs",
-            l(
-                lang,
-                "Apoios mistos conforme o flanco.",
-                "Mixed support depending on the flank.",
-            )
-            .to_string(),
-        );
-    }
-
-    if dri.is_some_and(|v| v >= 14.0) {
-        set(
-            "dribbling",
-            2,
-            match lang {
-                Lang::Pt => format!("Atacantes com Drible/Agilidade altos ({}).", f1(dri)),
-                Lang::En => format!("Attackers with high Dribbling/Agility ({}).", f1(dri)),
-            },
-        );
-    } else if dri.is_some_and(|v| v <= 10.0) {
-        set(
-            "dribbling",
-            0,
-            match lang {
-                Lang::Pt => format!("Drible fraco na frente ({}): solta a bola.", f1(dri)),
-                Lang::En => format!(
-                    "Weak dribbling up front ({}): release the ball early.",
-                    f1(dri)
-                ),
-            },
-        );
-    } else {
-        keep(
-            "dribbling",
-            l(lang, "Drible na média.", "Average dribbling.").to_string(),
-        );
-    }
-
-    match (side_q(Side::L), side_q(Side::R)) {
-        (Some(ql), Some(qr)) if (ql - qr).abs() >= 1.3 => {
-            let left_stronger = ql > qr;
-            set(
-                "progress",
-                if left_stronger { 0 } else { 3 },
-                match lang {
-                    Lang::Pt => format!(
-                        "O teu flanco {} é mais forte ({:.1} vs {:.1}).",
-                        if left_stronger { "esquerdo" } else { "direito" },
-                        ql.max(qr),
-                        ql.min(qr)
-                    ),
-                    Lang::En => format!(
-                        "Your {} flank is stronger ({:.1} vs {:.1}).",
-                        if left_stronger { "left" } else { "right" },
-                        ql.max(qr),
-                        ql.min(qr)
-                    ),
-                },
-            );
-        }
-        _ => keep(
-            "progress",
-            l(lang, "Flancos equilibrados.", "Balanced flanks.").to_string(),
-        ),
-    }
-
-    if exp.press_bias() > 0.0 && tech.is_some_and(|v| v >= 13.0) {
-        set(
-            "patience",
-            2,
-            l(
-                lang,
-                "Favorito e técnico: trabalha a bola até à área.",
-                "Favourites and technical: work the ball into the box.",
-            )
-            .to_string(),
-        );
-    } else if exp.press_bias() < 0.0 {
-        set(
-            "patience",
-            0,
-            l(
-                lang,
-                "Como underdog, cruzar cedo antes da defesa adversária se organizar.",
-                "As the underdog, hit early crosses before the opposition sets.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "patience",
-            l(lang, "Paciência normal.", "Normal patience.").to_string(),
-        );
-    }
-
-    if lon >= 14.5 {
-        set(
-            "long_shots",
-            2,
-            match lang {
-                Lang::Pt => format!("Há quem remate bem de longe (top 3: {lon:.1})."),
-                Lang::En => format!("You have good long-range shooters (top 3: {lon:.1})."),
-            },
-        );
-    } else if lon <= 10.0 {
-        set(
-            "long_shots",
-            0,
-            match lang {
-                Lang::Pt => format!("Remates de longe fracos ({lon:.1})."),
-                Lang::En => format!("Weak long-range shooting ({lon:.1})."),
-            },
-        );
-    } else {
-        keep(
-            "long_shots",
-            l(
-                lang,
-                "Remates de longe na média.",
-                "Average long-range shooting.",
-            )
-            .to_string(),
-        );
-    }
-
-    let high_cross_by_air =
-        st_air.is_some_and(|v| v >= 15.0 || (v >= 13.0 && v >= sq_base + 2.2));
-    let high_cross_by_target = has_air_st
-        && st_air.is_some_and(|v| v >= 12.5)
-        && wide_q.is_some_and(|w| w >= sq_base + 0.5);
-    if high_cross_by_air || high_cross_by_target {
-        set(
-            "crossing",
-            3,
-            match lang {
-                Lang::Pt => format!(
-                    "Avançados fortes no ar ({}): cruzamentos altos.",
-                    f1(st_air)
-                ),
-                Lang::En => format!(
-                    "Strikers strong in the air ({}): high crosses.",
-                    f1(st_air)
-                ),
-            },
-        );
-    } else if st_air.is_some_and(|v| v <= 11.0)
-        && att_pace.is_some_and(|v| v >= 13.0 || v >= sq_base + 1.5)
-    {
-        set(
-            "crossing",
-            0,
-            l(
-                lang,
-                "Avançados baixos mas rápidos: cruzamentos rasteiros.",
-                "Short but quick strikers: low crosses.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "crossing",
-            l(lang, "Cruzamentos variados.", "Varied crosses.").to_string(),
-        );
-    }
-
-    // ---- Out of Possession
-    let press_rel = press.map(|v| v - sq_press).unwrap_or(0.0);
-    if press.is_some_and(|v| v >= 13.5 || press_rel >= 1.0) && exp.press_bias() >= 0.0 {
-        set(
-            "loe",
-            2,
-            match lang {
-                Lang::Pt => format!(
-                    "Índice de Trabalho/Resistência/Aceleração do XI {}: aguenta pressão alta.",
-                    f1(press)
-                ),
-                Lang::En => format!(
-                    "The XI’s Work Rate/Stamina/Acceleration {}: it can sustain a high press.",
-                    f1(press)
-                ),
-            },
-        );
-    } else if press.is_some_and(|v| v <= 10.5) || exp.press_bias() < 0.0 {
-        let why = if press.is_some_and(|v| v <= 10.5) {
-            match lang {
-                Lang::Pt => format!("Pouca capacidade de pressão ({}): bloco baixo.", f1(press)),
-                Lang::En => format!("Little pressing capacity ({}): low block.", f1(press)),
-            }
-        } else {
-            l(
-                lang,
-                "Como underdog, bloco baixo e compacto.",
-                "As the underdog, a low and compact block.",
-            )
-            .to_string()
-        };
-        set("loe", 0, why);
-    } else {
-        keep("loe", l(lang, "Bloco médio.", "Mid block.").to_string());
-    }
-
-    let loe_v = ti.borrow().get("loe").copied().unwrap_or(1);
-    let cb_rel = cb_pace.map(|v| v - sq_pace).unwrap_or(0.0);
-    if cb_pace.is_some_and(|v| v <= 10.5) {
-        set(
-            "dline",
-            1,
-            match lang {
-                Lang::Pt => format!(
-                    "Centrais lentos ({}): linha mais baixa para proteger as costas.",
-                    f1(cb_pace)
-                ),
-                Lang::En => format!(
-                    "Slow centre-backs ({}): a deeper line to protect the space in behind.",
-                    f1(cb_pace)
-                ),
-            },
-        );
-    } else if cb_pace.is_some_and(|v| cb_rel <= -1.5 || v < 12.0) {
-        let dl = if loe_v == 0 { 1 } else { 2 };
-        set(
-            "dline",
-            dl,
-            match lang {
-                Lang::Pt => format!(
-                    "Centrais menos rápidos do que o resto da equipa ({} vs {sq_pace:.1}): linha contida.",
-                    f1(cb_pace)
-                ),
-                Lang::En => format!(
-                    "Centre-backs slower than the rest of the team ({} vs {sq_pace:.1}): keep the line contained.",
-                    f1(cb_pace)
-                ),
-            },
-        );
-    } else if cb_pace.is_some_and(|v| v >= 13.5) && loe_v == 2 {
-        set(
-            "dline",
-            3,
-            match lang {
-                Lang::Pt => format!(
-                    "Centrais rápidos ({}) e pressão alta: linha subida.",
-                    f1(cb_pace)
-                ),
-                Lang::En => format!(
-                    "Quick centre-backs ({}) and a high press: a high line.",
-                    f1(cb_pace)
-                ),
-            },
-        );
-    } else {
-        set(
-            "dline",
-            [1, 2, 3][loe_v.min(2)],
-            l(
-                lang,
-                "Linha alinhada com a altura da pressão.",
-                "The line matches the height of the press.",
-            )
-            .to_string(),
-        );
-    }
-
-    if press.is_some_and(|v| v >= 14.0) {
-        set(
-            "trigger",
-            3,
-            match lang {
-                Lang::Pt => format!("Muita energia no XI ({}).", f1(press)),
-                Lang::En => format!("Plenty of energy in the XI ({}).", f1(press)),
-            },
-        );
-    } else if press.is_some_and(|v| v <= 10.5) {
-        set(
-            "trigger",
-            1,
-            match lang {
-                Lang::Pt => format!("Pouca energia ({}): pressiona menos.", f1(press)),
-                Lang::En => format!("Little energy ({}): press less.", f1(press)),
-            },
-        );
-    } else {
-        keep(
-            "trigger",
-            l(lang, "Pressão normal.", "Normal pressing.").to_string(),
-        );
-    }
-
-    let shapes_close = shape_gap(t) <= SHAPE_GAP_COUNTER_PRESS_MAX;
-    if press.is_some_and(|v| v >= 13.0) && exp.press_bias() >= 0.0 && !shapes_close {
-        set(
-            "def_trans",
-            1,
-            l(
-                lang,
-                "Energia para pressionar, mas as formas com e sem bola ficam longe: counter-press chegaria tarde.",
-                "Energy to press, but the in- and out-of-possession shapes are far apart: a counter-press would arrive late.",
-            )
-            .to_string(),
-        );
-    } else if press.is_some_and(|v| v >= 13.0) && exp.press_bias() >= 0.0 {
-        set(
-            "def_trans",
-            2,
-            l(
-                lang,
-                "Recupera a bola logo após a perda.",
-                "Win the ball back straight after losing it.",
-            )
-            .to_string(),
-        );
-    } else if exp.press_bias() < 0.0 || press.is_some_and(|v| v <= 10.5) {
-        set(
-            "def_trans",
-            0,
-            l(
-                lang,
-                "Reagrupa primeiro: protege a organização.",
-                "Regroup first: protect the shape.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "def_trans",
-            l(
-                lang,
-                "Reacção equilibrada à perda.",
-                "A balanced reaction to losing the ball.",
-            )
-            .to_string(),
-        );
-    }
-
-    if def_t.is_some_and(|v| v >= 14.0) {
-        set(
-            "tackling",
-            2,
-            match lang {
-                Lang::Pt => format!("Defesas fortes no desarme ({}).", f1(def_t)),
-                Lang::En => format!("Defenders strong in the tackle ({}).", f1(def_t)),
-            },
-        );
-    } else if def_t.is_some_and(|v| v <= 10.5) {
-        set(
-            "tackling",
-            0,
-            match lang {
-                Lang::Pt => format!("Desarme fraco ({}): evita faltas.", f1(def_t)),
-                Lang::En => format!("Weak tackling ({}): avoid fouls.", f1(def_t)),
-            },
-        );
-    } else {
-        keep(
-            "tackling",
-            l(lang, "Desarme normal.", "Normal tackling.").to_string(),
-        );
-    }
-
-    let fb_agg = avg_players(&fb, &[Attr::Acc, Attr::Tck, Attr::Agg]);
-    let dm_mc = grp(&[PosGroup::Dm, PosGroup::Mc]);
-    let md_def = avg_players(&dm_mc, &[Attr::Tck, Attr::Pos, Attr::Ant]);
-    match (fb_agg, md_def) {
-        (Some(fa), Some(md)) if fa - md >= 1.0 => set(
-            "press_trap",
-            2,
-            match lang {
-                Lang::Pt => format!(
-                    "Laterais agressivos ({}): força o jogo para fora.",
-                    f1(fb_agg)
-                ),
-                Lang::En => format!("Aggressive full-backs ({}): force play wide.", f1(fb_agg)),
-            },
-        ),
-        (Some(fa), Some(md)) if md - fa >= 1.0 => set(
-            "press_trap",
-            0,
-            match lang {
-                Lang::Pt => format!(
-                    "Meio-campo forte a defender ({}): força o jogo para dentro.",
-                    f1(md_def)
-                ),
-                Lang::En => format!(
-                    "A midfield strong defensively ({}): force play inside.",
-                    f1(md_def)
-                ),
-            },
-        ),
-        _ => keep(
-            "press_trap",
-            l(lang, "Sem armadilha específica.", "No specific trap.").to_string(),
-        ),
-    }
-
-    if loe_v == 2 {
-        set(
-            "short_gk",
-            1,
-            l(
-                lang,
-                "Pressão alta: não deixes o GR adversário sair curto.",
-                "High press: do not let the opposing keeper play short.",
-            )
-            .to_string(),
-        );
-    } else {
-        keep(
-            "short_gk",
-            l(
-                lang,
-                "Deixa o adversário sair curto.",
-                "Let the opponent play out short.",
-            )
-            .to_string(),
-        );
-    }
-
-    keep(
-        "dl_behaviour",
-        l(
-            lang,
-            "Comportamento normal da linha.",
-            "Normal line behaviour.",
-        )
-        .to_string(),
-    );
-
-    if cb_air.is_some_and(|v| v >= 14.0) {
-        set(
-            "cross_eng",
-            0,
-            match lang {
-                Lang::Pt => format!(
-                    "Centrais dominantes no ar ({}): deixa-os cruzar.",
-                    f1(cb_air)
-                ),
-                Lang::En => format!(
-                    "Centre-backs dominant in the air ({}): let them cross.",
-                    f1(cb_air)
-                ),
-            },
-        );
-    } else if cb_air.is_some_and(|v| v <= 11.5) {
-        set(
-            "cross_eng",
-            2,
-            match lang {
-                Lang::Pt => format!(
-                    "Centrais fracos no ar ({}): impede os cruzamentos.",
-                    f1(cb_air)
-                ),
-                Lang::En => format!(
-                    "Centre-backs weak in the air ({}): stop the crosses.",
-                    f1(cb_air)
-                ),
-            },
-        );
-    } else {
-        keep(
-            "cross_eng",
-            l(
-                lang,
-                "Cruzamentos adversários sem tratamento especial.",
-                "No special treatment for opposition crosses.",
-            )
-            .to_string(),
-        );
-    }
-
-    // ---- Role-TI coherence reconciliation
-    let ti_get = |k: &str| -> usize {
-        ti.borrow()
-            .get(k)
-            .copied()
-            .unwrap_or_else(|| ti_by_key(k).map(|d| d.def).unwrap_or(0))
-    };
-    let has_nn = xi
-        .iter()
-        .any(|x| x.ip.is_some_and(|r| matches!(r.id, "nngk" | "nncb")));
-    if ti_get("buildup") == 0 && has_nn {
-        set(
-            "buildup",
-            1,
-            l(
-                lang,
-                "GR/central sem jogo curto: construção equilibrada em vez de forçar por trás.",
-                "Keeper/centre-back avoids short play: balanced build-up instead of forcing from the back.",
-            )
-            .to_string(),
-        );
-    }
-    let has_bp = xi
-        .iter()
-        .any(|x| x.ip.is_some_and(|r| matches!(r.id, "bpgk" | "dlp")));
-    if ti_get("buildup") == 2 && has_bp && build_q.unwrap_or(0.0) >= 11.0 {
-        set(
-            "buildup",
-            1,
-            l(
-                lang,
-                "Construtores recuados (BPGK/DLP): construção equilibrada para não os saltar.",
-                "Deep ball-players (BPGK/DLP): balanced build-up so they are not bypassed.",
-            )
-            .to_string(),
-        );
-    }
-    let has_nngk = xi
-        .iter()
-        .any(|x| x.a.group == PosGroup::Gk && x.ip.is_some_and(|r| r.id == "nngk"));
-    if ti_get("goal_kicks") == 0 && has_nngk {
-        set(
-            "goal_kicks",
-            1,
-            l(
-                lang,
-                "No-Nonsense GK na baliza: pontapés de baliza mistos em vez de curtos.",
-                "No-Nonsense GK in goal: mixed goal kicks instead of short.",
-            )
-            .to_string(),
-        );
-    }
-    if ti_get("def_trans") == 2 && ment <= Mentality::Cautious {
-        let (v, why) = if exp.press_bias() < 0.0 {
-            (
-                0,
-                l(
-                    lang,
-                    "Mentalidade cautelosa: reagrupar na perda em vez de counter-press.",
-                    "Cautious mentality: regroup on turnover instead of counter-pressing.",
-                ),
-            )
-        } else {
-            (
-                1,
-                l(
-                    lang,
-                    "Mentalidade cautelosa: reacção equilibrada na perda em vez de counter-press.",
-                    "Cautious mentality: balanced reaction on turnover instead of counter-pressing.",
-                ),
-            )
-        };
-        set("def_trans", v, why.to_string());
-    }
-    if ti_get("loe") == 2 && ti_get("dline") < 2 {
-        if cb_pace.is_some_and(|v| v > 10.5) {
-            set(
-                "dline",
-                2,
-                l(
-                    lang,
-                    "Pressão alta exige linha padrão para evitar espaço excessivo entre sectores.",
-                    "High press requires a standard line to avoid an excessive gap between units.",
-                )
-                .to_string(),
-            );
-        } else {
-            set(
-                "loe",
-                1,
-                l(
-                    lang,
-                    "Centrais lentos protegem a profundidade: bloco médio para manter as linhas juntas.",
-                    "Slow centre-backs protect the depth: mid block to keep the lines compact.",
-                )
-                .to_string(),
-            );
-            if ti_get("short_gk") == 1 {
-                set(
-                    "short_gk",
-                    0,
-                    l(
-                        lang,
-                        "Bloco médio: deixa o adversário sair curto.",
-                        "Mid block: let the opponent play out short.",
-                    )
-                    .to_string(),
-                );
-            }
-        }
-    }
-
-    if ti_get("att_trans") == 2 && att_pace.unwrap_or(0.0) < 12.5 {
-        set(
-            "att_trans",
-            1,
-            l(
-                lang,
-                "Sem velocidade suficiente na frente para contra-atacar sempre: transição equilibrada.",
-                "Not enough pace up front to always counter-attack: balanced transition.",
-            )
-            .to_string(),
-        );
-    }
-
-    // Keep tactical complexity within the XI's tactical IQ cap (matching audit.rs)
-    let xi_ps: Vec<&Player> = xi.iter().map(|x| x.p).collect();
-    if xi_ps.len() >= 8 {
-        let iq = avg_players(
-            &xi_ps,
-            &[
-                Attr::Dec,
-                Attr::Ant,
-                Attr::Tea,
-                Attr::Pos,
-                Attr::Otb,
-                Attr::Cnt,
-            ],
-        );
-        let cap = match iq {
-            Some(v) if v < 10.0 => 6.0_f32,
-            Some(v) if v < 12.0 => 9.0_f32,
-            Some(v) if v < 14.0 => 12.0_f32,
-            Some(_) => 16.0_f32,
-            None => 6.0_f32,
-        };
-        let mut probe = t.clone();
-        probe.ment = ment;
-        probe.ti = ti.borrow().clone();
-        if complexity_of(&probe, lang).cx > cap {
-            const TRIM_ORDER: &[&str] = &[
-                "timewaste",
-                "gk_speed",
-                "gk_target",
-                "set_pieces",
-                "patience",
-                "support_runs",
-                "dribbling",
-                "long_shots",
-                "creative",
-                "reception",
-                "progress",
-                "width",
-                "cross_eng",
-                "tempo",
-                "goal_kicks",
-                "tackling",
-                "press_trap",
-            ];
-            for &k in TRIM_ORDER {
-                if complexity_of(&probe, lang).cx <= cap {
-                    break;
-                }
-                if probe.ti.remove(k).is_some() {
-                    if let Some(d) = ti_by_key(k) {
-                        set(
-                            k,
-                            d.def,
-                            l(
-                                lang,
-                                "Mantida neutra para não ultrapassar a complexidade que este XI aguenta.",
-                                "Kept neutral so tactical complexity stays within what this XI can handle.",
-                            )
-                            .to_string(),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    GeneratedTis {
-        ti: ti.into_inner(),
-        reasons: reasons.into_inner(),
-        ment,
-        ment_why,
-    }
-}
-
-// ============================================================================
-// Conservative Limitation- & Need-Aware Player Instructions
-// ============================================================================
-
-fn assign_limitation_pis(t: &mut Tactic, players: &[Player]) {
-    for s in &mut t.slots {
-        s.pis.clear();
-    }
-    let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
-    let sq_base = squad_baseline(players);
-    let loe = ti_val(t, "loe");
-    let trigger = ti_val(t, "trigger");
-
-    struct SlotInfo<'a> {
-        idx: usize,
-        p: &'a Player,
-        a: SlotMeta,
-        ip: &'static Role,
-        oop: &'static Role,
-    }
-    let infos: Vec<SlotInfo<'_>> = t
-        .slots
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, s)| {
-            let p = s.pid.as_deref().and_then(|id| pm.get(id).copied())?;
-            let a = slot_info(&t.ip_form, &s.ip_code)?;
-            let ip = role_by_id(&s.ip)?;
-            let oop = role_by_id(&s.oop)?;
-            Some(SlotInfo { idx, p, a, ip, oop })
-        })
-        .collect();
-
-    let mut total_pis = 0usize;
-    let try_add = |slots: &mut [crate::types::SlotAssignment],
-                   idx: usize,
-                   group: PosGroup,
-                   pi: &str,
-                   total: &mut usize|
-     -> bool {
-        if *total >= 6 || slots[idx].pis.len() >= 2 || !pi_allowed(pi, group) {
-            return false;
-        }
-        let existing = &slots[idx].pis;
-        if existing.iter().any(|e| e == pi) {
-            return false;
-        }
-        let conflicts = pi_conflicts(pi);
-        if existing.iter().any(|e| conflicts.contains(&e.as_str())) {
-            return false;
-        }
-        slots[idx].pis.push(pi.to_string());
-        *total += 1;
-        true
-    };
-
-    // 1. "Hold position": rest-defence shortage (< 3 outfield Rd/ToCb) or slow Dm/DLr/WbLr
-    let rd_count = infos
-        .iter()
-        .filter(|x| {
-            x.a.group != PosGroup::Gk
-                && (x.ip.has_tag(RoleTag::Rd) || x.ip.has_tag(RoleTag::ToCb))
-        })
-        .count();
-    if rd_count < 3 {
-        let holder = infos
-            .iter()
-            .filter(|x| {
-                matches!(
-                    x.a.group,
-                    PosGroup::Dm | PosGroup::Mc | PosGroup::DLr | PosGroup::WbLr
-                ) && !x.ip.has_tag(RoleTag::Adv)
-                    && !x.ip.has_tag(RoleTag::Rd)
-                    && !x.ip.has_tag(RoleTag::ToCb)
-            })
-            .min_by(|a, b| a.a.y.total_cmp(&b.a.y))
-            .or_else(|| {
-                infos
-                    .iter()
-                    .filter(|x| {
-                        matches!(
-                            x.a.group,
-                            PosGroup::Dm | PosGroup::Mc | PosGroup::DLr | PosGroup::WbLr
-                        ) && !x.ip.has_tag(RoleTag::Adv)
-                    })
-                    .min_by(|a, b| a.a.y.total_cmp(&b.a.y))
-            });
-        if let Some(h) = holder {
-            try_add(&mut t.slots, h.idx, h.a.group, "Hold position", &mut total_pis);
-        }
-    }
-    for x in &infos {
-        if matches!(x.a.group, PosGroup::Dm | PosGroup::DLr | PosGroup::WbLr)
-            && !x.ip.has_tag(RoleTag::Adv)
-            && !x.ip.has_tag(RoleTag::Run)
-        {
-            if let (Some(pac), Some(acc)) = (x.p.attr(Attr::Pac), x.p.attr(Attr::Acc)) {
-                if (pac + acc) as f64 <= 19.0 {
-                    try_add(&mut t.slots, x.idx, x.a.group, "Hold position", &mut total_pis);
-                }
-            }
-        }
-    }
-
-    // 2. "Stay wider": flank with 0 RoleTag::W IP roles
-    let wide_side = |a: &SlotMeta| -> Side {
-        if a.side != Side::C {
-            a.side
-        } else if a.x < 50.0 {
-            Side::L
-        } else {
-            Side::R
-        }
-    };
-    for side in [Side::L, Side::R] {
-        let has_w = infos
-            .iter()
-            .any(|x| x.ip.has_tag(RoleTag::W) && wide_side(&x.a) == side);
-        if !has_w {
-            let cand = infos
-                .iter()
-                .filter(|x| {
-                    x.a.side == side
-                        && matches!(
-                            x.a.group,
-                            PosGroup::DLr | PosGroup::WbLr | PosGroup::MLr | PosGroup::AmLr
-                        )
-                })
-                .max_by(|a, b| {
-                    let a_non_in = !a.ip.has_tag(RoleTag::In);
-                    let b_non_in = !b.ip.has_tag(RoleTag::In);
-                    a_non_in
-                        .cmp(&b_non_in)
-                        .then_with(|| a.a.y.total_cmp(&b.a.y))
-                });
-            if let Some(c) = cand {
-                try_add(&mut t.slots, c.idx, c.a.group, "Stay wider", &mut total_pis);
-            }
-        }
-    }
-
-    // 3. "Cross from byline" / "Cross from deep": aerial target ST + quality wide crosser
-    let st_ps: Vec<&Player> = infos
-        .iter()
-        .filter(|x| x.a.group == PosGroup::St)
-        .map(|x| x.p)
-        .collect();
-    let st_air = avg_players(&st_ps, &[Attr::Hea, Attr::Jum, Attr::Str]);
-    let has_aerial_st = st_air.is_some_and(|v| v >= 12.5)
-        || infos
-            .iter()
-            .any(|x| x.a.group == PosGroup::St && x.ip.has_tag(RoleTag::Air));
-    if has_aerial_st {
-        for x in &infos {
-            if matches!(
-                x.a.group,
-                PosGroup::DLr | PosGroup::WbLr | PosGroup::MLr | PosGroup::AmLr
-            ) {
-                if let Some(cro) = x.p.attr(Attr::Cro) {
-                    if (cro as f64) >= 12.0 && (cro as f64) >= sq_base + 1.5 {
-                        let pace =
-                            (x.p.attr(Attr::Pac).unwrap_or(0.0) + x.p.attr(Attr::Acc).unwrap_or(0.0))
-                                as f64;
-                        let pi = if pace >= 25.0 {
-                            "Cross from byline"
-                        } else {
-                            "Cross from deep"
-                        };
-                        try_add(&mut t.slots, x.idx, x.a.group, pi, &mut total_pis);
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. "Move into channels": target/drop ST paired with quicker non-target ST
-    let has_target_st = infos.iter().any(|x| {
-        x.a.group == PosGroup::St && (x.ip.has_tag(RoleTag::Air) || x.ip.has_tag(RoleTag::Drop))
-    });
-    if has_target_st {
-        for x in &infos {
-            if x.a.group == PosGroup::St
-                && !x.ip.has_tag(RoleTag::Air)
-                && !x.ip.has_tag(RoleTag::Drop)
-            {
-                let pace =
-                    (x.p.attr(Attr::Pac).unwrap_or(0.0) + x.p.attr(Attr::Acc).unwrap_or(0.0)) as f64;
-                if pace >= 23.0 {
-                    try_add(
-                        &mut t.slots,
-                        x.idx,
-                        x.a.group,
-                        "Move into channels",
-                        &mut total_pis,
-                    );
-                }
-            }
-        }
-    }
-
-    // 5. "Take fewer risks": deep/defensive non-creator starter weak in Passing & Composure
-    for x in &infos {
-        if matches!(
-            x.a.group,
-            PosGroup::Dc | PosGroup::Dm | PosGroup::DLr | PosGroup::WbLr
-        ) && !x.ip.has_tag(RoleTag::Cr)
-            && !x.ip.has_tag(RoleTag::Adv)
-        {
-            if let (Some(pas), Some(cmp)) = (x.p.attr(Attr::Pas), x.p.attr(Attr::Cmp)) {
-                let pc = (pas as f64 + cmp as f64) / 2.0;
-                if pc <= 9.0 && pc <= sq_base - 1.0 {
-                    try_add(
-                        &mut t.slots,
-                        x.idx,
-                        x.a.group,
-                        "Take fewer risks",
-                        &mut total_pis,
-                    );
-                }
-            }
-        }
-    }
-
-    // 6. "Press less": high/standard press + low-stamina non-GK/non-DC starter without Hp
-    if loe >= 1 || trigger >= 2 {
-        for x in &infos {
-            if !matches!(x.a.group, PosGroup::Gk | PosGroup::Dc)
-                && !x.oop.has_tag(RoleTag::Hp)
-                && !x.ip.has_tag(RoleTag::Hp)
-            {
-                if let Some(sta) = x.p.attr(Attr::Sta) {
-                    if (sta as f64) <= 8.5 && (sta as f64) <= sq_base - 1.5 {
-                        try_add(&mut t.slots, x.idx, x.a.group, "Press less", &mut total_pis);
-                    }
-                }
-            }
-        }
-    }
 }
 
 // ============================================================================

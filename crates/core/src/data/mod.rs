@@ -9,6 +9,7 @@ pub mod roles;
 pub mod setpiece_routines;
 pub mod sources;
 pub mod tactics_data;
+pub mod tested;
 
 pub use me_weights::{me_weights_for, Curve, MeWeight};
 pub use pi_rules::{
@@ -70,8 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn formations_17_by_11_slots_with_gk() {
-        assert_eq!(FORMATIONS.len(), 17);
+    fn formations_24_by_11_slots_with_gk() {
+        assert_eq!(FORMATIONS.len(), 24);
         for f in &FORMATIONS {
             assert_eq!(f.slots.len(), 11, "formation {} must have 11 slots", f.name);
             let codes: HashSet<&str> = f.slots.iter().map(|s| s.code).collect();
