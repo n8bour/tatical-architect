@@ -875,31 +875,21 @@ pub fn infer_game_date(players: &[ScoutPlayer]) -> Option<String> {
     Some(format!("{first}-01-15"))
 }
 
-/// Convert `YYYY-MM-DD` to days since Unix epoch (Howard Hinnant's algorithm).
-fn days_from_iso(s: &str) -> Option<i64> {
+/// Year, month and day of a `YYYY-MM-DD` date.
+fn ymd(s: &str) -> Option<(i32, i32, i32)> {
     if !is_iso_date_prefix(s) {
         return None;
     }
-    let y: i64 = s[0..4].parse().ok()?;
-    let m: i64 = s[5..7].parse().ok()?;
-    let d: i64 = s[8..10].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y_adj = y - if m <= 2 { 1 } else { 0 };
-    let era = y_adj.div_euclid(400);
-    let yoe = y_adj.rem_euclid(400) as u64;
-    let m_adj = (m + if m > 2 { -3 } else { 9 }) as u64;
-    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + (doe as i64) - 719_468)
+    let (y, m, d) = (s[0..4].parse().ok()?, s[5..7].parse().ok()?, s[8..10].parse().ok()?);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
 }
 
-/// Approximate months between `from_iso` and `date_iso`.
-pub fn months_until(date_iso: &str, from_iso: &str) -> Option<f64> {
-    let a = days_from_iso(from_iso)?;
-    let b = days_from_iso(date_iso)?;
-    Some((b - a) as f64 / 30.44)
+/// Whole calendar months from `from_iso` to `date_iso`; negative once `date_iso` has passed.
+/// Late December to 30 June is 6, so half-season contracts count as "within 6 months".
+pub fn months_until(date_iso: &str, from_iso: &str) -> Option<i32> {
+    let (fy, fm, fd) = ymd(from_iso)?;
+    let (ty, tm, td) = ymd(date_iso)?;
+    Some((ty - fy) * 12 + (tm - fm) - i32::from(td < fd))
 }
 
 // ============================================================================
@@ -1086,7 +1076,7 @@ pub fn join_likelihood(
     }
     if let Some(from) = ctx.date {
         if let Some(m) = months_until(&p.end, from) {
-            if m <= 6.0 {
+            if m <= 6 {
                 s += 10.0;
                 why.push(
                     l(
@@ -1096,7 +1086,7 @@ pub fn join_likelihood(
                     )
                     .to_string(),
                 );
-            } else if m <= 12.0 {
+            } else if m <= 12 {
                 s += 6.0;
                 why.push(
                     l(
@@ -1369,7 +1359,7 @@ pub fn scout_filter(
             let Some(m) = months_until(&p.end, from) else {
                 continue;
             };
-            if m > end_m as f64 || m < -1.0 {
+            if i64::from(m) > i64::from(end_m) || m < -1 {
                 continue;
             }
         }
@@ -1628,7 +1618,6 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             filter: ScoutFilter {
                 end_months: Some(6),
                 ca_min: Some(xi_ca.saturating_sub(15).max(60)),
-                age_max: Some(32),
                 sort: ScoutSort::Ca,
                 ..d()
             },

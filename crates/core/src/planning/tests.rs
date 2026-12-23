@@ -559,7 +559,7 @@
                     assert!(res
                         .iter()
                         .all(|m| months_until(&db.players[m.index].end, &date)
-                            .is_some_and(|v| v <= 6.0)));
+                            .is_some_and(|v| v <= 6)));
                 }
                 "free" => {
                     assert!(!res.is_empty());
@@ -1235,6 +1235,41 @@
         db.players[1].attrs = [0; Attr::COUNT];
         let sim = similar_players(&db, 0, 5);
         assert_eq!(sim.iter().map(|s| s.index).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn expiring_preset_keeps_season_end_contracts_and_veterans() {
+        // (contract end, age, expected with the game on 2027-12-26)
+        let cases = [
+            ("2027-12-31", 25, true),
+            ("2028-06-30", 25, true), // 187 days away
+            ("2028-06-30", 35, true),
+            ("2028-07-31", 25, false),
+            ("2027-11-20", 25, false), // expired over a month ago
+            ("", 25, false),
+        ];
+        let mut db = parse_scout_db(&gen_scout_db_csv(cases.len(), 42), Lang::En, |_, _| {}).unwrap();
+        for (p, (end, age, _)) in db.players.iter_mut().zip(cases) {
+            p.end = end.into();
+            p.age = Some(age);
+            p.ca = Some(150);
+        }
+        let ctx = ScoutContext {
+            date: Some("2027-12-26"),
+            xi_ca: 120,
+            ..ScoutContext::default()
+        };
+        let preset = scout_presets(&ctx, Lang::En)
+            .into_iter()
+            .find(|p| p.key == "expiring")
+            .unwrap();
+        let found: HashSet<usize> = scout_filter(&db, &preset.filter, &ctx, Lang::En)
+            .iter()
+            .map(|m| m.index)
+            .collect();
+        for (i, (end, age, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(found.contains(&i), expected, "end {end:?}, age {age}");
+        }
     }
 
     #[test]
