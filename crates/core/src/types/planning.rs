@@ -657,7 +657,7 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 4;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 5;
 
 /// The user's club's budgets in the latest month the save keeps for it, as stored (the game can
 /// display them in another currency). Weekly amounts are per week.
@@ -683,11 +683,47 @@ impl ClubBudget {
     }
 }
 
+/// An open bid for one of the user's players, in the save's currency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaleOffer {
+    /// `ScoutPlayer::uid`.
+    pub player_uid: String,
+    pub buyer_uid: String,
+    pub buyer: String,
+    pub fee: i64,
+    /// Total of every instalment.
+    pub instalments: i64,
+    /// Payments that depend on appearances.
+    pub conditional: i64,
+    /// Sell-on clause in percent; 0 when there is none.
+    pub sell_on: u8,
+    /// The fee is agreed and he is discussing his contract.
+    pub agreed: bool,
+}
+
+/// A sell-on clause of a player sold (or about to be) by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SellOnWatch {
+    /// FM unique id of the player, else his save id.
+    pub player: String,
+    pub name: String,
+    pub seller_uid: String,
+    pub buyer_uid: String,
+    pub buyer: String,
+    pub percent: u8,
+    /// Game date he was first seen at the buyer; `None` until then.
+    pub joined: Option<String>,
+    /// Game date of the newest save that updated this clause.
+    pub seen: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutDb {
     pub players: Vec<ScoutPlayer>,
     /// `None` when the save export has no budget for the user's club.
     pub club_budget: Option<ClubBudget>,
+    /// Open bids for the user's players.
+    pub offers: Vec<SaleOffer>,
     pub nations: HashMap<i32, String>,
     pub date: Option<String>,
     pub date_guess: bool,

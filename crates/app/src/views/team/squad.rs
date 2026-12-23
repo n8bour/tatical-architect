@@ -251,7 +251,7 @@ pub fn render_team_squad(
                                 }
                                 this.team_ui.selected_player_id = None;
                                 this.team_ui.sell_only = false;
-                                this.scout_ui.signings = None;
+                                this.scout_ui.club_changed();
                                 this.scout_ui.invalidate_cache();
                                 sync_animated_pitch(this, cx);
                                 this.state.persist();

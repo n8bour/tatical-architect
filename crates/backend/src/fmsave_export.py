@@ -1,7 +1,7 @@
 import csv, datetime, itertools, json, sys, fmsave
 from fmsave import Nation, Player, export
 
-save_path, db_out, nat_out, info_out, squad_out, cols_arg, clauses_out, budget_out = sys.argv[1:9]
+save_path, db_out, nat_out, info_out, squad_out, cols_arg, clauses_out, budget_out, offers_out = sys.argv[1:10]
 req_cols = [c.strip() for c in cols_arg.split(",") if c.strip()]
 
 with fmsave.open(save_path) as s:
@@ -20,6 +20,11 @@ with fmsave.open(save_path) as s:
         budget_month = max(months, key=lambda m: m.month, default=None)
     except Exception:
         budget_month = None
+    # Open bids for the managed club's players (fmsave marks these fields as unconfirmed).
+    try:
+        offers = [o for o in s.transfer_offers() if o.seller_club_uid in managed_uids]
+    except Exception:
+        offers = []
     info = s.info
 
 all_p_cols = list(export.column_names(Player))
@@ -137,6 +142,18 @@ with open(budget_out, "w", encoding="utf-8", newline="") as f:
     if budget_month and budget_month.month is not None:
         m = budget_month
         w.writerow([m.club_uid, _fmt_cell(m.month), m.transfer_budget_remaining, m.wage_budget_weekly, m.wage_payroll_weekly])
+
+with open(offers_out, "w", encoding="utf-8", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["player_uid", "buyer_uid", "buyer", "fee", "instalments", "conditional", "sell_on", "status"])
+    for o in offers:
+        conditional = [*(o.appearance_fees or ()), *(o.international_appearance_fees or ())]
+        w.writerow([
+            o.player_uid, _fmt_cell(o.buyer_club_uid), _fmt_cell(o.buyer_club_name), o.fee,
+            sum(i.fee or 0 for i in o.installment_fees or ()),
+            sum(c.fee or 0 for c in conditional),
+            o.next_sale_profit_percent or 0, _fmt_cell(o.status),
+        ])
 
 info_obj = {
     "fmsave_version": getattr(fmsave, "__version__", ""),

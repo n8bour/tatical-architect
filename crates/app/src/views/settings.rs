@@ -91,7 +91,7 @@ impl SettingsInputs {
                 let val = entity.read(cx).value().to_string();
                 if this.state.my_club != val {
                     this.state.my_club = val;
-                    this.scout_ui.signings = None;
+                    this.scout_ui.club_changed();
                     this.scout_ui.invalidate_cache();
                     this.state.persist();
                     cx.notify();
@@ -925,7 +925,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                         this.settings_inputs.sync_from_state(this, window, cx);
                                         this.training_ui.live_te = None;
                                         this.team_ui.clear_opponent_ui();
-                                        this.scout_ui.signings = None;
+                                        this.scout_ui.club_changed();
                                         this.scout_ui.invalidate_cache();
                                         sync_animated_pitch(this, cx);
                                         this.state.set_toast(msg, ToastKind::Success);

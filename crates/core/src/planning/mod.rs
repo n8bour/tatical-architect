@@ -6,6 +6,8 @@ pub mod instructions;
 pub mod match_plan;
 pub mod opponent_variants;
 pub mod release_clause;
+pub mod sale_offers;
+pub mod sale_plan;
 pub mod scout_similar;
 pub mod sell_peak;
 pub mod scouting;
@@ -34,6 +36,11 @@ pub use opponent_variants::{
     opponent_formations, opponent_tweaks, opponent_variants, OpponentFormation, OpponentTweak,
     OpponentVariant,
 };
+pub use sale_offers::{
+    parse_sale_offers, sale_plan, sell_on_state, track_sell_ons, OfferReview, OfferVerdict, SalePlan,
+    SellOnState,
+};
+pub use sale_plan::{Buyer, SaleAdvice, SaleEntry, SaleReason};
 pub use sell_peak::{sell_signal, PeakKind, SellLevel, SellReason, SellSignal};
 pub use signings::{
     build_signings, parse_club_budget, Signing, SigningsPackage, SigningsRequest, SLOT_CAP,

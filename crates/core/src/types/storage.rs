@@ -32,6 +32,7 @@ pub struct PersistedState {
     pub shortlist: Vec<ShortlistEntry>,
     pub sq_mode: Option<String>,
     pub match_plan: MatchPlan,
+    pub sell_ons: Vec<SellOnWatch>,
 }
 
 /// Legacy `.fm27tb.json` import/export envelope.

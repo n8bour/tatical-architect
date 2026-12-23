@@ -12,6 +12,7 @@ use crate::types::{
     SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
 use super::snapshots::growth;
+use super::training::ymd_to_days;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -716,6 +717,7 @@ pub fn parse_scout_db(
     Ok(ScoutDb {
         players,
         club_budget: None,
+        offers: Vec::new(),
         nations: HashMap::new(),
         date: None,
         date_guess: false,
@@ -882,6 +884,12 @@ fn ymd(s: &str) -> Option<(i32, i32, i32)> {
     }
     let (y, m, d) = (s[0..4].parse().ok()?, s[5..7].parse().ok()?, s[8..10].parse().ok()?);
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
+}
+
+/// Days since the epoch of a `YYYY-MM-DD` date.
+pub(super) fn date_to_days(s: &str) -> Option<i64> {
+    let (y, m, d) = ymd(s)?;
+    Some(ymd_to_days(y, m as u32, d as u32))
 }
 
 /// Whole calendar months from `from_iso` to `date_iso`; negative once `date_iso` has passed.
