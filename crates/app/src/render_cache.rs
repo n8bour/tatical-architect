@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use ta_core::engine::audit::audit_tactic;
 use ta_core::engine::synergy::synergy_report;
-use ta_core::planning::{best_roles, optimize_training};
+use ta_core::planning::{best_roles, opponent_formations, optimize_training, OpponentFormation};
 use ta_core::types::{
-    AuditReport, FitMode, Lang, LiveTacticalEffectiveness, OptimizedTrainingPlan, Phase, Player,
-    PosGroup, Role, ScheduleMode, SynergyReport, Tactic,
+    AuditReport, FitMode, Lang, LiveTacticalEffectiveness, OpponentReport, OptimizedTrainingPlan,
+    Phase, Player, PosGroup, Role, ScheduleMode, SynergyReport, Tactic,
 };
 
 type RoleList = Vec<(PosGroup, &'static Role, u8)>;
@@ -41,6 +41,15 @@ struct TrainingEntry {
     plan: Rc<OptimizedTrainingPlan>,
 }
 
+struct FormationsEntry {
+    tactic: Tactic,
+    squad: Vec<Player>,
+    opponent: OpponentReport,
+    fit_mode: FitMode,
+    lang: Lang,
+    formations: Rc<Vec<OpponentFormation>>,
+}
+
 struct SquadRolesEntry {
     squad: Vec<Player>,
     fit_mode: FitMode,
@@ -54,6 +63,7 @@ pub struct RenderCache {
     synergy: RefCell<Option<SynergyEntry>>,
     training: RefCell<Option<TrainingEntry>>,
     squad_roles: RefCell<Option<SquadRolesEntry>>,
+    formations: RefCell<Option<FormationsEntry>>,
 }
 
 impl RenderCache {
@@ -144,6 +154,36 @@ impl RenderCache {
             plan: Rc::clone(&plan),
         });
         (audit, plan)
+    }
+
+    pub fn opponent_formations(
+        &self,
+        tactic: &Tactic,
+        squad: &[Player],
+        opponent: &OpponentReport,
+        fit_mode: FitMode,
+        lang: Lang,
+    ) -> Rc<Vec<OpponentFormation>> {
+        if let Some(e) = self.formations.borrow().as_ref() {
+            if e.fit_mode == fit_mode
+                && e.lang == lang
+                && e.tactic == *tactic
+                && e.opponent == *opponent
+                && e.squad.as_slice() == squad
+            {
+                return Rc::clone(&e.formations);
+            }
+        }
+        let formations = Rc::new(opponent_formations(tactic, squad, opponent, fit_mode, lang));
+        *self.formations.borrow_mut() = Some(FormationsEntry {
+            tactic: tactic.clone(),
+            squad: squad.to_vec(),
+            opponent: opponent.clone(),
+            fit_mode,
+            lang,
+            formations: Rc::clone(&formations),
+        });
+        formations
     }
 
     /// Returns cached top-3 `(IP, OOP)` roles for every player in `squad`.

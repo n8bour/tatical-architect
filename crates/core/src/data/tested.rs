@@ -50,6 +50,14 @@ pub struct TestedTi {
     pub en: &'static str,
 }
 
+/// Instructions that cost points on their own in tests. Opponent advice never suggests them.
+pub fn costs_points(key: &str, opt: usize) -> bool {
+    matches!(
+        (key, opt),
+        ("patience", 2) | ("passing", 0) | ("dribbling", 0) | ("press_trap", 2)
+    )
+}
+
 /// Lean shape-independent core shared by the best tested FM27 tactics. Shape- and squad-dependent
 /// instructions (passing, width, crossing, build-up, inviting crosses) are chosen in
 /// `planning::instructions`. Instructions left out on purpose cost points when tested alone:

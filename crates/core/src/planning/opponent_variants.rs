@@ -11,7 +11,9 @@ use crate::data::{
 use crate::engine::hungarian::{auto_pick_xi, retarget_tactic};
 use crate::engine::scoring::{slot_score, FitMode};
 use crate::planning::gameplans::game_plan;
-use crate::planning::generator::{changed_familiarity_areas, formation_pairs, pair_cost};
+use crate::planning::generator::{
+    changed_familiarity_areas, formation_pairs, oop_role, pair_cost,
+};
 use crate::types::{
     GameStateKind, Lang, Mentality, OpponentReport, OpponentSector, Player, PosGroup, Tactic,
     TacticalTweakDef, TweakMove,
@@ -101,7 +103,16 @@ fn tweak_effect(tw: &TacticalTweakDef, base: &Tactic, lang: Lang) -> Vec<String>
         .collect()
 }
 
-/// Suggests non-clashing FM27 Tactical Tweaks that still change `base` and fit `rep`.
+/// Whether the user's XI can carry out these instructions without going against the match plan.
+fn suits_own_team(rep: &OpponentReport, changes: &BTreeMap<String, usize>) -> bool {
+    changes.iter().all(|(key, &value)| {
+        rep.own.can_do(key, value)
+            && rep.plan.iter().all(|i| i.ti != key.as_str() || i.value == value)
+    })
+}
+
+/// Suggests non-clashing FM27 Tactical Tweaks that still change `base`, fit `rep` and that the
+/// user's own XI can carry out.
 pub fn opponent_tweaks(base: &Tactic, rep: &OpponentReport, lang: Lang) -> Vec<OpponentTweak> {
     let by_key: HashMap<&str, &OpponentSector> = rep.sectors.iter().map(|s| (s.key, s)).collect();
     let them = |k: &str| by_key.get(k).and_then(|s| s.them_val);
@@ -251,7 +262,7 @@ pub fn opponent_tweaks(base: &Tactic, rep: &OpponentReport, lang: Lang) -> Vec<O
         }
         let ti_changes = tweak_ti_changes(tw, base);
         let effect = tweak_effect(tw, base, lang);
-        if ti_changes.is_empty() && effect.is_empty() {
+        if (ti_changes.is_empty() && effect.is_empty()) || !suits_own_team(rep, &ti_changes) {
             continue;
         }
         kept.push(tw);
@@ -453,7 +464,9 @@ fn matchup_for_pair(
     let mut reasons: Vec<(f64, String)> = Vec::new();
 
     // 1. Weak opponent full-backs -> attack with high wingers (AML/AMR) or wing-backs + wingers.
-    if them("fb_def").is_some_and(|v| v <= 11.8) || diff("fb_def").is_some_and(|d| d >= 1.2) {
+    if rep.own.beats_fbs != Some(false)
+        && (them("fb_def").is_some_and(|v| v <= 11.8) || diff("fb_def").is_some_and(|d| d >= 1.2))
+    {
         if ip.wide_att >= 2 {
             pts += 12.0;
             reasons.push((
@@ -490,10 +503,11 @@ fn matchup_for_pair(
         ));
     }
 
-    // 2. Vulnerable centre-backs (slow or weak in the air) -> 2 strikers or ST + AMC.
-    if them("cb_pace").is_some_and(|v| v <= 11.5)
-        || diff("cb_pace").is_some_and(|d| d >= 1.5)
-        || diff("cb_air").is_some_and(|d| d >= 1.5)
+    // 2. Vulnerable centre-backs (slow or weak in the air) -> 2 strikers, ST + wide forwards or ST + AMC.
+    let slow_cbs = them("cb_pace").is_some_and(|v| v <= 11.5)
+        || diff("cb_pace").is_some_and(|d| d >= 1.5);
+    if rep.own.beats_cbs != Some(false)
+        && (slow_cbs || diff("cb_air").is_some_and(|d| d >= 1.5))
     {
         if ip.st >= 2 {
             pts += 12.0;
@@ -503,6 +517,17 @@ fn matchup_for_pair(
                     lang,
                     "Dois avançados para fixar e punir os centrais vulneráveis deles.",
                     "Two strikers pin and punish their vulnerable centre-backs.",
+                )
+                .to_string(),
+            ));
+        } else if slow_cbs && ip.st == 1 && ip.wide_att >= 2 {
+            pts += 10.0;
+            reasons.push((
+                10.0,
+                l(
+                    lang,
+                    "Extremos altos e avançado atacam as costas dos centrais deles, mais lentos.",
+                    "High wide forwards and the striker run in behind their slower centre-backs.",
                 )
                 .to_string(),
             ));
@@ -657,8 +682,39 @@ fn eval_squad_fit(tactic: &Tactic, squad: &[Player], mode: FitMode) -> Option<u8
     (n > 0).then(|| ((sum as f32) / (n as f32)).round() as u8)
 }
 
-/// Recommends up to 3 `(IP → OOP)` formation pairs tailored to the opponent's weaknesses and
-/// the user's squad suitability (always evaluating the user's current shape too).
+/// How far below the current shape's XI fit an alternative may fall.
+const MAX_FIT_LOSS: u8 = 2;
+
+/// Puts the plain defensive role of each position in a shape the user doesn't play yet.
+fn use_plain_oop_roles(t: &mut Tactic) {
+    for s in &mut t.slots {
+        if let Some(m) = slot_info(&t.oop_form, &s.oop_code) {
+            s.oop = oop_role(m.group).to_string();
+        }
+    }
+}
+
+/// Keeps a game-plan version within what the user's team can do: the match plan wins, instructions
+/// the XI can't carry out go back to `base`, and so do specialist defensive roles.
+fn fit_to_own_team(tactic: &mut Tactic, base: &Tactic, rep: &OpponentReport) {
+    for (key, value) in ti_diff_vs(base, tactic) {
+        if !rep.own.can_do(&key, value) {
+            set_ti(tactic, &key, ti_val(base, &key));
+        }
+    }
+    for item in &rep.plan {
+        set_ti(tactic, item.ti, item.value);
+    }
+    for (s, b) in tactic.slots.iter_mut().zip(&base.slots) {
+        let plain = slot_info(&base.oop_form, &b.oop_code).map(|m| oop_role(m.group));
+        if s.oop != b.oop && plain != Some(s.oop.as_str()) {
+            s.oop.clone_from(&b.oop);
+        }
+    }
+}
+
+/// The user's current shape plus up to 2 alternatives, best first. An alternative is only listed
+/// when it beats the current shape here and the user's squad fits it nearly as well.
 pub fn opponent_formations(
     base: &Tactic,
     squad: &[Player],
@@ -687,37 +743,17 @@ pub fn opponent_formations(
         }
     }
 
-    // First pass: rank all pairs by opponent matchup score, keep top 12 + current shape for exact XI fit.
-    let mut prelim: Vec<(&'static str, &'static str, f64, Vec<String>)> = pairs
+    let mut scored: Vec<(f64, OpponentFormation)> = pairs
         .into_iter()
         .map(|(ip, oop)| {
             let (mscore, reasons) = matchup_for_pair(ip, oop, rep, lang);
-            (ip, oop, mscore, reasons)
-        })
-        .collect();
-    prelim.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| (a.0, a.1).cmp(&(b.0, b.1))));
-
-    let mut finalists: Vec<(&'static str, &'static str, f64, Vec<String>)> =
-        Vec::with_capacity(13);
-    for item in prelim.iter().take(12) {
-        finalists.push(item.clone());
-    }
-    if let Some(bp) = base_pair {
-        if !finalists.iter().any(|x| (x.0, x.1) == bp) {
-            if let Some(found) = prelim.into_iter().find(|x| (x.0, x.1) == bp) {
-                finalists.push(found);
-            }
-        }
-    }
-
-    let mut scored: Vec<(f64, OpponentFormation)> = finalists
-        .into_iter()
-        .map(|(ip, oop, mscore, reasons)| {
             let same_as_base = base.ip_form == ip && base.oop_form == oop;
             let mut tac = if same_as_base {
                 base.clone()
             } else {
-                retarget_tactic(base, ip, oop, lang)
+                let mut other = retarget_tactic(base, ip, oop, lang);
+                use_plain_oop_roles(&mut other);
+                other
             };
             for item in &rep.plan {
                 set_ti(&mut tac, item.ti, item.value);
@@ -768,17 +804,41 @@ pub fn opponent_formations(
             .then_with(|| (a.1.ip_form, a.1.oop_form).cmp(&(b.1.ip_form, b.1.oop_form)))
     });
 
-    // Pick top 3 with distinct IP formations so the user sees genuinely different structural options.
-    let mut seen_ip: HashSet<&str> = HashSet::new();
-    let mut out = Vec::with_capacity(3);
-    for (_, item) in scored {
-        if seen_ip.insert(item.ip_form) {
-            out.push(item);
-            if out.len() == 3 {
-                break;
+    let current = scored
+        .iter()
+        .position(|(_, f)| f.same_as_base)
+        .map(|i| scored.remove(i));
+    let current_score = current.as_ref().map_or(f64::NEG_INFINITY, |(v, _)| *v);
+    let current_fit = current.as_ref().and_then(|(_, f)| f.squad_fit);
+    let reference_fit = current_fit.or_else(|| scored.iter().filter_map(|(_, f)| f.squad_fit).max());
+
+    // Distinct in-possession shapes, so the alternatives are genuinely different.
+    let mut seen_ip: HashSet<&str> = current.iter().map(|(_, f)| f.ip_form).collect();
+    let limit = 3 - seen_ip.len();
+    let mut out: Vec<OpponentFormation> = scored
+        .into_iter()
+        .filter(|(v, f)| {
+            let fits = f
+                .squad_fit
+                .zip(reference_fit)
+                .is_none_or(|(fit, reference)| fit + MAX_FIT_LOSS >= reference);
+            *v > current_score && fits
+        })
+        .map(|(_, f)| f)
+        .filter(|f| seen_ip.insert(f.ip_form))
+        .take(limit)
+        .collect();
+    if let Some(reference) = current_fit {
+        for f in &mut out {
+            if let Some(fit) = f.squad_fit {
+                f.reasons.push(match lang {
+                    Lang::Pt => format!("O teu XI encaixa a {fit}%, contra {reference}% na tua forma atual."),
+                    Lang::En => format!("Your XI fits it at {fit}%, against {reference}% in your current shape."),
+                });
             }
         }
     }
+    out.extend(current.map(|(_, f)| f));
     out
 }
 
@@ -832,8 +892,8 @@ pub fn opponent_variants(
                 l(lang, "Compacto e transição", "Compact & counter"),
                 l(
                     lang,
-                    "Adversário superior: bloco mais seguro, menos espaço nas costas e transição rápida.",
-                    "Stronger opponent: tighter block, less space behind and quick transitions.",
+                    "Adversário superior: versão mais prudente, à procura da transição.",
+                    "Stronger opponent: a more cautious version that looks for the break.",
                 ),
             ),
             (
@@ -855,8 +915,8 @@ pub fn opponent_variants(
                 l(lang, "Dominar e desmontar", "Dominate & break down"),
                 l(
                     lang,
-                    "Adversário mais acessível: estica o bloco deles, mete mais gente na área e pressiona cedo.",
-                    "Weaker opponent: stretch their block, add box presence and press high.",
+                    "Adversário mais acessível: assume o jogo com o que a tua equipa faz bem.",
+                    "Weaker opponent: take the initiative with what your team does well.",
                 ),
             ),
             (
@@ -910,7 +970,8 @@ pub fn opponent_variants(
     };
 
     for (key, kind, title, summary) in kinds {
-        let gp = game_plan(base, squad, kind, opp, mode, lang);
+        let mut gp = game_plan(base, squad, kind, opp, mode, lang);
+        fit_to_own_team(&mut gp.tactic, base, rep);
         if let Some(v) = build_variant(
             key,
             title.to_string(),
@@ -999,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn opponent_formations_recommends_three_distinct_shapes_with_squad_fit() {
+    fn formations_compare_with_the_current_shape_and_respect_squad_fit() {
         let squad = sample_squad();
         let mut opp = squad.clone();
         for p in &mut opp {
@@ -1011,9 +1072,64 @@ mod tests {
         auto_pick_xi(&mut base, &squad, FitMode::Pure);
         let rep = opponent_report(&base, &squad, &opp, FitMode::Pure, Lang::En);
         let forms = opponent_formations(&base, &squad, &rep, FitMode::Pure, Lang::En);
-        assert_eq!(forms.len(), 3);
         let ips: HashSet<&str> = forms.iter().map(|f| f.ip_form).collect();
-        assert_eq!(ips.len(), 3, "recommendations should offer distinct IP shapes");
+        assert_eq!(ips.len(), forms.len(), "alternatives should offer distinct IP shapes");
         assert!(forms.iter().all(|f| f.squad_fit.is_some() && !f.reasons.is_empty()));
+
+        let current = forms.iter().find(|f| f.same_as_base).expect("current shape listed");
+        for f in &forms {
+            assert!(f.score >= current.score, "{} is worse than the current shape", f.ip_form);
+            assert!(f.squad_fit.unwrap() + MAX_FIT_LOSS >= current.squad_fit.unwrap());
+        }
+    }
+
+    /// Opponent better than us everywhere, with a fierce press: the old advice was to go long to
+    /// forwards who lose every duel and to bring in tracking roles.
+    #[test]
+    fn advice_never_asks_for_what_the_own_team_cannot_do() {
+        let squad = sample_squad();
+        let mut opp = squad.clone();
+        for p in &mut opp {
+            for v in p.a.values_mut() {
+                *v = 18.0;
+            }
+        }
+        let mut base = tactic_from_template(&TEMPLATES[1]);
+        auto_pick_xi(&mut base, &squad, FitMode::Pure);
+        let rep = opponent_report(&base, &squad, &opp, FitMode::Pure, Lang::En);
+        assert_eq!(rep.own.beats_cbs, Some(false));
+        assert!(rep.plan.iter().all(|i| i.ti != "buildup"), "plan goes long");
+        let tweaks = opponent_tweaks(&base, &rep, Lang::En);
+        assert!(!tweaks.is_empty());
+        assert!(tweaks.iter().all(|t| t.id != "Go Long"));
+
+        for v in opponent_variants(&base, &squad, &opp, &rep, FitMode::Pure, Lang::En) {
+            for (key, &value) in &v.ti_diff {
+                assert!(rep.own.can_do(key, value), "{}: {key}={value}", v.key);
+            }
+            for item in &rep.plan {
+                assert_eq!(ti_val(&v.tactic, item.ti), item.value, "{} fights the plan", v.key);
+            }
+            for (s, b) in v.tactic.slots.iter().zip(&base.slots) {
+                let plain = slot_info(&base.oop_form, &b.oop_code).map(|m| oop_role(m.group));
+                assert!(s.oop == b.oop || plain == Some(s.oop.as_str()), "{}: {}", v.key, s.oop);
+            }
+        }
+    }
+
+    #[test]
+    fn attacks_a_weak_full_back_only_down_a_flank_the_team_uses() {
+        let squad = sample_squad();
+        let mut base = tactic_from_template(&TEMPLATES[1]);
+        auto_pick_xi(&mut base, &squad, FitMode::Pure);
+        let mut own = opponent_report(&base, &squad, &squad, FitMode::Pure, Lang::En).own;
+        own.left.attack = Some(13.0);
+        own.right.attack = Some(13.0);
+        assert!(own.can_do("progress", 3));
+        own.right.attack = Some(11.0);
+        assert!(!own.can_do("progress", 3), "right flank is much weaker");
+        own.right.attack = Some(15.0);
+        own.right.players = 0;
+        assert!(!own.can_do("progress", 3), "nobody plays on the right");
     }
 }

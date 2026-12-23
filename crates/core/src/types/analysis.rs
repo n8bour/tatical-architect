@@ -325,6 +325,31 @@ pub struct OpponentReport {
     pub weaknesses: Vec<OpponentSector>,
     pub dangers: Vec<OpponentDanger>,
     pub club: Option<String>,
+    pub own: OwnTeam,
+}
+
+/// The user's side of the match-up: averages of the XI and how the formation covers the flanks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnTeam {
+    pub back_passing: Option<f32>,
+    pub long_shots: Option<f32>,
+    pub energy: Option<f32>,
+    pub cb_pace: Option<f32>,
+    /// The attackers match their centre-backs for pace or in the air.
+    pub beats_cbs: Option<bool>,
+    /// The wide attackers match their full-backs.
+    pub beats_fbs: Option<bool>,
+    pub left: OwnFlank,
+    pub right: OwnFlank,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnFlank {
+    /// Wide players the in-possession formation puts on this side.
+    pub players: usize,
+    pub attack: Option<f32>,
+    /// Name of the best attacker on this side.
+    pub best: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
