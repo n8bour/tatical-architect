@@ -22,16 +22,19 @@ pub fn is_tested_shape(ip_form: &str, oop_form: &str) -> bool {
     TESTED_SHAPES.contains(&(ip_form, oop_form))
 }
 
-/// In-possession roles the leading tactics use in a position. Full-backs and wing-backs are rare
-/// there, so theirs are the two with the best median. No clear winner for wide forwards.
+/// Preferred in-possession roles for each position, used as a soft tie-breaker (+2 fit) rather
+/// than a ban on other roles. Combines the roles common in metaFM's top tactics (`bpcb`, `ocb`,
+/// `pwb`, `awb`, `dm_ip`, `am_ip`, `chm`, `w_ip`, `ss`, `cf_ip`, `chf`) with standard back-four
+/// and midfield roles (`cb_ip`, `fb_ip`, `wb_ip`, `iwb`, `dlp`, `hb`, `cm_ip`) so conventional
+/// shapes are not penalised. Wide forwards are chosen purely by player fit.
 pub const fn tested_ip_roles(group: PosGroup) -> &'static [&'static str] {
     match group {
         PosGroup::Gk => &["bpgk", "gk_ip"],
-        PosGroup::Dc => &["bpcb", "ocb"],
-        PosGroup::DLr => &["pwb"],
-        PosGroup::WbLr => &["pwb", "awb"],
-        PosGroup::Dm => &["dm_ip"],
-        PosGroup::Mc => &["am_ip", "chm"],
+        PosGroup::Dc => &["bpcb", "cb_ip", "ocb"],
+        PosGroup::DLr => &["fb_ip", "wb_ip", "iwb", "pwb"],
+        PosGroup::WbLr => &["wb_ip", "awb", "pwb"],
+        PosGroup::Dm => &["dm_ip", "dlp", "hb"],
+        PosGroup::Mc => &["cm_ip", "chm", "am_ip"],
         PosGroup::MLr => &["w_ip"],
         PosGroup::Amc => &["ss", "am_ip", "chm"],
         PosGroup::AmLr => &[],
@@ -47,32 +50,17 @@ pub struct TestedTi {
     pub en: &'static str,
 }
 
-/// Instructions left out on purpose cost points when tested alone: Work Ball Into Box (-8.1 a
-/// season), Much Shorter Passing (-5.3), Discourage Dribbling (-4.7), Outside trap (-3.4).
-pub const TESTED_TIS: [TestedTi; 12] = [
-    TestedTi {
-        key: "passing",
-        opt: 3,
-        pt: "As melhores táticas testadas no FM27 jogam directo.",
-        en: "The best tested FM27 tactics play direct.",
-    },
+/// Lean shape-independent core shared by the best tested FM27 tactics. Shape- and squad-dependent
+/// instructions (passing, width, crossing, build-up, inviting crosses) are chosen in
+/// `planning::instructions`. Instructions left out on purpose cost points when tested alone:
+/// Work Ball Into Box (-8.1 a season), Much Shorter Passing (-5.3), Discourage Dribbling (-4.7),
+/// Outside trap (-3.4).
+pub const TESTED_TIS: [TestedTi; 6] = [
     TestedTi {
         key: "tempo",
         opt: 4,
         pt: "Ritmo muito alto: comum a quase todas as melhores táticas testadas.",
         en: "Much higher tempo: shared by almost every top tested tactic.",
-    },
-    TestedTi {
-        key: "width",
-        opt: 0,
-        pt: "Ataque muito estreito: 15 das 16 melhores táticas do FM-Arena.",
-        en: "Much narrower attack: 15 of FM-Arena's 16 top tactics.",
-    },
-    TestedTi {
-        key: "crossing",
-        opt: 0,
-        pt: "Cruzamentos rasteiros: a escolha das melhores táticas testadas.",
-        en: "Low crosses: the choice of the top tested tactics.",
     },
     TestedTi {
         key: "long_shots",
@@ -85,18 +73,6 @@ pub const TESTED_TIS: [TestedTi; 12] = [
         opt: 2,
         pt: "Incentiva o drible: desencorajá-lo custou 4,7 pontos por época em testes.",
         en: "Encourage dribbling: discouraging it cost 4.7 points a season in tests.",
-    },
-    TestedTi {
-        key: "goal_kicks",
-        opt: 0,
-        pt: "Pontapés de baliza curtos, como nas melhores táticas testadas.",
-        en: "Short goal kicks, as in the top tested tactics.",
-    },
-    TestedTi {
-        key: "gk_target",
-        opt: 0,
-        pt: "O guarda-redes começa pelos centrais.",
-        en: "The keeper starts through the centre-backs.",
     },
     TestedTi {
         key: "loe",
@@ -115,12 +91,6 @@ pub const TESTED_TIS: [TestedTi; 12] = [
         opt: 0,
         pt: "Reagrupa na perda: usado pelas 10 melhores táticas do metaFM.",
         en: "Regroup after losing the ball: used by metaFM's 10 best tactics.",
-    },
-    TestedTi {
-        key: "cross_eng",
-        opt: 0,
-        pt: "Convida cruzamentos, como as melhores táticas testadas.",
-        en: "Invite crosses, as the top tested tactics do.",
     },
 ];
 

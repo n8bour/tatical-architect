@@ -8,7 +8,7 @@ use super::instructions::{assign_pis, avg_of_player, generate_tis, GeneratedTis}
 use crate::data::roles::{role_index, ROLES};
 use crate::data::tested::{is_tested_shape, tested_ip_roles, TESTED_SHAPES};
 use crate::data::{
-    default_role, l, role_by_id, role_fits, roles_for, slot_info, ti_val, valid_role, FORMATIONS,
+    default_role, l, role_by_id, roles_for, slot_info, ti_val, valid_role, FORMATIONS,
     TRAINING_AREAS,
 };
 use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
@@ -112,13 +112,19 @@ const fn oop_role(group: PosGroup) -> &'static str {
     }
 }
 
-/// Role-score points an untested in-possession role must beat every tested one by to be justified.
-const CLEARLY_BETTER_FIT: f64 = 8.0;
-/// Fit points lost per unjustified role: always more than the synergy it could bring.
-const UNTESTED_ROLE_COST: f64 = 200.0;
-/// Final-score points a tested pair of shapes is worth: another shape must suit the squad this much
-/// better to rank above it.
-const TESTED_SHAPE_BONUS: f64 = 8.0;
+/// Soft fit-point nudge for a proven in-possession role: breaks ties without overriding a better
+/// player fit.
+const TESTED_ROLE_BONUS: f64 = 2.0;
+/// Final-score tie-breaker for a tested pair of shapes: small enough that squad fit stays first.
+const TESTED_SHAPE_BONUS: f64 = 1.5;
+
+fn role_bonus(role: &Role, group: PosGroup) -> f64 {
+    if tested_ip_roles(group).contains(&role.id) {
+        TESTED_ROLE_BONUS
+    } else {
+        0.0
+    }
+}
 
 fn shape_bonus(ip_form: &str, oop_form: &str) -> f64 {
     if is_tested_shape(ip_form, oop_form) {
@@ -130,7 +136,7 @@ fn shape_bonus(ip_form: &str, oop_form: &str) -> f64 {
 
 /// One evaluation of a candidate tactic by the generator objective.
 struct Eval {
-    /// Optimised value: weighted fit (less unjustified roles), synergy and balance, minus `pen`.
+    /// Optimised value: weighted fit (+ soft role nudge), synergy and balance, minus `pen`.
     v: f64,
     fit_avg: f64,
     bal: f64,
@@ -197,19 +203,6 @@ impl<'a> Scorer<'a> {
         base * pf * self.ff(pi, a, ri)
     }
 
-    /// Whether the role is a tested one for the slot, or suits the player clearly better than those.
-    fn role_is_justified(&mut self, pi: usize, slot: &SlotMeta, role: &'static Role) -> bool {
-        let tested = tested_ip_roles(slot.group);
-        if tested.is_empty() || tested.contains(&role.id) {
-            return true;
-        }
-        let own = self.rs(pi, role, slot.group);
-        tested
-            .iter()
-            .filter_map(|id| role_by_id(id))
-            .filter(|r| role_fits(r, slot.group, Phase::Ip, Some(&slot.code), slot.wide_cb))
-            .all(|r| own >= self.rs(pi, r, slot.group) + CLEARLY_BETTER_FIT)
-    }
 }
 
 /// Whether a player belongs to a different club (loaned out from `my_club`, or owned/playing
@@ -560,7 +553,6 @@ pub fn generate_tactic(
             }
         }
         let qscore = if wsum > 0.0 { sum / wsum } else { 0.0 };
-        let qscore = qscore + shape_bonus(pr.ip, pr.oop);
         quick.push((pr, qscore));
     }
     quick.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -613,7 +605,7 @@ pub fn generate_tactic(
 
     let objective = |t: &Tactic, scorer: &mut Scorer<'_>| -> Eval {
         let mut sum = 0.0f64;
-        let mut role_cost = 0.0f64;
+        let mut role_sum = 0.0f64;
         let mut wsum = 0.0f64;
         let mut slot_fits: Vec<f64> = Vec::with_capacity(t.slots.len());
         for s in &t.slots {
@@ -636,9 +628,7 @@ pub fn generate_tactic(
             let fit = scorer.fit(pi, &a, &b, ri, ro);
             slot_fits.push(fit);
             sum += (fit + bonus(p)) * w;
-            if !scorer.role_is_justified(pi, &a, ri) {
-                role_cost += UNTESTED_ROLE_COST * w;
-            }
+            role_sum += role_bonus(ri, a.group) * w;
             wsum += w;
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
@@ -647,8 +637,8 @@ pub fn generate_tactic(
         let sr = synergy_report(t, players, lang);
         let pen = team_penalty(t, players, &sr, &au, &slot_fits);
         let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
-        let role_cost = if wsum > 0.0 { role_cost / wsum } else { 0.0 };
-        let v = (fit_avg - role_cost) * w_fit + syn * w_syn + bal * w_bal - pen;
+        let role_avg = if wsum > 0.0 { role_sum / wsum } else { 0.0 };
+        let v = (fit_avg + role_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
         Eval {
             v,
             fit_avg,
@@ -941,9 +931,14 @@ pub fn generate_tactic(
         if seen.contains(&r.tactic.ip_form) {
             continue;
         }
-        // The last alternative is a conventional shape when everything above it is a tested one.
-        if alts.len() == 2 && tested(&r) && tested(&main) && alts.iter().all(tested) {
-            continue;
+        // Keep variety in the last alternative: if everything above is conventional, prefer a
+        // tested shape; if everything above is tested, prefer a conventional shape.
+        if alts.len() == 2 {
+            let all_tested = tested(&main) && alts.iter().all(tested);
+            let none_tested = !tested(&main) && alts.iter().all(|a| !tested(a));
+            if (all_tested && tested(&r)) || (none_tested && !tested(&r)) {
+                continue;
+            }
         }
         seen.insert(r.tactic.ip_form.clone());
         alts.push(r);

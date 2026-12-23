@@ -114,28 +114,100 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
         out.set(x.key, x.opt, l(lang, x.pt, x.en));
     }
     adapt_to_attack(&mut out, &xi, lang);
-    adapt_to_defence(&mut out, &xi, lang);
+    adapt_to_defence(&mut out, t, &xi, exp, lang);
     trim_to_complexity(&mut out, t, &xi, lang);
     out
 }
 
-/// In-possession exceptions: what these players can't do, or do unusually well.
+/// In-possession choices shaped by both the formation and what these players do best.
 fn adapt_to_attack(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
-    let back = |x: &Starter<'_>| matches!(x.slot.group, PosGroup::Gk | PosGroup::Dc);
+    adapt_passing_and_width(out, xi, lang);
+    adapt_final_third(out, xi, lang);
+    adapt_buildup_and_flanks(out, xi, lang);
+}
+
+fn adapt_passing_and_width(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
+    let outfield = |x: &Starter<'_>| x.slot.group != PosGroup::Gk;
+    let tech = avg_where(xi, outfield, &[Attr::Pas, Attr::Tec, Attr::Fir, Attr::Cmp]);
+    let pace = avg_where(xi, outfield, &[Attr::Pac, Attr::Acc]);
+    let technical_slow = matches!((tech, pace), (Some(te), Some(pa)) if te >= 13.0 && pa < 12.5);
+    if technical_slow {
+        out.set(
+            "passing",
+            2,
+            l(
+                lang,
+                "XI mais técnico do que rápido: passe equilibrado em vez de directo.",
+                "XI is more technical than quick: balanced passing instead of direct.",
+            ),
+        );
+    } else {
+        out.set(
+            "passing",
+            3,
+            l(
+                lang,
+                "Passe mais directo: as melhores táticas testadas no FM27 jogam directo.",
+                "More direct passing: the best tested FM27 tactics play direct.",
+            ),
+        );
+    }
+
+    let has_wide_forwards = xi.iter().any(|x| x.slot.group == PosGroup::AmLr);
+    let striker_count = xi.iter().filter(|x| x.slot.group == PosGroup::St).count();
+    if striker_count >= 2 || !has_wide_forwards {
+        out.set(
+            "width",
+            0,
+            l(
+                lang,
+                "Ataque muito estreito: combina com frente compacta e lidera os testes.",
+                "Much narrower attack: fits a compact front line and leads in tests.",
+            ),
+        );
+    } else {
+        out.set(
+            "width",
+            1,
+            l(
+                lang,
+                "Ataque ligeiramente estreito: mantém combinações curtas sem abafar os extremos.",
+                "Narrower attack: keeps combinations close without suffocating the wingers.",
+            ),
+        );
+    }
+}
+
+fn adapt_final_third(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
     let front = |x: &Starter<'_>| {
         matches!(
             x.slot.group,
             PosGroup::St | PosGroup::AmLr | PosGroup::Amc | PosGroup::MLr
         )
     };
-    if avg_where(xi, back, &[Attr::Pas, Attr::Cmp, Attr::Fir]).is_some_and(|v| v <= 10.5) {
-        let why = l(
-            lang,
-            "Guarda-redes e centrais fracos com bola: não forces a saída curta.",
-            "Keeper and centre-backs weak on the ball: don't force short build-up.",
+    let strikers = |x: &Starter<'_>| x.slot.group == PosGroup::St;
+    let has_target = xi.iter().any(|x| x.ip.id == "tf");
+    let st_aerial = avg_where(xi, strikers, &[Attr::Hea, Attr::Jum, Attr::Str]);
+    if has_target || st_aerial.is_some_and(|v| v >= 13.5) {
+        out.set(
+            "crossing",
+            1,
+            l(
+                lang,
+                "Ponta-de-lança forte no ar: cruzamentos variados em vez de só rasteiros.",
+                "Striker strong in the air: mixed crosses instead of low only.",
+            ),
         );
-        out.set("goal_kicks", 1, why);
-        out.set("gk_target", 2, why);
+    } else {
+        out.set(
+            "crossing",
+            0,
+            l(
+                lang,
+                "Cruzamentos rasteiros: a escolha das melhores táticas testadas.",
+                "Low crosses: the choice of the top tested tactics.",
+            ),
+        );
     }
     if avg_where(xi, front, &[Attr::Dri, Attr::Agi]).is_some_and(|v| v <= 10.0) {
         let why = l(
@@ -153,6 +225,19 @@ fn adapt_to_attack(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
         );
         out.set("reception", 0, why);
     }
+}
+
+fn adapt_buildup_and_flanks(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
+    let back = |x: &Starter<'_>| matches!(x.slot.group, PosGroup::Gk | PosGroup::Dc);
+    if avg_where(xi, back, &[Attr::Pas, Attr::Cmp, Attr::Fir]).is_some_and(|v| v >= 11.0) {
+        let why = l(
+            lang,
+            "Guarda-redes e centrais seguros com bola: saída curta pelos centrais.",
+            "Keeper and centre-backs comfortable on the ball: short build-up through CBs.",
+        );
+        out.set("goal_kicks", 0, why);
+        out.set("gk_target", 0, why);
+    }
 
     let flank = |side: Side| {
         let on_flank = |x: &Starter<'_>| {
@@ -166,19 +251,25 @@ fn adapt_to_attack(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
     };
     if let (Some(left), Some(right)) = (flank(Side::L), flank(Side::R)) {
         if left - right >= 1.3 {
-            let why = l(
-                lang,
-                "O teu lado esquerdo é mais forte.",
-                "Your left side is stronger.",
+            out.set(
+                "progress",
+                0,
+                l(
+                    lang,
+                    "O teu lado esquerdo é mais forte.",
+                    "Your left side is stronger.",
+                ),
             );
-            out.set("progress", 0, why);
         } else if right - left >= 1.3 {
-            let why = l(
-                lang,
-                "O teu lado direito é mais forte.",
-                "Your right side is stronger.",
+            out.set(
+                "progress",
+                3,
+                l(
+                    lang,
+                    "O teu lado direito é mais forte.",
+                    "Your right side is stronger.",
+                ),
             );
-            out.set("progress", 3, why);
         }
     }
 
@@ -199,8 +290,14 @@ fn adapt_to_attack(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
     }
 }
 
-/// Out-of-possession exceptions for energy, pace and aerial strength.
-fn adapt_to_defence(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
+/// Out-of-possession choices for energy, pace, aerial strength and defensive shape.
+fn adapt_to_defence(
+    out: &mut GeneratedTis,
+    t: &Tactic,
+    xi: &[Starter<'_>],
+    exp: Expectation,
+    lang: Lang,
+) {
     let outfield = |x: &Starter<'_>| x.slot.group != PosGroup::Gk;
     let centre_back = |x: &Starter<'_>| x.slot.group == PosGroup::Dc;
 
@@ -219,6 +316,17 @@ fn adapt_to_defence(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
             "Little energy in the XI: press less.",
         );
         out.set("trigger", 1, why);
+        if exp == Expectation::Low {
+            out.set(
+                "loe",
+                1,
+                l(
+                    lang,
+                    "Luta pela manutenção com pouca energia: bloco médio.",
+                    "Relegation battle with low energy: mid block.",
+                ),
+            );
+        }
     }
     if avg_where(xi, centre_back, &[Attr::Pac, Attr::Acc]).is_some_and(|v| v <= 10.5) {
         let why = l(
@@ -228,29 +336,35 @@ fn adapt_to_defence(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lang) {
         );
         out.set("dline", 0, why);
     }
-    if avg_where(xi, centre_back, &[Attr::Hea, Attr::Jum, Attr::Str]).is_some_and(|v| v <= 11.5) {
+    let oop_cbs = t
+        .slots
+        .iter()
+        .filter(|s| slot_info(&t.oop_form, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dc))
+        .count();
+    let cb_aerial = avg_where(xi, centre_back, &[Attr::Hea, Attr::Jum, Attr::Str]);
+    if cb_aerial.is_some_and(|v| v >= 13.5 || (oop_cbs >= 3 && v >= 12.0)) {
         let why = l(
             lang,
-            "Centrais fracos no ar: não convides cruzamentos.",
-            "Centre-backs weak in the air: don't invite crosses.",
+            "Área bem protegida no ar: convida cruzamentos.",
+            "Box well protected in the air: invite crosses.",
         );
-        out.set("cross_eng", 1, why);
+        out.set("cross_eng", 0, why);
     }
 }
 
-/// Resets the least important instructions until the tactic fits what this XI can handle (the
-/// limit `audit.rs` uses). Passing, tempo, width, crossing and the defensive block always stay.
+/// Resets the least important generic instructions until the tactic fits what this XI can handle
+/// (the limit `audit.rs` uses), preserving squad-specific adaptations as long as possible.
 fn trim_to_complexity(out: &mut GeneratedTis, t: &Tactic, xi: &[Starter<'_>], lang: Lang) {
     const TRIM_ORDER: [&str; 9] = [
-        "progress",
-        "set_pieces",
         "gk_target",
         "goal_kicks",
-        "reception",
-        "trigger",
         "cross_eng",
         "long_shots",
         "dribbling",
+        "progress",
+        "set_pieces",
+        "reception",
+        "trigger",
     ];
     if xi.len() < 8 {
         return;
