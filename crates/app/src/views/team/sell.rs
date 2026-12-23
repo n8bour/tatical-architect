@@ -532,7 +532,7 @@ fn details(e: &SaleEntry, db: &ScoutDb, lang: Lang, cx: &App) -> Div {
         .flex_1()
         .min_w(px(300.0))
         .gap_1()
-        .child(heading(l(lang, "A quem oferecer", "Who to offer him to")))
+        .child(heading(l(lang, "Compradores prováveis", "Likely buyers")))
         .when(e.buyers.is_empty(), |d| {
             d.child(muted(
                 l(
@@ -640,8 +640,8 @@ fn steps(e: &SaleEntry, lang: Lang) -> Vec<String> {
     s.push(
         l(
             lang,
-            "Oferece-o pela TransferRoom, ou contrata um intermediário, quando a janela abre.",
-            "Offer him via TransferRoom, or hire an intermediary, when the window opens.",
+            "Com a janela aberta: Transferência > Oferecer via TransferRoom > Alvos. Escolhe o comprador se aparecer em «Escolher um clube»; senão, marca clubes estrangeiros ou nacionais, ou contrata um intermediário.",
+            "With the window open: Transfer > Offer via TransferRoom > Targets. Pick the buyer if it is listed under \"Choose a club\"; if not, tick Overseas or Domestic Clubs, or hire an intermediary.",
         )
         .into(),
     );
