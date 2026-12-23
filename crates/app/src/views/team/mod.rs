@@ -5,6 +5,7 @@
 //!   IP/OOP roles, positions, XI fit).
 //! - Best XI (`render_team_best_xi`): slot suitability, better alt role, clickable recommended
 //!   PIs, backup & U21 successor, and all systems ranked for the squad.
+//! - Sell (`sell::render_team_sell`): open bids, sell-on clauses and the sale plan.
 //! - Opponent (`render_team_opponent`): CSV/HTML import or FM Bridge next opponent, 9-sector
 //!   comparison vs own XI, top 3 dangerous players + OIs, and 1-click game plan apply.
 
@@ -30,6 +31,7 @@ mod ingest;
 mod match_plan;
 mod opp_suggestions;
 mod opponent;
+mod sell;
 mod sell_peak;
 mod squad;
 
@@ -77,6 +79,10 @@ pub struct TeamViewState {
     pub pos_filter: Option<PosGroup>,
     /// "Sell candidates" chip: only players with a sell signal.
     pub sell_only: bool,
+    /// Sell tab: also list the players to keep.
+    pub sale_all: bool,
+    /// Sell tab: the player whose buyers and steps are open.
+    pub sale_open: Option<String>,
     pub search_query: String,
     pub search_input: Option<Entity<InputState>>,
     pub selected_player_id: Option<String>,
@@ -161,7 +167,7 @@ pub(crate) fn apply_tactic_to_app(
 ) {
     app.state.tactic = tactic;
     app.selected_slot = Some(0);
-    app.scout_ui.signings = None;
+    app.scout_ui.club_changed();
     if open_analyser {
         app.section = NavSection::Tactic;
         app.tactic_tab = TacticTab::Analyse;
@@ -185,7 +191,7 @@ pub(crate) fn replace_squad(
     app.training_ui.live_te = None;
     app.training_ui.live_focus.clear();
     app.team_ui.sell_only = false;
-    app.scout_ui.signings = None;
+    app.scout_ui.club_changed();
     app.scout_ui.invalidate_cache();
     app.state.squad_source = source;
     if let Some(club) = club.filter(|c| !c.is_empty()) {
@@ -448,6 +454,7 @@ pub fn render_team_tab(
         TeamTab::BestXi => render_team_best_xi(app, cx).into_any_element(),
         TeamTab::Opponent => render_team_opponent(app, cx).into_any_element(),
         TeamTab::Generator => render_generator(app, cx).into_any_element(),
+        TeamTab::Sell => sell::render_team_sell(app, cx),
     }
 }
 

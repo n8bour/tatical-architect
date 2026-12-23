@@ -17,7 +17,7 @@ use ta_core::engine::{new_tactic, FitMode};
 use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
-    BridgeTransport, Lang, MatchPlan, OptimizedTrainingPlan, PersistedState, Player, ScoutDb,
+    BridgeTransport, Lang, MatchPlan, OptimizedTrainingPlan, PersistedState, Player, ScoutDb, SellOnWatch,
     SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic, TrainingScheduleTemplate,
 };
 
@@ -161,14 +161,16 @@ pub enum TeamTab {
     BestXi,
     Generator,
     Opponent,
+    Sell,
 }
 
 impl TeamTab {
-    pub const ALL: [TeamTab; 4] = [
+    pub const ALL: [TeamTab; 5] = [
         TeamTab::Squad,
         TeamTab::BestXi,
         TeamTab::Generator,
         TeamTab::Opponent,
+        TeamTab::Sell,
     ];
 
     pub fn index(self) -> usize {
@@ -185,6 +187,7 @@ impl TeamTab {
             TeamTab::BestXi => lang.pick("Melhor XI", "Best XI"),
             TeamTab::Generator => lang.pick("Gerador", "Generator"),
             TeamTab::Opponent => lang.pick("Adversário", "Opponent"),
+            TeamTab::Sell => lang.pick("Vender", "Sell"),
         }
     }
 }
@@ -334,6 +337,8 @@ pub struct AppState {
     pub opponent_key: String,
     /// Next-match changes made on the Opponent screen; only valid for `opponent_key`.
     pub match_plan: MatchPlan,
+    /// Sell-on clauses of players sold, remembered from the bids in the saves.
+    pub sell_ons: Vec<SellOnWatch>,
     pub my_club: String,
     /// FM27 sheet in PT: `false` keeps the in-game (English) names, `true` translates them.
     pub sheet_names_pt: bool,
@@ -409,6 +414,7 @@ impl AppState {
             opponent_source: String::new(),
             opponent_key: String::new(),
             match_plan: MatchPlan::default(),
+            sell_ons: Vec::new(),
             my_club: String::new(),
             sheet_names_pt: false,
             scout_db: None,
@@ -500,6 +506,7 @@ impl AppState {
             MatchPlan::default()
         };
         self.my_club = p.my_club.unwrap_or_default();
+        self.sell_ons = p.sell_ons;
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.shortlist_entries = p.shortlist;
         self.shortlist = stored.shortlist_uids.into_iter().collect();
@@ -548,6 +555,7 @@ impl AppState {
             shortlist: self.shortlist_entries.clone(),
             sq_mode: None,
             match_plan: self.match_plan.clone(),
+            sell_ons: self.sell_ons.clone(),
         };
 
         let mut collapsed_panels: Vec<String> = self.collapsed_panels.iter().cloned().collect();

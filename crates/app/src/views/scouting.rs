@@ -37,7 +37,7 @@ use ta_core::data::{role_name, t};
 use ta_core::planning::{
     apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
     join_likelihood,
-    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_scout_db,
+    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_sale_offers, parse_scout_db,
     reach_likelihood,
     scout_filter, scout_presets, Similar, JOIN_INTERESTED,
 };
@@ -209,6 +209,8 @@ pub struct ScoutingViewState {
     pub focus_modal: Option<FocusModal>,
     /// "Signings package" modal (see `scout_signings`).
     pub signings: Option<SigningsModal>,
+    /// My Team › Sell: sale plan of the loaded save.
+    pub sale: Option<std::rc::Rc<ta_core::planning::SalePlan>>,
     pub last_err: Option<String>,
     /// A scouting DB load is running (prevents overlapping loads).
     pub loading: bool,
@@ -246,6 +248,7 @@ impl Default for ScoutingViewState {
             open_player_id: None,
             focus_modal: None,
             signings: None,
+            sale: None,
             last_err: None,
             loading: false,
             loaded_key: None,
@@ -270,12 +273,19 @@ impl Default for ScoutingViewState {
 impl ScoutingViewState {
     pub fn invalidate_cache(&mut self) {
         self.cache_dirty = true;
+        self.sale = None;
+    }
+
+    /// The squad or the user's club changed: drop what was worked out for them.
+    pub fn club_changed(&mut self) {
+        self.signings = None;
+        self.sale = None;
     }
 
     /// `state.scout_db` was replaced: drop everything derived from it.
     pub fn db_changed(&mut self, current_date: Option<&str>) {
         self.cache_dirty = true;
-        self.signings = None;
+        self.club_changed();
         self.nation_counts = None;
         self.names_tried = false;
         self.names_loading = false;
@@ -393,6 +403,27 @@ fn resolve_my_club_in_db<'a>(
     }
 
     (non_empty(my_club), None)
+}
+
+/// Save id of the user's club in the loaded database.
+pub fn my_club_uid(app: &ArchitectApp) -> Option<String> {
+    let db = app.state.scout_db.as_ref()?;
+    let club = resolve_my_club_in_db(db, &app.state.my_club, &app.state.squad).0?.to_lowercase();
+    let me = db.players.iter().find(|p| p.club_lower == club)?;
+    Some(me.club_uid.clone())
+}
+
+/// Updates the remembered sell-on clauses from a newly loaded save.
+fn remember_sell_ons(app: &mut ArchitectApp) {
+    // A guessed date (CSV import) cannot tell an older save from a newer one.
+    if app.state.scout_db.as_ref().is_none_or(|db| db.date_guess) {
+        return;
+    }
+    let Some(uid) = my_club_uid(app) else { return };
+    if let Some(db) = &app.state.scout_db {
+        ta_core::planning::track_sell_ons(&mut app.state.sell_ons, db, &uid);
+        app.state.persist();
+    }
 }
 
 /// Builds a `ScoutContext` from current app state and loaded `ScoutDb`.
@@ -540,6 +571,7 @@ pub fn spawn_parse_exported_scout_db(
                 db.nations = parse_nations(&raw.nations);
                 apply_release_clauses(&mut db, &raw.clauses);
                 db.club_budget = parse_club_budget(&raw.budget);
+                db.offers = parse_sale_offers(&raw.offers);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -567,6 +599,7 @@ pub fn spawn_parse_exported_scout_db(
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
+                    remember_sell_ons(this);
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -588,6 +621,14 @@ pub fn spawn_parse_exported_scout_db(
         });
     })
     .detach();
+}
+
+/// First visit this session: picks up the binary cache of the current save, if any.
+pub fn load_cached_db_once(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
+        app.scout_ui.auto_load_tried = true;
+        spawn_load_scout_db(app, ScoutLoad::CacheOnly, cx);
+    }
 }
 
 /// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread
@@ -642,6 +683,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 db.nations = parse_nations(&raw.nations);
                 apply_release_clauses(&mut db, &raw.clauses);
                 db.club_budget = parse_club_budget(&raw.budget);
+                db.offers = parse_sale_offers(&raw.offers);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -672,6 +714,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
+                    remember_sell_ons(this);
                     if mode != ScoutLoad::CacheOnly {
                         this.state.set_toast(
                             format!(
@@ -759,6 +802,7 @@ pub fn spawn_ingest_scout_path(
                     this.scout_ui.loaded_key = None;
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
+                    remember_sell_ons(this);
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -973,11 +1017,7 @@ pub fn render_scouting(
     refresh_scout_cache_if_needed(app);
     scout_nations::prepare(app, cx);
     scout_similar::prepare(app);
-    // First visit this session: pick up the binary cache of the current save, if any.
-    if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
-        app.scout_ui.auto_load_tried = true;
-        spawn_load_scout_db(app, ScoutLoad::CacheOnly, cx);
-    }
+    load_cached_db_once(app, cx);
 
     let lang = app.state.lang;
     let theme = cx.theme().clone();

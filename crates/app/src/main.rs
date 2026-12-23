@@ -140,7 +140,7 @@ impl ArchitectApp {
         if self.state.lang != lang {
             self.state.lang = lang;
             self.state.persist();
-            self.scout_ui.signings = None;
+            self.scout_ui.club_changed();
             let updated_sim = sim_model(&self.state.match_tactic(), lang);
             self.animated_pitch.update(cx, |v, cx| {
                 v.lang = lang;
@@ -248,7 +248,7 @@ impl ArchitectApp {
                             if matched > 0 && matched * 2 >= n {
                                 // Same club as the loaded (e.g. live) squad: keep its players and
                                 // fill in what only the save has.
-                                this.scout_ui.signings = None;
+                                this.scout_ui.club_changed();
                                 sync_animated_pitch(this, cx);
                                 this.state.set_toast(
                                     match lang {
@@ -524,7 +524,7 @@ impl ArchitectApp {
                         self.settings_inputs.sync_from_state(self, window, cx);
                         self.training_ui.live_te = None;
                         self.team_ui.clear_opponent_ui();
-                        self.scout_ui.signings = None;
+                        self.scout_ui.club_changed();
                         self.scout_ui.invalidate_cache();
                         sync_animated_pitch(self, cx);
                         self.state.set_toast(msg, ToastKind::Success);
@@ -1105,7 +1105,7 @@ mod tests {
             screens.extend(TacticTab::ALL.iter().map(|t| (NavSection::Tactic, None, Some(*t))));
             screens.push((NavSection::Training, None, None));
             screens.push((NavSection::Settings, None, None));
-            assert_eq!(screens.len(), 14);
+            assert_eq!(screens.len(), 15);
             for squad in [false, true] {
                 for &(section, team_tab, tactic_tab) in &screens {
                     cx.update_window(handle, |_, window, cx| {
@@ -1169,6 +1169,43 @@ mod tests {
                 });
             })
             .unwrap_or_else(|e| panic!("{lang:?} squad sell candidates: {e}"));
+            // Sell: a bid with every kind of payment, a clause of a past sale and an open player.
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |app, _| {
+                    let mut db = sample_scout_db();
+                    let me = db.players[0].clone();
+                    db.offers = ta_core::planning::parse_sale_offers(&format!(
+                        "head\n{},9,Buyer FC,900000,300000,100000,40,submitted",
+                        me.uid.clone().unwrap()
+                    ));
+                    app.state.my_club = me.club.clone();
+                    app.state.sell_ons = vec![ta_core::types::SellOnWatch {
+                        player: me.uniq.clone().or(me.uid.clone()).unwrap(),
+                        name: me.name.clone(),
+                        seller_uid: me.club_uid.clone(),
+                        buyer_uid: me.club_uid.clone(),
+                        buyer: me.club.clone(),
+                        percent: 40,
+                        joined: Some("2026-01-01".into()),
+                        seen: "2026-01-01".into(),
+                    }];
+                    app.state.scout_db = Some(db);
+                    app.scout_ui.club_changed();
+                    app.section = NavSection::Team;
+                    app.team_tab = TeamTab::Sell;
+                    app.team_ui.sale_all = true;
+                    app.team_ui.sale_open = Some(me.id);
+                });
+                window.draw(cx).clear(cx);
+                app.update(cx, |app, _| {
+                    let plan = app.scout_ui.sale.take().expect("the plan was worked out");
+                    assert_eq!(plan.offers.len(), 1);
+                    app.state.my_club.clear();
+                    app.state.sell_ons.clear();
+                    app.state.scout_db = None;
+                });
+            })
+            .unwrap_or_else(|e| panic!("{lang:?} sell: {e}"));
             // Opponent › next-match plan with one planned instruction and one ticked OI, then the
             // Analyse banner it raises.
             cx.update_window(handle, |_, window, cx| {
@@ -1419,13 +1456,13 @@ mod tests {
                         assert!(pkg.is_none() && err.is_some());
                     });
                     app.update(cx, |app, cx| {
-                        app.scout_ui.signings = None;
+                        app.scout_ui.club_changed();
                         app.state.scout_db.as_mut().expect("scout db").club_budget = None;
                         scout_signings::open(app, window, cx);
                     });
                     window.draw(cx).clear(cx);
                     app.update(cx, |app, _| {
-                        app.scout_ui.signings = None;
+                        app.scout_ui.club_changed();
                         app.state.scout_db = saved;
                         app.scout_ui.invalidate_cache();
                     });
