@@ -1531,8 +1531,67 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     )
     .unwrap();
     check("gen:ment_why", &gen_res.main.ment_why);
+    check("gen:plan_summary", &gen_res.main.plan_summary);
     for (k, why) in &gen_res.main.reasons {
         check(&format!("gen:ti:{k}"), why);
+    }
+
+    // Moneyball profile labels & badges
+    let mb = ta_core::planning::moneyball_profile(&me[0], None, Lang::En);
+    for s in &mb.slices {
+        check("moneyball:slice", &s.label);
+    }
+    for b in &mb.badges {
+        check("moneyball:badge", &b.label);
+        check("moneyball:badge_desc", &b.desc);
+    }
+
+    // Player trait conflict findings
+    let mut tr_me = me.clone();
+    let mut tr_tac = tac0.clone();
+    tr_tac.ti.insert("tempo".into(), 4);
+    for (i, s) in tr_tac.slots.iter().enumerate() {
+        if let Some(p) = tr_me.iter_mut().find(|p| Some(p.id.as_str()) == s.pid.as_deref()) {
+            p.traits = match i {
+                0 => vec!["holds_up_ball".into()],
+                1 => vec!["gets_forward".into()],
+                2 => vec!["shoots_from_distance".into()],
+                3 => vec!["comes_deep".into()],
+                _ => vec!["runs_with_ball_often".into()],
+            };
+        }
+    }
+    for f in ta_core::engine::audit_player_traits(&tr_tac, &tr_me, Lang::En) {
+        check("traits:title", &f.title);
+        check("traits:text", &f.text);
+        if let Some(fix) = &f.fix {
+            check("traits:fix", fix);
+        }
+    }
+
+    // Youth development advice strings
+    let mut age_me = me.clone();
+    if age_me.len() >= 3 {
+        age_me[0].age = Some(16.0);
+        age_me[1].age = Some(19.0);
+        age_me[2].age = Some(22.0);
+        age_me[2].ca = Some(110.0);
+        age_me[2].pa = Some(140.0);
+    }
+    let tr_au = audit_tactic(&tac0, &age_me, ta_core::types::FitMode::Pure, Lang::En);
+    let tr_opt = ta_core::planning::optimize_training(
+        &tac0,
+        &age_me,
+        &tr_au,
+        ta_core::types::ScheduleMode::OneMatch,
+        ta_core::types::FitMode::Pure,
+        None,
+        Lang::En,
+    );
+    for rec in &tr_opt.individual {
+        if let Some(adv) = &rec.dev_advice {
+            check("training:dev_advice", adv);
+        }
     }
     for kind in GameStateKind::ALL {
         let gp = game_plan(&gen_res.main.tactic, &me, kind, &them, ta_core::types::FitMode::Pure, Lang::En);

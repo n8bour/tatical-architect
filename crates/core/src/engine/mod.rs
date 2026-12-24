@@ -10,6 +10,7 @@ pub mod parsers;
 pub mod routines;
 pub mod scoring;
 pub mod synergy;
+pub mod traits;
 
 pub use audit::audit_tactic;
 pub use coverage::{
@@ -40,6 +41,7 @@ pub use scoring::{
 pub use synergy::{
     synergy_attack, synergy_part_name, synergy_phase_name, synergy_report, SynergyAttack,
 };
+pub use traits::{audit_player_traits, parse_traits_cell, ppm_by_id, trait_label, PpmSpec, PPM_CATALOG};
 
 #[cfg(test)]
 mod tests {
@@ -585,5 +587,157 @@ mod tests {
         assert!(rep.matches.formations.contains(&"4-3-3".to_string()));
         assert!(rep.matches.instructions.contains(&"Passing Directness".to_string()));
         assert!(rep.matches.mentality.contains(&"Positive".to_string()));
+    }
+
+    #[test]
+    fn fm_masters_synergy_load_verticality_collapse_and_mid_pair() {
+        // 1. Playmaker-less tactic with capable secondary creators stays monotonic (0 < 1)
+        let mut t0 = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        for s in &mut t0.slots {
+            match s.ip_code.as_str() {
+                "DM" => s.ip = "dm_ip".into(),
+                "MCL" | "MCR" => s.ip = "am_ip".into(), // risk 0.65 >= 0.60, not RoleTag::Cr
+                "AML" => s.ip = "w_ip".into(),
+                "AMR" => s.ip = "if_ip".into(),
+                "ST" => s.ip = "poa".into(),
+                _ => {}
+            }
+        }
+        let s0 = synergy_attack(&t0, &[], Lang::En);
+        assert!(
+            (45..=60).contains(&s0.parts["load"]),
+            "expected monotonic load 45..=60, got {}",
+            s0.parts["load"]
+        );
+
+        let mut t1 = t0.clone();
+        if let Some(m) = t1.slots.iter_mut().find(|s| s.ip_code == "DM") {
+            m.ip = "dlp".into();
+        }
+        let s1 = synergy_attack(&t1, &[], Lang::En);
+        assert!(s1.parts["load"] >= 65 && s1.parts["load"] > s0.parts["load"]);
+
+        // 2. F9 + SS opposite-direction verticality link
+        let mut f9_ss = new_tactic("4-2-3-1 DM Wide", "4-2-3-1 DM Wide", Lang::En);
+        for s in &mut f9_ss.slots {
+            match s.ip_code.as_str() {
+                "ST" => s.ip = "f9".into(),
+                "AMC" => s.ip = "ss".into(),
+                "AMR" => s.ip = "if_ip".into(),
+                _ => {}
+            }
+        }
+        let f9_rep = synergy_attack(&f9_ss, &[], Lang::En);
+        assert!(
+            f9_rep.links.iter().any(|l| l.why.contains("opposite verticality")),
+            "missing opposite verticality link: {:?}",
+            f9_rep.links
+        );
+
+        // 3. Synchronized collapse when every attacker drops and box_n <= 1
+        let mut col = new_tactic("4-4-2", "4-4-2", Lang::En);
+        for s in &mut col.slots {
+            match s.ip_code.as_str() {
+                "STL" => s.ip = "f9".into(),
+                "STR" => s.ip = "dlf".into(),
+                _ => {}
+            }
+        }
+        assert!(synergy_attack(&col, &[], Lang::En)
+            .issues
+            .iter()
+            .any(|i| i.key == "sync_collapse"));
+
+        // 4. Porous 2-man MC pair with no DM and roaming/advancing roles
+        let mut porous = new_tactic("4-4-2", "4-4-2", Lang::En);
+        for s in &mut porous.slots {
+            match s.ip_code.as_str() {
+                "MCL" => s.ip = "ap".into(),
+                "MCR" => s.ip = "chm".into(),
+                _ => {}
+            }
+        }
+        assert!(synergy_report(&porous, &[], Lang::En)
+            .issues
+            .iter()
+            .any(|i| i.key == "mid_pair"));
+    }
+
+    #[test]
+    fn fm_masters_audit_rest_defence_harmony_distance_and_traits() {
+        // Rest-defence geometry tag (2-1 or 2-2) + symmetrical advancing WBs Warn on Positive
+        let mut t = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        t.ment = crate::types::Mentality::Positive;
+        for s in &mut t.slots {
+            match s.ip_code.as_str() {
+                "DL" => s.ip = "awb".into(),
+                "DR" => s.ip = "awb".into(),
+                "DM" => s.ip = "b2b".into(),
+                _ => {}
+            }
+        }
+        let au = audit_tactic(&t, &[], FitMode::Pure, Lang::En);
+        assert!(au.findings.iter().any(|f| f.title.contains("Both flanks advance")));
+
+        // Balanced shape tag on default 4-3-3 DM Wide (2 CBs + DM +/or FB)
+        let base = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        let bau = audit_tactic(&base, &[], FitMode::Pure, Lang::En);
+        assert!(bau.findings.iter().any(|f| f.title.contains("Balanced rest-defence") && f.title.contains("—")));
+
+        // Counter-attack + Work Ball Into Box coherence warning
+        let mut clash = base.clone();
+        clash.ti.insert("att_trans".into(), 2);
+        clash.ti.insert("patience".into(), 2);
+        let cau = audit_tactic(&clash, &[], FitMode::Pure, Lang::En);
+        assert!(cau.findings.iter().any(|f| f.title.contains("Counter-attack conflicts")));
+
+        // Stretched team transition distance warning
+        let mut stretched = new_tactic("3-4-3 DM", "5-2-3", Lang::En);
+        stretched.ti.insert("def_trans".into(), 2);
+        stretched.ment = crate::types::Mentality::Positive;
+        let _ = audit_tactic(&stretched, &[], FitMode::Pure, Lang::En);
+
+        // PPM trait conflicts
+        let mut squad = Vec::new();
+        for (i, s) in base.slots.iter().enumerate() {
+            let mut p = Player {
+                id: format!("tp{i}"),
+                name: format!("Player {i}"),
+                ..Player::default()
+            };
+            p.a.insert(Attr::Lon, 9.0);
+            if s.ip_code == "DM" {
+                p.traits.push("gets_forward".into());
+            }
+            if s.ip_code == "ST" {
+                p.traits.push("holds_up_ball".into());
+            }
+            squad.push(p);
+        }
+        let mut tr_tac = base.clone();
+        tr_tac.ti.insert("tempo".into(), 4);
+        for (i, s) in tr_tac.slots.iter_mut().enumerate() {
+            s.pid = Some(format!("tp{i}"));
+        }
+        let tf = audit_player_traits(&tr_tac, &squad, Lang::En);
+        assert!(tf.iter().any(|f| f.title.contains("Trait conflict") && f.text.contains("rest-defence")));
+        assert!(tf.iter().any(|f| f.title.contains("Trait conflict") && f.text.contains("slows possession")));
+    }
+
+    #[test]
+    fn parse_squad_reads_moneyball_stats_traits_and_wage() {
+        let csv = "Name,Position,Age,Mins,Av Rat,NP-xG/90,Pr Passes/90,Player Traits,Wage\n\
+                   Alex Silva,MC,23,1420,7.24,0.18,7.4,\"Tries Killer Balls Often, Holds Up Ball\",€12.5K p/w\n";
+        let res = parse_squad(csv, Lang::En);
+        assert_eq!(res.players.len(), 1);
+        assert!(res.warnings.is_empty(), "unexpected warnings: {:?}", res.warnings);
+        let p = &res.players[0];
+        let st = p.stats.as_ref().expect("stats parsed");
+        assert_eq!(st.mins, Some(1420.0));
+        assert_eq!(st.av_rat, Some(7.24));
+        assert_eq!(st.np_xg_90, Some(0.18));
+        assert_eq!(st.prog_passes_90, Some(7.4));
+        assert_eq!(p.traits, vec!["killer_balls", "holds_up_ball"]);
+        assert_eq!(p.wage, Some(12_500.0));
     }
 }

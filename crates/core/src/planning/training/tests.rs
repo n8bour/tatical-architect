@@ -1131,3 +1131,54 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert_eq!(weight(&after, "chance"), weight(&before, "chance"));
         assert!(after.areas.windows(2).all(|w| w[0].weight >= w[1].weight));
     }
+
+    #[test]
+    fn calendar_year_freedom78_youth_templates_mentoring_and_dev_advice() {
+        // Calendar-year league (e.g. Brazil/MLS): opener 2026-02-02
+        let opener = ymd_to_days(2026, 2, 2);
+        let phase_of = |w_off: i64| match freedom78_week(opener + w_off * 7, false, 0, Some(opener), 1) {
+            Freedom78Week::Cycle { phase, .. } => phase,
+            _ => panic!("expected cycle week"),
+        };
+        assert_eq!(phase_of(0), "Development");
+        assert_eq!(phase_of(18), "Consolidation");
+        assert_eq!(phase_of(30), "Season Run-In");
+
+        // Youth templates have valid session IDs
+        let youth_tpls = builtin_youth_schedule_templates();
+        assert_eq!(youth_tpls.len(), 2);
+        for tpl in &youth_tpls {
+            for day in tpl.grid.unwrap() {
+                for sid in day {
+                    assert!(training_session(sid).is_some(), "invalid youth session {sid}");
+                }
+            }
+        }
+
+        // High-Prof (18) + Det (10) mentor is accepted and outranks Prof (12) + Det (18)
+        let mut high_prof = make_player("hp", "High Prof", &["DC"], 30.0, 130.0, 130.0);
+        high_prof.pers.insert("professionalism".into(), 18.0);
+        high_prof.a.insert(Attr::Det, 10.0);
+
+        let mut high_det = make_player("hd", "High Det", &["DC"], 30.0, 130.0, 130.0);
+        high_det.pers.insert("professionalism".into(), 12.0);
+        high_det.a.insert(Attr::Det, 18.0);
+
+        let m1 = make_player("m1", "Kid 1", &["DC"], 18.0, 105.0, 160.0);
+        let m2 = make_player("m2", "Kid 2", &["DC"], 19.0, 108.0, 158.0);
+        let (groups, unsafe_m) = build_mentoring(&[high_prof, high_det, m1, m2], &[], Lang::En);
+        assert!(unsafe_m.is_empty());
+        assert_eq!(groups.len(), 1);
+        let picked_mentor = groups[0].members.iter().find(|m| m.is_mentor).unwrap();
+        assert_eq!(picked_mentor.player_id, "hp");
+
+        // Age-gated youth development advice (16 vs 19 vs 28)
+        let p16 = make_player("y16", "Teen", &["MC"], 16.0, 100.0, 155.0);
+        let p19 = make_player("y19", "Prospect", &["MC"], 19.0, 115.0, 160.0);
+        let p28 = make_player("s28", "Prime", &["MC"], 28.0, 145.0, 145.0);
+        let a16 = youth_dev_advice(&p16, false, Lang::En).unwrap();
+        let a19 = youth_dev_advice(&p19, false, Lang::En).unwrap();
+        assert!(a16.contains("15–17"));
+        assert!(a19.contains("18–21"));
+        assert!(youth_dev_advice(&p28, true, Lang::En).is_none());
+    }

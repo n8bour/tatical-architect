@@ -209,6 +209,8 @@ pub struct IndividualTrainingRec {
     pub intensity: TrainingIntensity,
     /// Why this focus now, and what makes it change.
     pub reason: String,
+    /// Age-gated youth development guidance (EBFM / Cleon: 15–17 training vs 18+ 90-min starts).
+    pub dev_advice: Option<String>,
 }
 
 /// FM27 Rest/Condition intensity tier rule (`tier` 0..=4 from Very Low to Peak).

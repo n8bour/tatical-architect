@@ -58,6 +58,8 @@ pub enum SellReason {
     FeeFalling { months: i32 },
     /// Change in value since the baseline reading dated `since`.
     ValueTrend { delta: i64, since: String },
+    /// Durability modifier from Natural Fitness and Professionalism (EBFM/Cleon).
+    Durability { nat: u8, prof: Option<u8>, shift: i8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +120,25 @@ fn value_trend(p: &Player, baseline: Option<&ScoutBaseline>) -> Option<SellReaso
     })
 }
 
+/// Durability shift from extreme Natural Fitness (+ Professionalism for delayed aging).
+/// Only applies when `Attr::Nat` is explicitly populated.
+fn durability_shift(p: &Player) -> Option<(u8, Option<u8>, i8)> {
+    let nat_f = p.attr(Attr::Nat)?;
+    let nat = nat_f.round().clamp(1.0, 20.0) as u8;
+    let prof = p
+        .pers
+        .get("professionalism")
+        .or_else(|| p.pers.get("pro"))
+        .map(|v| v.round().clamp(1.0, 20.0) as u8);
+    if nat >= 16 && prof.is_some_and(|pr| pr >= 15) {
+        Some((nat, prof, 1))
+    } else if nat <= 8 {
+        Some((nat, prof, -1))
+    } else {
+        None
+    }
+}
+
 /// Sell signal of a squad player; `None` when there is none or age, CA or PA are unknown.
 /// An unknown contract end or `game_date` neither blocks the fee test nor adds a reason.
 /// Matching `baseline` is done by the player's `uniq`/`uid` only, never by name.
@@ -132,7 +153,9 @@ pub fn sell_signal(
     let age = p.age?;
     let gap = (p.pa? - p.ca?).round() as i32;
     let kind = peak_kind(p);
-    let peak = kind.peak_age();
+    let dur = durability_shift(p);
+    let shift = dur.map_or(0, |(_, _, s)| s);
+    let peak = (kind.peak_age() as i8 + shift).max(25) as u8;
     let months = game_date
         .zip(p.end.as_deref())
         .and_then(|(date, end)| months_until(end, date));
@@ -156,6 +179,9 @@ pub fn sell_signal(
         },
         SellReason::Gap(gap),
     ];
+    if let Some((nat, prof, shift)) = dur {
+        reasons.push(SellReason::Durability { nat, prof, shift });
+    }
     reasons.extend(months.map(|months| {
         if fee_falling {
             SellReason::FeeFalling { months }

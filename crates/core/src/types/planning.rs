@@ -149,6 +149,8 @@ pub struct GeneratedCandidate {
     pub score_v: f64,
     pub reasons: BTreeMap<String, String>,
     pub ment_why: String,
+    #[serde(default)]
+    pub plan_summary: String,
     pub audit: AuditReport,
     pub synergy: SynergyReport,
 }
@@ -606,6 +608,8 @@ impl ScoutPlayer {
             uniq: self.uniq.clone(),
             club: (!self.club.is_empty()).then(|| self.club.clone()),
             nat_pos,
+            stats: None,
+            traits: Vec::new(),
         }
     }
 }

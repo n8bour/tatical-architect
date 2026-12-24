@@ -1,13 +1,15 @@
 //! FM-style player profile overlay shared by Scouting and My Team › Squad: header band,
 //! facts strip, attribute sheet, personality/hidden columns, position map, and score bars.
 
-use crate::widgets::common::{attr_color, head_font, modal_overlay, pal, with_alpha, RADIUS};
+use crate::widgets::common::{attr_color, badge_pill, head_font, modal_overlay, pal, with_alpha, BadgeTone, RADIUS};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use ta_core::data::attr_name;
-use ta_core::types::{Attr, AttrCat, Foot, Lang, ScoutHid, ScoutPers, ScoutPosKey};
+use ta_core::data::{attr_name, l};
+use ta_core::engine::traits::trait_label;
+use ta_core::planning::{moneyball_profile, PviEntry, PviTier, MIN_SAMPLE_MINS};
+use ta_core::types::{Attr, AttrCat, Foot, Lang, Player, ScoutDb, ScoutHid, ScoutPers, ScoutPosKey};
 
 /// Personality rows: (key, PT, EN, high-is-bad).
 pub const PERS_ROWS: [(ScoutPers, &str, &str, bool); 8] = [
@@ -460,6 +462,176 @@ pub fn foot_text(foot: Option<Foot>, lf: Option<u8>, rf: Option<u8>, lang: Lang)
         ),
         _ => name.to_string(),
     }
+}
+
+/// Mustermann-style percentile bars (20% tiers, 5% steps), archetype badges, FM Stag PVI pill,
+/// and imported Player Traits (PPMs) chips for the shared player profile modal.
+pub fn moneyball_and_traits_section(
+    p: &Player,
+    cohort: Option<&ScoutDb>,
+    pvi: Option<&PviEntry>,
+    lang: Lang,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let prof = moneyball_profile(p, cohort, lang);
+    let mut box_el = div()
+        .v_flex()
+        .w_full()
+        .gap_2()
+        .child(profile_heading(
+            if prof.is_match_stats {
+                l(lang, "Moneyball (por 90 min)", "Moneyball (per 90)")
+            } else {
+                l(lang, "Percentis posicionais & arquétipos", "Positional percentiles & archetypes")
+            },
+            cx,
+        ));
+
+    let has_meta_row = pvi.is_some() || !prof.badges.is_empty() || prof.low_sample;
+    if has_meta_row {
+        let mut meta = div().h_flex().flex_wrap().items_center().gap_1();
+        if let Some(entry) = pvi {
+            let tone = match entry.tier {
+                PviTier::Overpaid => BadgeTone::Warn,
+                PviTier::Fair => BadgeTone::Muted,
+                PviTier::Good => BadgeTone::Info,
+                PviTier::Elite => BadgeTone::Good,
+            };
+            let suffix = if entry.estimated { "~" } else { "" };
+            meta = meta.child(badge_pill(
+                format!("PVI {}{:.2} · {}", suffix, entry.value, entry.tier.label(lang)),
+                tone,
+                cx,
+            ));
+        }
+        for b in &prof.badges {
+            meta = meta.child(badge_pill(b.label.clone(), BadgeTone::Good, cx));
+        }
+        if prof.low_sample {
+            let m = prof.mins.unwrap_or(0.0).round() as i32;
+            meta = meta.child(badge_pill(
+                match lang {
+                    Lang::Pt => format!("Amostra baixa ({m} < {} min)", MIN_SAMPLE_MINS as i32),
+                    Lang::En => format!("Low sample ({m} < {} min)", MIN_SAMPLE_MINS as i32),
+                },
+                BadgeTone::Warn,
+                cx,
+            ));
+        }
+        box_el = box_el.child(meta);
+    }
+
+    let mut bars = div().v_flex().w_full().gap(px(4.0));
+    for s in &prof.slices {
+        let col: Hsla = if s.percentile >= 80 {
+            rgb(pal::GOOD).into()
+        } else if s.percentile >= 60 {
+            rgb(pal::ATT_HI).into()
+        } else if s.percentile >= 40 {
+            rgb(pal::ATT_MID).into()
+        } else {
+            rgb(pal::WARN).into()
+        };
+        bars = bars.child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(122.0))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child(s.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(theme.border)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(s.percentile.min(100) as f32 / 100.0))
+                                .rounded_full()
+                                .bg(col),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(42.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(s.raw_display.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .text_xs()
+                        .font_bold()
+                        .text_color(col)
+                        .child(format!("{}%", s.percentile)),
+                ),
+        );
+    }
+    box_el = box_el.child(bars);
+
+    let note = if prof.is_match_stats {
+        l(
+            lang,
+            "Barras em degraus de 5% (bandas de 20%). Para estatísticas comparáveis entre ligas, mantenha essas ligas em Detalhe Completo.",
+            "Percentiles in 5% steps (20% tier bands). Keep scouted leagues on Full Detail for accurate per-90 comparisons.",
+        )
+        .to_string()
+    } else if prof.cohort_size > 0 {
+        match lang {
+            Lang::Pt => format!(
+                "Baseado em atributos vs. {} jogadores da mesma posição. Importe uma vista CSV/HTML com estatísticas /90 para modo Moneyball real.",
+                prof.cohort_size
+            ),
+            Lang::En => format!(
+                "Derived from attributes vs. {} positional peers. Import a per-90 CSV/HTML custom view for live Moneyball match stats.",
+                prof.cohort_size
+            ),
+        }
+    } else {
+        l(
+            lang,
+            "Baseado em atributos (referência calibrada). Importe uma vista CSV/HTML com estatísticas /90 para modo Moneyball real.",
+            "Derived from attributes (calibrated baseline). Import a per-90 CSV/HTML custom view for live Moneyball match stats.",
+        )
+        .to_string()
+    };
+    box_el = box_el.child(
+        div()
+            .text_size(px(10.5))
+            .text_color(theme.muted_foreground)
+            .child(note),
+    );
+
+    if !p.traits.is_empty() {
+        let mut tchips = div().h_flex().flex_wrap().gap_1();
+        for tr in &p.traits {
+            tchips = tchips.child(badge_pill(trait_label(tr, lang), BadgeTone::Muted, cx));
+        }
+        box_el = box_el
+            .child(div().pt_1().child(profile_heading(
+                l(lang, "Características (PPMs)", "Player traits (PPMs)"),
+                cx,
+            )))
+            .child(tchips);
+    }
+
+    box_el
 }
 
 /// Player profile modal: fixed header + facts strip, scrolling body with the main column and a

@@ -9,8 +9,8 @@ use crate::widgets::common::{
     panel, score_color, sort_header, truncate_graphemes,
 };
 use crate::widgets::profile::{
-    attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
-    profile_overlay, score_bar_row, traits_sheet,
+    attr_sheet, foot_text, moneyball_and_traits_section, position_map, profile_facts,
+    profile_header, profile_heading, profile_overlay, score_bar_row, traits_sheet,
 };
 use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
@@ -1986,10 +1986,12 @@ fn render_player_profile_modal(
     );
 
     let is_gk = p.is_only_gk() || p.pos_r[ScoutPosKey::Gk as usize] >= 15;
+    let p_full = p.to_player();
     let main = div()
         .v_flex()
         .child(attr_sheet(|a| Some(p.attrs[a.index()]).filter(|&v| v > 0), is_gk, lang, cx))
-        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t));
+        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t))
+        .child(moneyball_and_traits_section(&p_full, Some(db), None, lang, cx));
 
     let mut roles_box = div()
         .v_flex()

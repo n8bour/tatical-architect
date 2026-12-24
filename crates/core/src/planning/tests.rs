@@ -1282,3 +1282,147 @@
         assert!(sim.windows(2).all(|w| w[0].score >= w[1].score));
         assert!(ms < 1_000, "100k similar_players took {ms} ms");
     }
+
+    #[test]
+    fn generator_high_block_caps_dline_for_slow_cbs_and_builds_plan_summary() {
+        use crate::types::PlanStyle;
+        let mut ps = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        for p in &mut ps {
+            if p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pac, 9.0);
+                p.a.insert(Attr::Acc, 9.0);
+            }
+        }
+        let cfg = GeneratorConfig {
+            expect: Expectation::Title,
+            style: PlanStyle::HighBlock,
+            ..GeneratorConfig::default()
+        };
+        let en = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap();
+        assert_eq!(en.main.tactic.ti.get("dline"), Some(&2));
+        assert!(!en.main.plan_summary.is_empty());
+        assert!(en.main.plan_summary.contains("standard line"));
+
+        let pt = generate_tactic(&ps, &cfg, Lang::Pt, |_| {}).unwrap();
+        assert!(!pt.main.plan_summary.is_empty());
+        assert!(pt.main.plan_summary.contains("linha normal"));
+    }
+
+    #[test]
+    fn generator_handles_finisher_creator_and_dm_screen_squads() {
+        let base = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+
+        // Finisher-heavy squad
+        let mut finishers = base.clone();
+        for p in &mut finishers {
+            if p.has_pos_group(PosGroup::St) || p.has_pos_group(PosGroup::AmLr) {
+                p.a.insert(Attr::Fin, 18.0);
+                p.a.insert(Attr::Otb, 17.0);
+                p.a.insert(Attr::Pas, 9.0);
+                p.a.insert(Attr::Vis, 9.0);
+            }
+        }
+        let rf = generate_tactic(&finishers, &GeneratorConfig::default(), Lang::En, |_| {}).unwrap();
+        assert!(rf.main.synergy.box_n >= 2);
+
+        // Creator-heavy squad must stay capped at <= 3 playmakers
+        let mut creators = base.clone();
+        for p in &mut creators {
+            if p.has_pos_group(PosGroup::Mc) || p.has_pos_group(PosGroup::Amc) || p.has_pos_group(PosGroup::Dm) {
+                p.a.insert(Attr::Vis, 18.0);
+                p.a.insert(Attr::Pas, 18.0);
+                p.a.insert(Attr::Tec, 17.0);
+            }
+        }
+        let rc = generate_tactic(&creators, &GeneratorConfig::default(), Lang::En, |_| {}).unwrap();
+        assert!(rc.main.synergy.creators <= 3);
+
+        // DM-screen squad keeps solid rest-defence
+        let mut screens = base;
+        for p in &mut screens {
+            if p.has_pos_group(PosGroup::Dm) || p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pos, 17.0);
+                p.a.insert(Attr::Tck, 17.0);
+                p.a.insert(Attr::Cnt, 16.0);
+            }
+        }
+        let rd = generate_tactic(&screens, &GeneratorConfig::default(), Lang::En, |_| {}).unwrap();
+        assert!(rd.main.synergy.rd_n >= 3);
+    }
+
+    #[test]
+    fn gameplans_respect_shape_gap_tested_patience_and_smart_ois() {
+        use crate::engine::new_tactic;
+        use crate::types::Player;
+        let ps = parse_squad(&fixture("squad_en.csv"), Lang::En).players;
+        let opp = parse_squad(&fixture("squad_de.csv"), Lang::En).players;
+
+        // Wide IP/OOP gap tactic: Chase and HomeWeak must NOT set def_trans = 2
+        let mut wide = new_tactic("2-3-2-3 DM", "5-2-3", Lang::En);
+        crate::engine::hungarian::auto_pick_xi(&mut wide, &ps, FitMode::Pure);
+        assert!(crate::engine::audit::shape_gap(&wide) > crate::engine::audit::SHAPE_GAP_COUNTER_PRESS_MAX);
+
+        let chase = game_plan(&wide, &ps, GameStateKind::Chase, &opp, FitMode::Pure, Lang::En);
+        assert_ne!(chase.tactic.ti.get("def_trans"), Some(&2));
+        assert_eq!(chase.ois.len(), 3);
+
+        let hw_me = game_plan(&wide, &ps, GameStateKind::HomeWeak, &opp, FitMode::Me, Lang::En);
+        assert_ne!(hw_me.tactic.ti.get("def_trans"), Some(&2));
+        assert_ne!(hw_me.tactic.ti.get("patience"), Some(&2));
+
+        let protect = game_plan(&wide, &ps, GameStateKind::Protect, &opp, FitMode::Pure, Lang::En);
+        assert_ne!(protect.tactic.ti.get("patience"), Some(&2));
+        assert_eq!(protect.ois.len(), 3);
+
+        let eq = game_plan(&wide, &ps, GameStateKind::AwayEqual, &opp, FitMode::Pure, Lang::En);
+        assert_eq!(eq.ois.len(), 3);
+
+        // Attribute-driven OI rules: never tackle elite Dri/Agi hard; press low Cmp
+        let mut wizard = Player { id: "w".into(), name: "Wizard".into(), ..Player::default() };
+        wizard.a.insert(Attr::Dri, 17.0);
+        wizard.a.insert(Attr::Agi, 17.0);
+        wizard.a.insert(Attr::Cmp, 17.0);
+        let (w_ois, _) = crate::engine::insights::recommend_ois_for_danger(&wizard, PosGroup::AmLr, 0, Lang::En);
+        assert!(!w_ois.contains(&"Tackle harder"));
+        assert!(!w_ois.contains(&"Close down more"));
+
+        let mut shaky = Player { id: "s".into(), name: "Shaky".into(), ..Player::default() };
+        shaky.a.insert(Attr::Cmp, 9.0);
+        shaky.a.insert(Attr::Bra, 10.0);
+        let (s_ois, _) = crate::engine::insights::recommend_ois_for_danger(&shaky, PosGroup::Mc, 0, Lang::En);
+        assert!(s_ois.contains(&"Close down more"));
+        assert!(s_ois.contains(&"Tackle harder"));
+    }
+
+    #[test]
+    fn sell_peak_durability_and_syc_scouting_presets() {
+        use crate::planning::sell_peak::{sell_signal, SellReason};
+        use crate::types::Player;
+        let mut durable = Player {
+            pos: vec!["MC".into()],
+            age: Some(29.0),
+            ca: Some(150.0),
+            pa: Some(152.0),
+            end: Some("2029-06-30".into()),
+            ..Player::default()
+        };
+        durable.a.insert(Attr::Nat, 18.0);
+        durable.pers.insert("professionalism".into(), 17.0);
+        let sig = sell_signal(&durable, Some("2026-07-01"), None).unwrap();
+        assert!(sig.reasons.iter().any(|r| matches!(r, SellReason::Durability { shift: 1, .. })));
+        assert_eq!(sig.level, crate::planning::SellLevel::Watch); // peak shifted 29 -> 30
+
+        let mut fragile = durable.clone();
+        fragile.a.insert(Attr::Nat, 7.0);
+        fragile.age = Some(28.0);
+        let fsig = sell_signal(&fragile, Some("2026-07-01"), None).unwrap();
+        assert!(fsig.reasons.iter().any(|r| matches!(r, SellReason::Durability { shift: -1, .. })));
+        assert_eq!(fsig.level, crate::planning::SellLevel::SellNow); // peak shifted 29 -> 28
+
+        let low_ctx = ScoutContext { xi_ca: 90, ..ScoutContext::default() };
+        let presets = scout_presets(&low_ctx, Lang::En);
+        assert!(presets.iter().any(|p| p.key == "syc_expiring_fit"));
+        assert!(presets.iter().any(|p| p.key == "syc_zero_cost_youth"));
+        let phys = presets.iter().find(|p| p.key == "engine_physical").unwrap();
+        assert_eq!(phys.filter.attrs[0].min, Some(11));
+    }

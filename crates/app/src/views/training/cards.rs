@@ -258,6 +258,32 @@ pub(super) fn render_live_te(app: &ArchitectApp, lang: Lang, cx: &mut Context<Ar
             pct_or_dash(te.complexity),
         );
         col = col.child(div().text_xs().text_color(muted_fg).child(summary));
+        let cliff_areas: Vec<String> = te
+            .tu_areas
+            .iter()
+            .filter(|&&(_, pct)| pct < 41)
+            .map(|&(k, pct)| format!("{} ({pct}%)", area_display(k, lang)))
+            .collect();
+        if !cliff_areas.is_empty() {
+            col = col.child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(badge_pill(
+                        l(lang, "<41% crítico (motor)", "<41% engine cliff"),
+                        BadgeTone::Crit,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(cliff_areas.join(", ")),
+                    ),
+            );
+        }
         for line in &te.feedback {
             col = col.child(
                 div()
@@ -748,6 +774,14 @@ fn render_focus_cell(
                 .text_color(cx.theme().muted_foreground)
                 .child(rec.reason.clone()),
         )
+        .when_some(rec.dev_advice.as_ref(), |d, adv| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().primary)
+                    .child(adv.clone()),
+            )
+        })
 }
 
 pub(super) fn render_indiv_card(

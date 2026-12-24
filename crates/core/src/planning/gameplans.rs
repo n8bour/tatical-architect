@@ -243,6 +243,7 @@ pub fn game_plan(
     let mut subs: Vec<GamePlanSub> = Vec::new();
     let mut ois: Vec<GamePlanOi> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    let gap = crate::engine::audit::shape_gap(&t);
 
     // Snapshot initial slot metadata
     let slot_groups: Vec<PosGroup> = t
@@ -645,16 +646,26 @@ pub fn game_plan(
             let Some(a) = slot_info(&t.ip_form, &s.ip_code) else {
                 continue;
             };
-            let starter_sc = score_fn(starter, i);
+            let b_opt = slot_info(&t.oop_form, &s.oop_code);
+            let is_att_plan = matches!(kind, GameStateKind::Chase | GameStateKind::HomeWeak);
+            let oop_w = if is_att_plan { 0.30 } else { 0.45 };
+            let ip_w = 1.0 - oop_w;
+            let starter_dual = {
+                let ip_p = pos_factor(starter, a.group, a.side).min(1.0) as f64;
+                let oop_p = b_opt.as_ref().map_or(1.0, |b| pos_factor(starter, b.group, b.side).min(1.0) as f64);
+                score_fn(starter, i) * (ip_w * ip_p + oop_w * oop_p)
+            };
             let mut best_b: Option<(&Player, f64)> = None;
             for &b in &bench {
-                let v = score_fn(b, i) * (pos_factor(b, a.group, a.side).min(1.0) as f64);
+                let ip_p = pos_factor(b, a.group, a.side).min(1.0) as f64;
+                let oop_p = b_opt.as_ref().map_or(1.0, |bo| pos_factor(b, bo.group, bo.side).min(1.0) as f64);
+                let v = score_fn(b, i) * (ip_w * ip_p + oop_w * oop_p);
                 if best_b.is_none_or(|(_, bv)| v > bv) {
                     best_b = Some((b, v));
                 }
             }
             if let Some((b, bv)) = best_b {
-                let gain = bv - starter_sc;
+                let gain = bv - starter_dual;
                 if gain > 0.4 {
                     opts.push((i, b, gain));
                 }
@@ -844,18 +855,33 @@ pub fn game_plan(
                 )
                 .to_string(),
             );
-            set_ti(
-                &mut t,
-                &mut changes,
-                "def_trans",
-                2,
-                l(
-                    lang,
-                    "Recuperar a bola logo após a perda, perto da área deles.",
-                    "Win the ball back straight after losing it, near their box.",
-                )
-                .to_string(),
-            );
+            if gap <= crate::engine::audit::SHAPE_GAP_COUNTER_PRESS_MAX {
+                set_ti(
+                    &mut t,
+                    &mut changes,
+                    "def_trans",
+                    2,
+                    l(
+                        lang,
+                        "Recuperar a bola logo após a perda, perto da área deles.",
+                        "Win the ball back straight after losing it, near their box.",
+                    )
+                    .to_string(),
+                );
+            } else {
+                set_ti(
+                    &mut t,
+                    &mut changes,
+                    "def_trans",
+                    1,
+                    l(
+                        lang,
+                        "Formas IP/OOP distantes: transição equilibrada em vez de contra-pressão fora de forma.",
+                        "Wide IP/OOP shape gap: balanced transition instead of counter-pressing out of shape.",
+                    )
+                    .to_string(),
+                );
+            }
             if press >= 12.0 {
                 let cl = ti_val(&t, "loe");
                 set_ti(
@@ -1230,18 +1256,20 @@ pub fn game_plan(
                         ),
                     },
                 );
-                set_ti(
-                    &mut t,
-                    &mut changes,
-                    "patience",
-                    2,
-                    l(
-                        lang,
-                        "Sem pressa: só finalizar com a jogada certa.",
-                        "No rush: only shoot from the right move.",
-                    )
-                    .to_string(),
-                );
+                if ti_val(&t, "long_shots") != 0 {
+                    set_ti(
+                        &mut t,
+                        &mut changes,
+                        "long_shots",
+                        0,
+                        l(
+                            lang,
+                            "Evitar remates precipitados sem travar a transição com «Trabalhar Bola».",
+                            "Cut rushed long shots without stalling transitions with Work Ball Into Box.",
+                        )
+                        .to_string(),
+                    );
+                }
                 set_ti(
                     &mut t,
                     &mut changes,
@@ -1936,17 +1964,34 @@ pub fn game_plan(
             }
             if opp.len() >= 11 {
                 let rep = opponent_report(&t, players, opp, mode, lang);
+                let trap = ti_val(&t, "press_trap");
                 for d in rep.dangers {
+                    let grp = rep
+                        .them
+                        .iter()
+                        .find(|m| m.player_id == d.player_id)
+                        .map(|m| m.group)
+                        .unwrap_or(PosGroup::Amc);
+                    let (oi_list, why) = opp
+                        .iter()
+                        .find(|p| p.id == d.player_id)
+                        .map(|p| crate::engine::insights::recommend_ois_for_danger(p, grp, trap, lang))
+                        .unwrap_or_else(|| {
+                            (
+                                d.ois.clone(),
+                                l(
+                                    lang,
+                                    "Um dos três mais perigosos do adversário.",
+                                    "One of the opponent's three most dangerous players.",
+                                )
+                                .to_string(),
+                            )
+                        });
                     ois.push(GamePlanOi {
                         player: d.player_name,
                         code: d.code,
-                        ois: d.ois.into_iter().map(str::to_string).collect(),
-                        why: l(
-                            lang,
-                            "Um dos três mais perigosos do adversário.",
-                            "One of the opponent’s three most dangerous players.",
-                        )
-                        .to_string(),
+                        ois: oi_list.into_iter().map(str::to_string).collect(),
+                        why,
                     });
                 }
             } else {
@@ -2109,18 +2154,43 @@ pub fn game_plan(
                 )
                 .to_string(),
             );
-            set_ti(
-                &mut t,
-                &mut changes,
-                "patience",
-                2,
-                l(
-                    lang,
-                    "Contra bloco baixo, trabalhar a bola até à melhor oportunidade.",
-                    "Against a low block, work the ball until the best chance.",
-                )
-                .to_string(),
-            );
+            if mode == FitMode::Pure && ti_val(&t, "att_trans") != 2 {
+                set_ti(
+                    &mut t,
+                    &mut changes,
+                    "patience",
+                    2,
+                    l(
+                        lang,
+                        "Contra bloco baixo, trabalhar a bola até à melhor oportunidade.",
+                        "Against a low block, work the ball until the best chance.",
+                    )
+                    .to_string(),
+                );
+            } else {
+                set_ti(
+                    &mut t,
+                    &mut changes,
+                    "long_shots",
+                    0,
+                    l(
+                        lang,
+                        "Evitar remates forçados sem a penalização de «Trabalhar Bola para a Área».",
+                        "Cut low-value long shots without the FM27 penalty of Work Ball Into Box.",
+                    )
+                    .to_string(),
+                );
+                if mode == FitMode::Me {
+                    notes.push(
+                        l(
+                            lang,
+                            "Nos testes FM27, «Trabalhar Bola para a Área» perdeu pontos; optou-se por desencorajar remates de longe.",
+                            "In FM27 engine tests Work Ball Into Box cost points; Discourage Long Shots is used instead.",
+                        )
+                        .to_string(),
+                    );
+                }
+            }
             let cw = ti_val(&t, "width");
             set_ti(
                 &mut t,
@@ -2146,18 +2216,33 @@ pub fn game_plan(
                 )
                 .to_string(),
             );
-            set_ti(
-                &mut t,
-                &mut changes,
-                "def_trans",
-                2,
-                l(
-                    lang,
-                    "Recuperar logo após a perda, antes que saiam.",
-                    "Win it back straight after losing it, before they break.",
-                )
-                .to_string(),
-            );
+            if gap <= crate::engine::audit::SHAPE_GAP_COUNTER_PRESS_MAX {
+                set_ti(
+                    &mut t,
+                    &mut changes,
+                    "def_trans",
+                    2,
+                    l(
+                        lang,
+                        "Recuperar logo após a perda, antes que saiam.",
+                        "Win it back straight after losing it, before they break.",
+                    )
+                    .to_string(),
+                );
+            } else {
+                set_ti(
+                    &mut t,
+                    &mut changes,
+                    "def_trans",
+                    1,
+                    l(
+                        lang,
+                        "Formas IP/OOP distantes: transição equilibrada evita contra-pressão descoordenada.",
+                        "Wide IP/OOP shape gap: balanced transition avoids uncoordinated counter-pressing.",
+                    )
+                    .to_string(),
+                );
+            }
             if press >= 12.0 {
                 let ctr = ti_val(&t, "trigger");
                 set_ti(
@@ -2354,6 +2439,37 @@ pub fn game_plan(
                 )
                 .to_string(),
             );
+        }
+    }
+
+    // Populate attribute-driven OIs across Chase, Protect, and AwayEqual when opponent squad is loaded.
+    if ois.is_empty()
+        && opp.len() >= 11
+        && matches!(
+            kind,
+            GameStateKind::Chase | GameStateKind::Protect | GameStateKind::AwayEqual
+        )
+    {
+        let rep = opponent_report(&t, players, opp, mode, lang);
+        let trap = ti_val(&t, "press_trap");
+        for d in rep.dangers {
+            let grp = rep
+                .them
+                .iter()
+                .find(|m| m.player_id == d.player_id)
+                .map(|m| m.group)
+                .unwrap_or(PosGroup::Amc);
+            let (oi_list, why) = opp
+                .iter()
+                .find(|p| p.id == d.player_id)
+                .map(|p| crate::engine::insights::recommend_ois_for_danger(p, grp, trap, lang))
+                .unwrap_or_else(|| (d.ois.clone(), String::new()));
+            ois.push(GamePlanOi {
+                player: d.player_name,
+                code: d.code,
+                ois: oi_list.into_iter().map(str::to_string).collect(),
+                why,
+            });
         }
     }
 

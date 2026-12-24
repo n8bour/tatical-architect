@@ -3,9 +3,10 @@
 
 use crate::data::roles::{ATTR_META, ROLES};
 use crate::data::tactics_data::{FORMATIONS, TEAM_INSTRUCTIONS};
+use crate::engine::traits::parse_traits_cell;
 use crate::types::{
     Attr, FmfBlock, FmfContainer, FmfInspectReport, FmfMatches, FmfSection, FmfStream, Lang,
-    MajorityClub, MappedColumn, Mentality, ParsedSquad, Player, PlayerMeta,
+    MajorityClub, MappedColumn, Mentality, ParsedSquad, Player, PlayerMatchStats, PlayerMeta,
 };
 use flate2::read::{GzDecoder, ZlibDecoder};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,6 +36,9 @@ enum HeaderKey {
     Meta(&'static str),
     PosRating(&'static str),
     Attr(Attr),
+    Stat(&'static str),
+    Traits,
+    Finance(&'static str),
 }
 
 impl HeaderKey {
@@ -46,7 +50,121 @@ impl HeaderKey {
             Self::Meta(k) => format!("meta:{k}"),
             Self::PosRating(k) => format!("posr:{k}"),
             Self::Attr(a) => a.code().to_string(),
+            Self::Stat(k) => format!("stat:{k}"),
+            Self::Traits => "traits".to_string(),
+            Self::Finance(k) => format!("fin:{k}"),
         }
+    }
+}
+
+fn stat_alias(n: &str) -> Option<&'static str> {
+    match n {
+        "mins" | "minutes" | "min" | "minutos" => Some("mins"),
+        "apps" | "appearances" | "jogos" => Some("apps"),
+        "av rat" | "average rating" | "avg rating" | "rating" | "classificação média" | "classificacao media" => Some("av_rat"),
+        "gls/90" | "goals/90" | "gl/90" | "golos/90" => Some("goals_90"),
+        "np xg/90" | "non penalty xg/90" | "npxg/90" | "xg/90" => Some("np_xg_90"),
+        "xa/90" | "expected assists/90" => Some("xa_90"),
+        "kp/90" | "key passes/90" | "open play key passes/90" | "op kp/90" | "passes chave/90" => Some("key_passes_90"),
+        "pr passes/90" | "progressive passes/90" | "prog passes/90" | "passes progressivos/90" => Some("prog_passes_90"),
+        "pas %" | "pass %" | "pass completion %" | "pass completion" | "passes %" => Some("pass_pct"),
+        "drb/90" | "dribbles/90" | "dribles/90" => Some("dribbles_90"),
+        "tck/90" | "tackles won/90" | "tackles/90" | "desarmes/90" => Some("tackles_90"),
+        "int/90" | "interceptions/90" | "interceções/90" | "intercecoes/90" => Some("interceptions_90"),
+        "hdr %" | "headers won %" | "header win %" | "cabeceamentos %" => Some("hdr_pct"),
+        "hdrs w/90" | "headers won/90" | "headers/90" => Some("headers_90"),
+        "clr/90" | "clearances/90" | "cortes/90" => Some("clearances_90"),
+        "poss won/90" | "possession won/90" | "posse ganha/90" => Some("poss_won_90"),
+        "poss lost/90" | "possession lost/90" | "posse perdida/90" => Some("poss_lost_90"),
+        "pres c/90" | "pressures completed/90" | "press/90" => Some("pressures_90"),
+        "op crs c/90" | "crosses completed/90" | "crs c/90" | "crosses/90" | "cruzamentos/90" => Some("crosses_90"),
+        "sv %" | "save %" | "saves %" | "defesas %" => Some("save_pct"),
+        "xgp/90" | "xg prevented/90" | "xgp" => Some("xgp_90"),
+        "con/90" | "conceded/90" | "goals conceded/90" | "sofridos/90" => Some("conceded_90"),
+        _ => None,
+    }
+}
+
+fn finance_alias(n: &str) -> Option<&'static str> {
+    match n {
+        "wage" | "salary" | "salário" | "salario" => Some("wage"),
+        "transfer value" | "value" | "valor" => Some("value"),
+        "expires" | "contract expiry" | "contract end" | "contrato" => Some("end"),
+        "agreed playing time" | "squad status" | "estatuto" => Some("status"),
+        _ => None,
+    }
+}
+
+fn parse_stat_value(v: &str) -> Option<f32> {
+    let s = v.trim();
+    if s.is_empty() || s == "-" || s == "–" {
+        return None;
+    }
+    let cleaned = s
+        .replace('%', "")
+        .replace(['\u{00a0}', ' '], "");
+    // Handle `1,234` thousands vs `12,5` decimal commas.
+    let norm = if cleaned.contains(',') && cleaned.contains('.') {
+        cleaned.replace(',', "")
+    } else if cleaned.contains(',') {
+        let parts: Vec<&str> = cleaned.split(',').collect();
+        if parts.len() == 2 && parts[1].len() == 3 && parts[0].chars().all(|c| c.is_ascii_digit()) {
+            cleaned.replace(',', "")
+        } else {
+            cleaned.replace(',', ".")
+        }
+    } else {
+        cleaned
+    };
+    parse_leading_f32(&norm)
+}
+
+fn parse_money_cell(v: &str) -> Option<f64> {
+    let raw = v.trim();
+    if raw.is_empty() || raw == "-" || raw == "–" {
+        return None;
+    }
+    let low = raw.to_lowercase();
+    let stripped = low
+        .replace("p/w", "")
+        .replace("/w", "")
+        .replace(['€', '£', '$', '\u{00a0}', ' '], "");
+    let (num_str, mult) = if let Some(s) = stripped.strip_suffix('m') {
+        (s, 1_000_000.0)
+    } else if let Some(s) = stripped.strip_suffix('k') {
+        (s, 1_000.0)
+    } else {
+        (stripped.as_str(), 1.0)
+    };
+    let clean = parse_stat_value(num_str)? as f64;
+    (clean >= 0.0 && clean.is_finite()).then_some(clean * mult)
+}
+
+fn set_stat(stats: &mut PlayerMatchStats, key: &str, val: f32) {
+    match key {
+        "mins" => stats.mins = Some(val),
+        "apps" => stats.apps = Some(val),
+        "av_rat" => stats.av_rat = Some(val),
+        "goals_90" => stats.goals_90 = Some(val),
+        "np_xg_90" => stats.np_xg_90 = Some(val),
+        "xa_90" => stats.xa_90 = Some(val),
+        "key_passes_90" => stats.key_passes_90 = Some(val),
+        "prog_passes_90" => stats.prog_passes_90 = Some(val),
+        "pass_pct" => stats.pass_pct = Some(val),
+        "dribbles_90" => stats.dribbles_90 = Some(val),
+        "tackles_90" => stats.tackles_90 = Some(val),
+        "interceptions_90" => stats.interceptions_90 = Some(val),
+        "hdr_pct" => stats.hdr_pct = Some(val),
+        "headers_90" => stats.headers_90 = Some(val),
+        "clearances_90" => stats.clearances_90 = Some(val),
+        "poss_won_90" => stats.poss_won_90 = Some(val),
+        "poss_lost_90" => stats.poss_lost_90 = Some(val),
+        "pressures_90" => stats.pressures_90 = Some(val),
+        "crosses_90" => stats.crosses_90 = Some(val),
+        "save_pct" => stats.save_pct = Some(val),
+        "xgp_90" => stats.xgp_90 = Some(val),
+        "conceded_90" => stats.conceded_90 = Some(val),
+        _ => {}
     }
 }
 
@@ -159,6 +277,18 @@ fn header_to_key(h: &str) -> Option<HeaderKey> {
     }
     if AGE_ALIASES.contains(&n.as_str()) {
         return Some(HeaderKey::Age);
+    }
+    if matches!(
+        n.as_str(),
+        "player traits" | "preferred moves" | "traits" | "características" | "caracteristicas"
+    ) {
+        return Some(HeaderKey::Traits);
+    }
+    if let Some(st) = stat_alias(&n) {
+        return Some(HeaderKey::Stat(st));
+    }
+    if let Some(fin) = finance_alias(&n) {
+        return Some(HeaderKey::Finance(fin));
     }
     if let Some(meta) = meta_alias(&n) {
         return Some(HeaderKey::Meta(meta));
@@ -703,7 +833,10 @@ pub fn parse_squad(text: &str, lang: Lang) -> ParsedSquad {
         .iter()
         .filter(|k| matches!(k, Some(HeaderKey::Attr(_))))
         .count();
-    if attr_cols < 10 {
+    let has_stats_or_traits = header
+        .iter()
+        .any(|k| matches!(k, Some(HeaderKey::Stat(_) | HeaderKey::Traits)));
+    if attr_cols < 10 && !has_stats_or_traits {
         warnings.push(match lang {
             Lang::Pt => format!(
                 "Só reconheci {attr_cols} atributos. Para análise completa exporte uma vista com todos os atributos."
@@ -720,6 +853,7 @@ pub fn parse_squad(text: &str, lang: Lang) -> ParsedSquad {
             id: format!("p{idx}"),
             ..Player::default()
         };
+        let mut stats = PlayerMatchStats::default();
         let mut pos_r_order: Vec<(&'static str, f32)> = Vec::new();
 
         for (i, v) in r.iter().enumerate() {
@@ -753,7 +887,39 @@ pub fn parse_squad(text: &str, lang: Lang) -> ParsedSquad {
                         p.a.insert(*attr, n.clamp(1.0, 20.0));
                     }
                 }
+                HeaderKey::Stat(sk) => {
+                    if let Some(n) = parse_stat_value(v) {
+                        set_stat(&mut stats, sk, n);
+                    }
+                }
+                HeaderKey::Traits => {
+                    for tr in parse_traits_cell(v) {
+                        if !p.traits.contains(&tr) {
+                            p.traits.push(tr);
+                        }
+                    }
+                }
+                HeaderKey::Finance(fk) => match *fk {
+                    "wage" => p.wage = parse_money_cell(v),
+                    "value" => p.value = parse_money_cell(v),
+                    "end" => {
+                        let t = v.trim();
+                        if !t.is_empty() && t != "-" && t != "–" {
+                            p.end = Some(t.to_string());
+                        }
+                    }
+                    "status" => {
+                        let t = v.trim();
+                        if !t.is_empty() && t != "-" && t != "–" {
+                            p.status = Some(t.to_string());
+                        }
+                    }
+                    _ => {}
+                },
             }
+        }
+        if stats.has_any() {
+            p.stats = Some(stats);
         }
 
         if p.name.is_empty() {
@@ -799,7 +965,9 @@ pub fn parse_squad(text: &str, lang: Lang) -> ParsedSquad {
             p.id = format!("u{uid}");
         }
 
-        if !p.name.is_empty() && p.a.len() >= 3 {
+        if !p.name.is_empty()
+            && (p.a.len() >= 3 || p.stats.is_some() || !p.traits.is_empty())
+        {
             players.push(p);
         }
     }

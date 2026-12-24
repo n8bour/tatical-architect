@@ -655,7 +655,22 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(cand.ment_why.clone()),
-        );
+        )
+        .when(!cand.plan_summary.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted)
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(cand.plan_summary.clone()),
+            )
+        });
 
     // Section 2: XI Table
     let mut xi_rows = div().v_flex().gap_1();

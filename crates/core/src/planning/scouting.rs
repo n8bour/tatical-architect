@@ -1448,14 +1448,31 @@ pub fn scout_filter(
         }
     }
 
+/// Fast attribute-proxy rank used before truncating huge scouting pools so lower-CA physical
+/// outliers and role specialists are not discarded before full scoring.
+fn pre_rank_key(p: &ScoutPlayer, fit_mode: FitMode, role: Option<&Role>) -> u32 {
+    let ca = u32::from(p.ca.unwrap_or(0));
+    let phys_sum = u32::from(p.attrs[Attr::Pac.index()])
+        + u32::from(p.attrs[Attr::Acc.index()])
+        + u32::from(p.attrs[Attr::Jum.index()])
+        + u32::from(p.attrs[Attr::Sta.index()])
+        + u32::from(p.attrs[Attr::Ant.index()]);
+    if let Some(r) = role {
+        let key_sum: u32 = r.key.iter().map(|a| u32::from(p.attrs[a.index()]) * 2).sum();
+        let pref_sum: u32 = r.pref.iter().map(|a| u32::from(p.attrs[a.index()])).sum();
+        let me_bonus = if fit_mode == FitMode::Me { phys_sum * 2 } else { 0 };
+        (key_sum + pref_sum + me_bonus) * 10 + ca
+    } else {
+        let mult = if fit_mode == FitMode::Me { 3 } else { 1 };
+        ca.max(1) + phys_sum * mult
+    }
+}
+
     if let Some(ref rid) = f.role {
         if let Some(role) = role_by_id(rid) {
             if matches.len() > 30_000 {
-                matches.sort_by(|a, b| {
-                    db.players[b.index]
-                        .ca
-                        .unwrap_or(0)
-                        .cmp(&db.players[a.index].ca.unwrap_or(0))
+                matches.sort_by_key(|m| {
+                    std::cmp::Reverse(pre_rank_key(&db.players[m.index], ctx.fit_mode, Some(role)))
                 });
                 matches.truncate(30_000);
             }
@@ -1475,13 +1492,12 @@ pub fn scout_filter(
     if f.sort == ScoutSort::Gain {
         if let Some(tactic) = ctx.tactic {
             if !ctx.squad.is_empty() {
-                matches.sort_by(|a, b| {
-                    db.players[b.index]
-                        .ca
-                        .unwrap_or(0)
-                        .cmp(&db.players[a.index].ca.unwrap_or(0))
-                });
-                matches.truncate(3_000);
+                if matches.len() > 3_000 {
+                    matches.sort_by_key(|m| {
+                        std::cmp::Reverse(pre_rank_key(&db.players[m.index], ctx.fit_mode, None))
+                    });
+                    matches.truncate(3_000);
+                }
                 for m in &mut matches {
                     if let Some(g) = best_gain(&db.players[m.index], tactic, ctx.squad, ctx.fit_mode) {
                         m.gain = Some(g.gain);
@@ -1766,19 +1782,40 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             key: "engine_physical",
             icon: "⚡",
             name: l(lang, "Físico do motor FM27", "FM27 engine physicals").to_string(),
-            desc: l(
-                lang,
-                "Velocidade, Aceleração e Resistência ≥ 13, até 30 anos: o nível da Liga Portugal pelas medianas de squirrel_plays; são os atributos que mais pesam no motor FM27.",
-                "Pace, Acceleration and Stamina ≥ 13, up to 30 years old: Liga Portugal level by squirrel_plays' league medians; the attributes the FM27 match engine rewards most.",
-            )
-            .to_string(),
+            desc: {
+                let min_phys = if xi_ca >= 145 {
+                    14
+                } else if xi_ca >= 115 {
+                    13
+                } else if xi_ca >= 95 {
+                    12
+                } else {
+                    11
+                };
+                match lang {
+                    Lang::Pt => format!(
+                        "Velocidade, Aceleração e Resistência ≥ {min_phys}, até 30 anos (ajustado ao nível do teu XI): os atributos que mais pesam no motor FM27."
+                    ),
+                    Lang::En => format!(
+                        "Pace, Acceleration and Stamina ≥ {min_phys}, up to 30 years old (scaled to your XI level): the attributes the FM27 match engine rewards most."
+                    ),
+                }
+            },
             filter: ScoutFilter {
                 age_max: Some(30),
                 attrs: [Attr::Pac, Attr::Acc, Attr::Sta]
                     .into_iter()
                     .map(|k| ScoutAttrFilter {
                         k: Some(k),
-                        min: Some(13),
+                        min: Some(if xi_ca >= 145 {
+                            14
+                        } else if xi_ca >= 115 {
+                            13
+                        } else if xi_ca >= 95 {
+                            12
+                        } else {
+                            11
+                        }),
                     })
                     .collect(),
                 sort: ScoutSort::Ca,
@@ -1848,6 +1885,48 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             need_squad: true,
             need_my_club: false,
             weak_spot: true,
+        },
+        ScoutPreset {
+            key: "syc_expiring_fit",
+            icon: "🎯",
+            name: l(lang, "Reforços em fim de contrato", "Expiring tactical upgrades").to_string(),
+            desc: l(
+                lang,
+                "Contrato a acabar em ≤ 6 meses, ordenado pelo ganho tático real (sem corte alto de CA).",
+                "Contracts ending within 6 months, ranked by real tactical gain (skipping harsh CA cutoffs).",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                end_months: Some(6),
+                ca_min: Some(xi_ca.saturating_sub(25).max(50)),
+                sort: ScoutSort::Gain,
+                ..d()
+            },
+            need_squad: true,
+            need_my_club: false,
+            weak_spot: false,
+        },
+        ScoutPreset {
+            key: "syc_zero_cost_youth",
+            icon: "🌱",
+            name: l(lang, "Jovens baratos e profissionais", "Low-cost high-prof youth").to_string(),
+            desc: l(
+                lang,
+                "Até 21 anos, valor muito baixo e Profissionalismo ≥ 14 (ineficiência de mercado).",
+                "Up to 21, very low value and Professionalism ≥ 14 (market inefficiency).",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                age_max: Some(21),
+                value_max: Some((cheap / 4).max(250_000)),
+                pa_min: Some(xi_ca.saturating_add(15).clamp(120, 145)),
+                prof_min: Some(14),
+                sort: ScoutSort::Likely,
+                ..d()
+            },
+            need_squad: false,
+            need_my_club: false,
+            weak_spot: false,
         },
     ]
 }

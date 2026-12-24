@@ -521,6 +521,26 @@ pub(super) fn render_season_planner_card(
         .min_w_0()
         .gap_3()
         .child(actions_row)
+        .when(app.training_ui.season_team == TrainingTeam::Youth, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(border)
+                    .bg(with_alpha(muted_bg, 0.7))
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(l(
+                        lang,
+                        "Formação (EBFM/Cleon): replique a forma da equipa principal para familiaridade, mas priorize horários físicos/bola em vez de preparação tática.",
+                        "Youth pipeline (EBFM/Cleon): mirror the first-team shape for familiarity, but prioritize physical/ball-work schedules over tactical prep.",
+                    )),
+            )
+        })
         .when_some(app.state.training_season_status.as_ref(), |d, status| {
             let is_err = app.training_ui.season_status_is_err;
             d.child(

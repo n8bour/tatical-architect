@@ -65,6 +65,7 @@ pub enum SquadSortCol {
     Wage,
     ContractEnd,
     Sell,
+    Pvi,
     Pers(&'static str),
     Hid(&'static str),
 }
@@ -249,6 +250,8 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
         take(&mut p.foot, &old.foot, Option::is_none, false);
         take(&mut p.lf, &old.lf, Option::is_none, false);
         take(&mut p.rf, &old.rf, Option::is_none, false);
+        take(&mut p.stats, &old.stats, Option::is_none, false);
+        take(&mut p.traits, &old.traits, Vec::is_empty, false);
     }
     matched
 }
@@ -320,6 +323,71 @@ pub(crate) fn ingest_squad_text(
     };
 
     let count = parsed.players.len();
+    // Stats/traits-only FM custom view imports enrich the existing squad without replacing attributes.
+    if !to_opp
+        && !app.state.squad.is_empty()
+        && parsed.players.iter().all(|p| p.a.len() < 10)
+        && parsed
+            .players
+            .iter()
+            .any(|p| p.stats.is_some() || !p.traits.is_empty())
+    {
+        let mut updated = 0usize;
+        for imp in &parsed.players {
+            let imp_uid = imp
+                .uniq
+                .as_deref()
+                .or(imp.uid.as_deref())
+                .or(imp.meta.uid.as_deref());
+            let imp_name = imp.name.trim().to_lowercase();
+            let target = app.state.squad.iter_mut().find(|sp| {
+                if let Some(u) = imp_uid {
+                    let su = sp
+                        .uniq
+                        .as_deref()
+                        .or(sp.uid.as_deref())
+                        .or(sp.meta.uid.as_deref());
+                    if su == Some(u) {
+                        return true;
+                    }
+                }
+                !imp_name.is_empty() && sp.name.trim().to_lowercase() == imp_name
+            });
+            if let Some(sp) = target {
+                if let Some(st) = &imp.stats {
+                    sp.stats = Some(st.clone());
+                }
+                for tr in &imp.traits {
+                    if !sp.traits.contains(tr) {
+                        sp.traits.push(tr.clone());
+                    }
+                }
+                if sp.wage.is_none() && imp.wage.is_some() {
+                    sp.wage = imp.wage;
+                }
+                if sp.value.is_none() && imp.value.is_some() {
+                    sp.value = imp.value;
+                }
+                if sp.end.is_none() && imp.end.is_some() {
+                    sp.end = imp.end.clone();
+                }
+                if sp.status.is_none() && imp.status.is_some() {
+                    sp.status = imp.status.clone();
+                }
+                updated += 1;
+            }
+        }
+        app.state.persist();
+        app.state.set_toast(
+            match lang {
+                Lang::Pt => format!("Estatísticas/características atualizadas para {updated} jogadores."),
+                Lang::En => format!("Updated match stats / traits for {updated} squad players."),
+            },
+            ToastKind::Success,
+        );
+        cx.notify();
+        return;
+    }
     if to_opp {
         let prev_key = app.state.opponent_key.clone();
         if app

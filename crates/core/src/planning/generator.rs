@@ -311,7 +311,7 @@ fn team_penalty(
             Severity::Crit => pen += 18.0,
             Severity::Warn => match f.cat {
                 AuditCat::Coherence | AuditCat::Squad | AuditCat::Complexity => pen += 3.5,
-                AuditCat::Ip | AuditCat::Oop => pen += 2.0,
+                AuditCat::Ip | AuditCat::Oop => pen += 2.2,
             },
             Severity::Info | Severity::Good => {}
         }
@@ -408,10 +408,44 @@ fn team_penalty(
     pen
 }
 
+/// Average Pace/Acceleration of the XI's centre-backs (`PosGroup::Dc`).
+fn xi_cb_pace(t: &Tactic, players: &[Player]) -> Option<f32> {
+    let mut sum = 0.0_f32;
+    let mut n = 0_usize;
+    for s in &t.slots {
+        let Some(a) = slot_info(&t.ip_form, &s.ip_code) else {
+            continue;
+        };
+        if a.group != PosGroup::Dc {
+            continue;
+        }
+        let Some(pid) = s.pid.as_deref() else {
+            continue;
+        };
+        let Some(p) = players.iter().find(|p| p.id == pid) else {
+            continue;
+        };
+        if let (Some(pac), Some(acc)) = (p.attr(Attr::Pac), p.attr(Attr::Acc)) {
+            sum += (pac + acc) / 2.0;
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sum / n as f32)
+}
+
 /// Apply the chosen out-of-possession plan on top of the squad-driven instructions.
 /// Line and trigger press move in opposite directions; counter-press only when shapes stay close.
-fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f64, lang: Lang) {
+/// Never pushes the line higher than Standard when centre-backs average below 12 Pace/Acceleration.
+fn apply_style(
+    g: &mut GeneratedTis,
+    style: PlanStyle,
+    exp: Expectation,
+    gap: f64,
+    cb_pace: Option<f32>,
+    lang: Lang,
+) {
     let trigger = g.ti.get("trigger").copied().unwrap_or(2);
+    let slow_cbs = cb_pace.filter(|&sp| sp < 12.0);
     let mut set = |k: &str, v: usize, why: &str| {
         g.ti.insert(k.to_string(), v);
         g.reasons.insert(k.to_string(), why.to_string());
@@ -420,7 +454,14 @@ fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f6
         PlanStyle::Auto => {}
         PlanStyle::HighBlock => {
             set("loe", 2, l(lang, "Plano bloco alto: pressão alta para prender o adversário.", "High block plan: a high press pins the opponent back."));
-            set("dline", 3, l(lang, "Plano bloco alto: linha subida comprime o espaço.", "High block plan: a higher line compresses the space."));
+            if let Some(sp) = slow_cbs {
+                set("dline", 2, &match lang {
+                    Lang::Pt => format!("Centrais lentos ({sp:.1}): linha mantida em Normal para proteger as costas."),
+                    Lang::En => format!("Slow centre-backs ({sp:.1}): defensive line held at Standard to protect space in behind."),
+                });
+            } else {
+                set("dline", 3, l(lang, "Plano bloco alto: linha subida comprime o espaço.", "High block plan: a higher line compresses the space."));
+            }
             if trigger > 2 {
                 set("trigger", 2, l(lang, "Linha subida: pressão por gatilho equilibrada para não abrir as costas.", "Higher line: balanced trigger press so the space in behind stays shut."));
             }
@@ -431,7 +472,14 @@ fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f6
             }
         }
         PlanStyle::ShiftingBlock => {
-            set("dline", 3, l(lang, "Plano segurar a linha: linha subida mantém o bloco compacto.", "Hold-the-line plan: a higher line keeps the block compact."));
+            if let Some(sp) = slow_cbs {
+                set("dline", 2, &match lang {
+                    Lang::Pt => format!("Centrais lentos ({sp:.1}): linha mantida em Normal para evitar bolas nas costas."),
+                    Lang::En => format!("Slow centre-backs ({sp:.1}): defensive line held at Standard to avoid balls in behind."),
+                });
+            } else {
+                set("dline", 3, l(lang, "Plano segurar a linha: linha subida mantém o bloco compacto.", "Hold-the-line plan: a higher line keeps the block compact."));
+            }
             let (v, why) = if exp == Expectation::Low {
                 (0, l(lang, "Plano segurar a linha: bloco baixo.", "Hold-the-line plan: low block."))
             } else {
@@ -440,6 +488,45 @@ fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f6
             set("loe", v, why);
             set("def_trans", 0, l(lang, "Plano segurar a linha: reagrupa primeiro.", "Hold-the-line plan: regroup first."));
         }
+    }
+}
+
+fn build_plan_summary(
+    ip_form: &str,
+    oop_form: &str,
+    t: &Tactic,
+    sr: &SynergyReport,
+    style: PlanStyle,
+    lang: Lang,
+) -> String {
+    let loe = t.ti.get("loe").copied().unwrap_or(1);
+    let dline = t.ti.get("dline").copied().unwrap_or(2);
+    let def_trans = t.ti.get("def_trans").copied().unwrap_or(1);
+    let press_txt = match loe {
+        2 => l(lang, "pressão alta", "high press"),
+        1 => l(lang, "bloco médio", "mid block"),
+        _ => l(lang, "bloco baixo", "low block"),
+    };
+    let line_txt = match dline {
+        3 | 4 => l(lang, "linha subida", "higher line"),
+        2 => l(lang, "linha normal", "standard line"),
+        _ => l(lang, "linha baixa", "lower line"),
+    };
+    let trans_txt = match def_trans {
+        2 => l(lang, "contra-pressão", "counter-press"),
+        0 => l(lang, "reagrupamento", "regroup"),
+        _ => l(lang, "transição equilibrada", "balanced transition"),
+    };
+    let plan_lbl = style.label(lang);
+    match lang {
+        Lang::Pt => format!(
+            "{ip_form} → {oop_form} ({plan_lbl}): {} na área, {} criativo(s), {} na rest-defence; {press_txt}, {line_txt}, {trans_txt}.",
+            sr.box_n, sr.creators, sr.rd_n
+        ),
+        Lang::En => format!(
+            "{ip_form} → {oop_form} ({plan_lbl}): {} box attacker(s), {} creator(s), {} in rest-defence; {press_txt}, {line_txt}, {trans_txt}.",
+            sr.box_n, sr.creators, sr.rd_n
+        ),
     }
 }
 
@@ -757,6 +844,32 @@ pub fn generate_tactic(
                 }
             }
         }
+        // Single-slot IP role neighborhood polish inside improve (TODO.md #3)
+        for si in 0..t.slots.len() {
+            if t.slots[si].pid.is_none() {
+                continue;
+            }
+            let Some(a) = slot_info(&t.ip_form, &t.slots[si].ip_code) else {
+                continue;
+            };
+            if a.group == PosGroup::Gk {
+                continue;
+            }
+            let orig_ip = t.slots[si].ip.clone();
+            let mut best_ip = orig_ip.clone();
+            for role in ip_candidates(&a) {
+                if role.id == orig_ip {
+                    continue;
+                }
+                t.slots[si].ip = role.id.to_string();
+                let v = objective(&*t, &mut *scorer).v;
+                if v > best + 1e-6 {
+                    best = v;
+                    best_ip = role.id.to_string();
+                }
+            }
+            t.slots[si].ip = best_ip;
+        }
     };
 
     let optimised = shortlist.len();
@@ -782,7 +895,7 @@ pub fn generate_tactic(
         t.name = format!("{} ({})", pr.ip, l(lang, "gerada", "generated"));
         assign(&mut t, &mut scorer);
         let mut prov = generate_tis(&t, players, exp, lang);
-        apply_style(&mut prov, cfg.style, exp, shape_gap(&t), lang);
+        apply_style(&mut prov, cfg.style, exp, shape_gap(&t), xi_cb_pace(&t, players), lang);
         t.ti = prov.ti;
         t.ment = prov.ment;
         for pass in 0..2 {
@@ -808,7 +921,7 @@ pub fn generate_tactic(
             assign(&mut t, &mut scorer);
             if pass == 0 {
                 let mut prov = generate_tis(&t, players, exp, lang);
-                apply_style(&mut prov, cfg.style, exp, shape_gap(&t), lang);
+                apply_style(&mut prov, cfg.style, exp, shape_gap(&t), xi_cb_pace(&t, players), lang);
                 t.ti = prov.ti;
                 t.ment = prov.ment;
             }
@@ -826,6 +939,7 @@ pub fn generate_tactic(
             score_v: e.v,
             reasons: BTreeMap::new(),
             ment_why: String::new(),
+            plan_summary: String::new(),
             audit: audit_tactic(&new_tactic(pr.ip, pr.oop, lang), &[], cfg.fit_mode, lang),
             synergy: synergy_report(&new_tactic(pr.ip, pr.oop, lang), &[], lang),
         });
@@ -846,7 +960,7 @@ pub fn generate_tactic(
     // ---------- 3. Reasoned Team Instructions + TI-aware role polish + PIs + final scoring
     for r in &mut results {
         let mut g = generate_tis(&r.tactic, players, exp, lang);
-        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
+        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), xi_cb_pace(&r.tactic, players), lang);
         r.tactic.ti = g.ti;
         r.tactic.ment = g.ment;
         r.ment_why = g.ment_why;
@@ -879,7 +993,7 @@ pub fn generate_tactic(
         // Player instructions first: they count towards the complexity the team ones must fit in.
         assign_pis(&mut r.tactic, players);
         let mut g = generate_tis(&r.tactic, players, exp, lang);
-        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
+        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), xi_cb_pace(&r.tactic, players), lang);
         r.tactic.ti = g.ti;
         r.reasons = g.reasons;
 
@@ -910,6 +1024,7 @@ pub fn generate_tactic(
         r.audit = audit_tactic(&r.tactic, players, cfg.fit_mode, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
+        r.plan_summary = build_plan_summary(&r.ip_form, &r.oop_form, &r.tactic, &r.synergy, cfg.style, lang);
         let shape = shape_bonus(&r.tactic.ip_form, &r.tactic.oop_form);
         r.total = (e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen + shape)
             .round()

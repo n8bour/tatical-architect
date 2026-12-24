@@ -4,7 +4,9 @@ pub mod gameplans;
 pub mod generator;
 pub mod instructions;
 pub mod match_plan;
+pub mod moneyball;
 pub mod opponent_variants;
+pub mod pvi;
 pub mod release_clause;
 pub mod sale_offers;
 pub mod sale_plan;
@@ -21,6 +23,8 @@ pub use generator::{
     generate_tactic, pair_cost, tactic_change_note, weak_spots, FormationPair,
 };
 pub use instructions::{generate_tis, GeneratedTis};
+pub use moneyball::{moneyball_profile, ArchetypeBadge, MoneyballProfile, MoneyballSlice, MIN_SAMPLE_MINS};
+pub use pvi::{squad_pvi, PviEntry, PviTier};
 pub use release_clause::{
     applicable_clause, apply_release_clauses, clause_within_value, my_club_nation,
 };
