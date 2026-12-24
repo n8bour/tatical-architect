@@ -61,10 +61,17 @@ pub enum PlanStyle {
     HighBlock,
     /// Hold the line / shifting block: higher line, deeper compact block, regroup.
     ShiftingBlock,
+    /// Maddux (@GRMFM) cautious possession: Cautious mentality, shorter passing, high press + Trap Inside + Stop Crosses, specialized OOP DM.
+    ControlledPossession,
 }
 
 impl PlanStyle {
-    pub const ALL: [PlanStyle; 3] = [Self::Auto, Self::HighBlock, Self::ShiftingBlock];
+    pub const ALL: [PlanStyle; 4] = [
+        Self::Auto,
+        Self::HighBlock,
+        Self::ShiftingBlock,
+        Self::ControlledPossession,
+    ];
 
     /// Out-of-possession shapes allowed for this plan (`None` = any).
     pub const fn oop_shapes(self) -> Option<&'static [&'static str]> {
@@ -72,6 +79,9 @@ impl PlanStyle {
             Self::Auto => None,
             Self::HighBlock => Some(&["4-2-3-1 Wide", "4-2-3-1 DM Wide", "4-2-4 DM Wide"]),
             Self::ShiftingBlock => Some(&["4-4-2", "4-4-2 DM Wide", "4-1-4-1 DM Wide", "5-4-1"]),
+            Self::ControlledPossession => {
+                Some(&["4-3-3 DM Wide", "4-1-4-1 DM Wide", "4-2-3-1 DM Wide"])
+            }
         }
     }
 
@@ -83,6 +93,8 @@ impl PlanStyle {
             (Self::HighBlock, Lang::En) => "High block (camping)",
             (Self::ShiftingBlock, Lang::Pt) => "Segurar a linha (bloco compacto)",
             (Self::ShiftingBlock, Lang::En) => "Hold the line (shifting block)",
+            (Self::ControlledPossession, Lang::Pt) => "Posse controlada (Cautious)",
+            (Self::ControlledPossession, Lang::En) => "Controlled possession (Cautious)",
         }
     }
 }
@@ -98,7 +110,127 @@ pub enum FitMode {
     Me,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeagueSource {
+    /// Live domestic league table extracted from `fmsave.Save.league_tables()`.
+    SaveTable,
+    /// Pre-season domestic club list extracted from `fmsave.Save.fixtures()`.
+    SaveFixtures,
+    /// Estimated same-nation tier peer band computed from `club_reputation` and top-12 CA.
+    #[default]
+    PeerBand,
+}
+
+impl LeagueSource {
+    pub const fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::SaveTable, Lang::Pt) => "Tabela do save",
+            (Self::SaveTable, Lang::En) => "Save table",
+            (Self::SaveFixtures, Lang::Pt) => "Calendário (pré-época)",
+            (Self::SaveFixtures, Lang::En) => "Pre-season fixtures",
+            (Self::PeerBand, Lang::Pt) => "Escalão estimado",
+            (Self::PeerBand, Lang::En) => "Tier estimate",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLeagueClub {
+    pub club_uid: String,
+    pub club_name: String,
+    pub position: Option<u16>,
+    pub played: u16,
+    pub points: i16,
+    pub goals_for: u16,
+    pub goals_against: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLeague {
+    pub competition_id: Option<i64>,
+    pub name: String,
+    pub source: LeagueSource,
+    pub objective: Option<String>,
+    pub clubs: Vec<SaveLeagueClub>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelativeStrength {
+    Dominant,
+    Strong,
+    #[default]
+    Mid,
+    Underdog,
+}
+
+impl RelativeStrength {
+    pub const fn suggested_expectation(self) -> Expectation {
+        match self {
+            Self::Dominant => Expectation::Title,
+            Self::Strong => Expectation::Top,
+            Self::Mid => Expectation::Mid,
+            Self::Underdog => Expectation::Low,
+        }
+    }
+
+    pub const fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::Dominant, Lang::Pt) => "Dominante",
+            (Self::Dominant, Lang::En) => "Dominant",
+            (Self::Strong, Lang::Pt) => "Forte",
+            (Self::Strong, Lang::En) => "Strong",
+            (Self::Mid, Lang::Pt) => "Equilibrado",
+            (Self::Mid, Lang::En) => "Mid-table",
+            (Self::Underdog, Lang::Pt) => "Outsider",
+            (Self::Underdog, Lang::En) => "Underdog",
+        }
+    }
+}
+
+/// League-level attribute benchmarks and relative squad strength derived from the save DB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeagueContext {
+    pub name: String,
+    pub source: LeagueSource,
+    pub club_count: usize,
+    pub strength_rank: usize,
+    pub table_position: Option<u16>,
+    pub table_played: u16,
+    pub our_ca: f32,
+    pub league_avg_ca: f32,
+    pub strength_pct: u8,
+    pub strength: RelativeStrength,
+    pub board_expect: Option<Expectation>,
+    pub league_pace: f32,
+    pub league_fw_pace: f32,
+    pub league_cb_pace: f32,
+    pub league_cb_air: f32,
+    pub league_st_air: f32,
+    pub league_tech: f32,
+    pub league_energy: f32,
+    pub league_dri: f32,
+    pub league_iq: f32,
+    pub league_stamina: f32,
+    pub league_gk_shot: f32,
+    pub league_def: f32,
+}
+
+impl LeagueContext {
+    pub fn ca_delta(&self) -> f32 {
+        self.our_ca - self.league_avg_ca
+    }
+
+    pub fn suggested_expectation(&self) -> Expectation {
+        self.strength.suggested_expectation()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneratorConfig {
     pub expect: Expectation,
@@ -111,6 +243,9 @@ pub struct GeneratorConfig {
     pub fit_mode: FitMode,
     /// Penalise wide players whose preferred foot doesn't suit the role's side (see `foot_factor`).
     pub weak_foot_flanks: bool,
+    /// Optional league benchmark & relative squad strength from the `.fm` save.
+    #[serde(default)]
+    pub league: Option<LeagueContext>,
 }
 
 impl Default for GeneratorConfig {
@@ -125,6 +260,7 @@ impl Default for GeneratorConfig {
             style: PlanStyle::Auto,
             fit_mode: FitMode::Pure,
             weak_foot_flanks: true,
+            league: None,
         }
     }
 }
@@ -148,7 +284,12 @@ pub struct GeneratedCandidate {
     pub total: u8,
     pub score_v: f64,
     pub reasons: BTreeMap<String, String>,
+    /// Localised reasons for each applied player instruction, keyed by `slot.ip_code`.
+    #[serde(default)]
+    pub pi_reasons: BTreeMap<String, Vec<(String, String)>>,
     pub ment_why: String,
+    #[serde(default)]
+    pub plan_summary: String,
     pub audit: AuditReport,
     pub synergy: SynergyReport,
 }
@@ -161,6 +302,8 @@ pub struct GeneratorResult {
     pub considered: usize,
     pub optimised: usize,
     pub expect: Expectation,
+    #[serde(default)]
+    pub league: Option<LeagueContext>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -606,6 +749,8 @@ impl ScoutPlayer {
             uniq: self.uniq.clone(),
             club: (!self.club.is_empty()).then(|| self.club.clone()),
             nat_pos,
+            stats: None,
+            traits: Vec::new(),
         }
     }
 }
@@ -657,7 +802,7 @@ impl AttrLookup for ScoutPlayer {
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 5;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 6;
 
 /// The user's club's budgets in the latest month the save keeps for it, as stored (the game can
 /// display them in another currency). Weekly amounts are per week.
@@ -724,6 +869,9 @@ pub struct ScoutDb {
     pub club_budget: Option<ClubBudget>,
     /// Open bids for the user's players.
     pub offers: Vec<SaleOffer>,
+    /// Managed club's domestic league membership & standings from the save, if resolved.
+    #[serde(default)]
+    pub league: Option<SaveLeague>,
     pub nations: HashMap<i32, String>,
     pub date: Option<String>,
     pub date_guess: bool,

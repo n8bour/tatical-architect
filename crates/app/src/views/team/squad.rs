@@ -1,16 +1,18 @@
 use super::sell_peak::{sell_cell, sell_chip, Signals, SELL_COL_W};
 use super::*;
 use crate::widgets::common::{
-    attr_color, empty_state_card, fmt_money, page_title, panel, score_pill, sort_header, with_alpha, RADIUS,
+    attr_color, badge_pill, empty_state_card, fmt_money, page_title, panel, score_pill,
+    sort_header, with_alpha, BadgeTone, RADIUS,
 };
 use crate::widgets::profile::{
-    attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
-    profile_overlay, score_bar_row, traits_sheet,
+    attr_sheet, foot_text, moneyball_and_traits_section, position_map, profile_facts,
+    profile_header, profile_heading, profile_overlay, score_bar_row, traits_sheet,
 };
 use crate::ArchitectApp;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use std::collections::BTreeMap;
@@ -19,7 +21,7 @@ use ta_core::data::{
 };
 use ta_core::engine::parsers::parse_positions;
 use ta_core::engine::scoring::slot_score;
-use ta_core::planning::best_roles;
+use ta_core::planning::{best_roles, squad_pvi, PviEntry, PviTier};
 use ta_core::types::{
     Attr, AttrLookup, Lang, Phase, Player, PosGroup, ScoutHid, ScoutPers, ScoutPosKey,
     Role, Side, Tactic,
@@ -396,6 +398,7 @@ pub fn render_team_squad(
     // ------------------------------------------------------------------------
     let q = ui.search_query.trim().to_lowercase();
     let signals = Signals::new(app);
+    let pvi_map = squad_pvi(squad, &app.state.tactic, app.state.fit_mode);
     let mut filtered: Vec<&Player> = squad
         .iter()
         .filter(|p| {
@@ -423,6 +426,11 @@ pub fn render_team_squad(
         filtered.sort_by(|a, b| match sort_col {
             SquadSortCol::None => std::cmp::Ordering::Equal,
             SquadSortCol::Sell => cmp_opt(signals.level(a), signals.level(b), sort_asc),
+            SquadSortCol::Pvi => cmp_opt(
+                pvi_map.get(&a.id).map(|e| e.value),
+                pvi_map.get(&b.id).map(|e| e.value),
+                sort_asc,
+            ),
             SquadSortCol::Name => {
                 let o = a.name.to_lowercase().cmp(&b.name.to_lowercase());
                 if sort_asc {
@@ -464,7 +472,7 @@ pub fn render_team_squad(
         .border_b_1()
         .border_color(theme.border)
         .bg(theme.background)
-        .child(div().w(px(150.0)).flex_shrink_0().child(sort_btn(
+        .child(div().w(px(144.0)).flex_shrink_0().child(sort_btn(
             ("sq-h-name", 0),
             l(lang, "Jogador", "Player").to_string(),
             SquadSortCol::Name,
@@ -472,14 +480,14 @@ pub fn render_team_squad(
         )))
         .child(
             div()
-                .w(px(95.0))
+                .w(px(82.0))
                 .flex_shrink_0()
                 .text_xs()
                 .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(l(lang, "Pos", "Pos")),
         )
-        .child(div().w(px(48.0)).flex_shrink_0().child(sort_btn(
+        .child(div().w(px(44.0)).flex_shrink_0().child(sort_btn(
             ("sq-h-age", 1),
             l(lang, "Idade", "Age").to_string(),
             SquadSortCol::Age,
@@ -489,7 +497,7 @@ pub fn render_team_squad(
     match ui.squad_mode {
         SquadTableMode::Roles => {
             if has_ca {
-                thead = thead.child(div().w(px(56.0)).flex_shrink_0().child(sort_btn(
+                thead = thead.child(div().w(px(48.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-ca", 2),
                     "CA".to_string(),
                     SquadSortCol::Ca,
@@ -518,24 +526,30 @@ pub fn render_team_squad(
         }
         SquadTableMode::Ability => {
             thead = thead
-                .child(div().w(px(56.0)).flex_shrink_0().child(sort_btn(("sq-h-ca2", 10), "CA".into(), SquadSortCol::Ca, cx)))
-                .child(div().w(px(56.0)).flex_shrink_0().child(sort_btn(("sq-h-pa", 11), "PA".into(), SquadSortCol::Pa, cx)))
-                .child(div().w(px(86.0)).flex_shrink_0().child(sort_btn(
+                .child(div().w(px(48.0)).flex_shrink_0().child(sort_btn(("sq-h-ca2", 10), "CA".into(), SquadSortCol::Ca, cx)))
+                .child(div().w(px(48.0)).flex_shrink_0().child(sort_btn(("sq-h-pa", 11), "PA".into(), SquadSortCol::Pa, cx)))
+                .child(div().w(px(76.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-val", 12),
                     l(lang, "Valor", "Value").into(),
                     SquadSortCol::Value,
                     cx,
                 )))
-                .child(div().w(px(86.0)).flex_shrink_0().child(sort_btn(
+                .child(div().w(px(76.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-wage", 13),
                     l(lang, "Salário", "Wage").into(),
                     SquadSortCol::Wage,
                     cx,
                 )))
-                .child(div().w(px(96.0)).flex_shrink_0().child(sort_btn(
+                .child(div().w(px(84.0)).flex_shrink_0().child(sort_btn(
                     ("sq-h-end", 14),
                     l(lang, "Contrato", "Contract").into(),
                     SquadSortCol::ContractEnd,
+                    cx,
+                )))
+                .child(div().w(px(62.0)).flex_shrink_0().child(sort_btn(
+                    ("sq-h-pvi", 16),
+                    "PVI".into(),
+                    SquadSortCol::Pvi,
                     cx,
                 )))
                 .child(div().w(px(SELL_COL_W)).flex_shrink_0().child(sort_btn(
@@ -599,7 +613,7 @@ pub fn render_team_squad(
             }))
             .child(
                 div()
-                    .w(px(150.0))
+                    .w(px(144.0))
                     .flex_shrink_0()
                     .text_xs()
                     .font_semibold()
@@ -609,7 +623,7 @@ pub fn render_team_squad(
             )
             .child(
                 div()
-                    .w(px(95.0))
+                    .w(px(82.0))
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -622,7 +636,7 @@ pub fn render_team_squad(
             )
             .child(
                 div()
-                    .w(px(48.0))
+                    .w(px(44.0))
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.foreground)
@@ -638,7 +652,7 @@ pub fn render_team_squad(
                 if has_ca {
                     row = row.child(
                         div()
-                            .w(px(56.0))
+                            .w(px(48.0))
                             .flex_shrink_0()
                             .text_xs()
                             .font_semibold()
@@ -677,10 +691,53 @@ pub fn render_team_squad(
                     .child(render_role_list(oop_best));
             }
             SquadTableMode::Ability => {
+                let pvi_cell = {
+                    let cell = div()
+                        .id(("sq-pvi", ri))
+                        .w(px(62.0))
+                        .flex_shrink_0()
+                        .text_xs();
+                    if let Some(entry) = pvi_map.get(&p.id) {
+                        let tone = match entry.tier {
+                            PviTier::Overpaid => BadgeTone::Warn,
+                            PviTier::Fair => BadgeTone::Muted,
+                            PviTier::Good => BadgeTone::Info,
+                            PviTier::Elite => BadgeTone::Good,
+                        };
+                        let prefix = if entry.estimated { "~" } else { "" };
+                        let tip: SharedString = match lang {
+                            Lang::Pt => format!(
+                                "PVI ({}): {:.2} · {}\nQuota produção: {:.1}% · Quota salarial: {:.1}%",
+                                if entry.estimated { "encaixe tático" } else { "dados de jogo" },
+                                entry.value,
+                                entry.tier.label(lang),
+                                entry.output_share_pct,
+                                entry.wage_share_pct
+                            ),
+                            Lang::En => format!(
+                                "PVI ({}): {:.2} · {}\nOutput share: {:.1}% · Wage share: {:.1}%",
+                                if entry.estimated { "tactical fit est." } else { "match stats" },
+                                entry.value,
+                                entry.tier.label(lang),
+                                entry.output_share_pct,
+                                entry.wage_share_pct
+                            ),
+                        }
+                        .into();
+                        cell.child(div().child(badge_pill(
+                            format!("{prefix}{:.2}", entry.value),
+                            tone,
+                            cx,
+                        )))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    } else {
+                        cell.child("—")
+                    }
+                };
                 row = row
                     .child(
                         div()
-                            .w(px(56.0))
+                            .w(px(48.0))
                             .flex_shrink_0()
                             .text_xs()
                             .font_semibold()
@@ -692,7 +749,7 @@ pub fn render_team_squad(
                     )
                     .child(
                         div()
-                            .w(px(56.0))
+                            .w(px(48.0))
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.foreground)
@@ -709,7 +766,7 @@ pub fn render_team_squad(
                     )
                     .child(
                         div()
-                            .w(px(86.0))
+                            .w(px(76.0))
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.foreground)
@@ -717,7 +774,7 @@ pub fn render_team_squad(
                     )
                     .child(
                         div()
-                            .w(px(86.0))
+                            .w(px(76.0))
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.foreground)
@@ -725,12 +782,13 @@ pub fn render_team_squad(
                     )
                     .child(
                         div()
-                            .w(px(96.0))
+                            .w(px(84.0))
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(p.end.clone().unwrap_or_else(|| "—".to_string())),
                     )
+                    .child(pvi_cell)
                     .child(sell_cell(signals.get(p), &signals, ri, lang, cx))
                     .child(
                         div()
@@ -823,6 +881,8 @@ pub fn render_team_squad(
                 &app.state.tactic,
                 &app.state.my_club,
                 app.state.fit_mode,
+                app.state.scout_db.as_ref(),
+                pvi_map.get(&p.id),
                 lang,
                 viewport,
                 cx,
@@ -869,11 +929,14 @@ pub(super) fn profile_pos_ratings(p: &Player) -> [u8; ScoutPosKey::COUNT] {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_player_profile(
     p: &Player,
     tactic: &Tactic,
     my_club: &str,
     fit_mode: ta_core::types::FitMode,
+    cohort: Option<&ta_core::types::ScoutDb>,
+    pvi: Option<&PviEntry>,
     lang: Lang,
     viewport: Size<Pixels>,
     cx: &mut Context<ArchitectApp>,
@@ -947,7 +1010,8 @@ pub(super) fn render_player_profile(
     let main = div()
         .v_flex()
         .child(attr_sheet(|a| p.a.get(&a).map(|&v| to_u8(v)), is_gk, lang, cx))
-        .when_some(traits, |d, t| d.child(t));
+        .when_some(traits, |d, t| d.child(t))
+        .child(moneyball_and_traits_section(p, cohort, pvi, lang, cx));
 
     let role_rows = |title: &str, items: Vec<(PosGroup, &'static Role, u8)>, cx: &App| {
         let mut col = div().v_flex().child(profile_heading(title, cx));

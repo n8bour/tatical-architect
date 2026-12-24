@@ -4,22 +4,24 @@
 //! defends with each position's plain role, favours tested roles and shapes (`data::tested`),
 //! and adds instructions (`instructions`), depth chart and weak-spot report.
 
-use super::instructions::{assign_pis, avg_of_player, generate_tis, GeneratedTis};
+use super::instructions::{assign_pis, avg_of_player, generate_tis_with_league, GeneratedTis};
 use crate::data::roles::{role_index, ROLES};
 use crate::data::tested::{is_tested_shape, tested_ip_roles, TESTED_SHAPES};
 use crate::data::{
     default_role, l, role_by_id, roles_for, slot_info, ti_val, valid_role, FORMATIONS,
     TRAINING_AREAS,
 };
-use crate::engine::audit::{audit_tactic, shape_gap, SHAPE_GAP_COUNTER_PRESS_MAX};
+use crate::engine::audit::{
+    audit_tactic_with_league, shape_gap, slow_cb_threshold, SHAPE_GAP_COUNTER_PRESS_MAX,
+};
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
 use crate::engine::scoring::{foot_factor, role_score, slot_pos_factor, slot_score, FitMode};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
-    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Phase, PlanStyle,
-    Player, PosGroup, Role, RoleTag, Severity, SlotMeta, SynergyLink, SynergyLinkType,
-    SynergyReport, Tactic, WeakSpot,
+    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, LeagueContext, Mentality, Phase,
+    PlanStyle, Player, PosGroup, RelativeStrength, Role, RoleTag, Severity, SlotMeta,
+    SynergyLink, SynergyLinkType, SynergyReport, Tactic, WeakSpot,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -103,12 +105,30 @@ fn ip_candidates(slot: &SlotMeta) -> Vec<&'static Role> {
     roles
 }
 
-/// Out-of-possession role for a position. The same tests defend with a Sweeper Keeper and each
-/// outfield position's plain role.
+/// Out-of-possession role for a position. Default/HighBlock/ShiftingBlock defend with Sweeper
+/// Keeper and each outfield position's plain role. `ControlledPossession` specializes DM(s) to
+/// `sdm` (solo anchor) or `pdm` (double pivot) so they stay at the edge of the box instead of
+/// dropping inside it (Maddux @GRMFM).
 pub(super) const fn oop_role(group: PosGroup) -> &'static str {
     match group {
         PosGroup::Gk => "swk",
         _ => default_role(group, Phase::Oop),
+    }
+}
+
+pub(super) const fn oop_role_for_style(
+    group: PosGroup,
+    style: PlanStyle,
+    oop_dm_count: usize,
+) -> &'static str {
+    if matches!(style, PlanStyle::ControlledPossession) && matches!(group, PosGroup::Dm) {
+        if oop_dm_count <= 1 {
+            "sdm"
+        } else {
+            "pdm"
+        }
+    } else {
+        oop_role(group)
     }
 }
 
@@ -281,6 +301,7 @@ fn team_penalty(
     sr: &SynergyReport,
     au: &AuditReport,
     slot_fits: &[f64],
+    league: Option<&LeagueContext>,
 ) -> f64 {
     let mut pen = 2usize.saturating_sub(sr.box_n) as f64 * 15.0;
     pen += sr.creators.saturating_sub(3) as f64 * 5.0;
@@ -311,7 +332,7 @@ fn team_penalty(
             Severity::Crit => pen += 18.0,
             Severity::Warn => match f.cat {
                 AuditCat::Coherence | AuditCat::Squad | AuditCat::Complexity => pen += 3.5,
-                AuditCat::Ip | AuditCat::Oop => pen += 2.0,
+                AuditCat::Ip | AuditCat::Oop => pen += 2.2,
             },
             Severity::Info | Severity::Good => {}
         }
@@ -405,13 +426,95 @@ fn team_penalty(
         }
     }
 
+    // Relative league-strength tactical posture bias
+    if let Some(lg) = league {
+        match lg.strength {
+            RelativeStrength::Underdog => {
+                if sr.rd_n < 4 {
+                    pen += 3.0;
+                }
+                if shape_gap(t) > 12.0 {
+                    pen += 2.0;
+                }
+                let oop_dm_or_3cb = t.slots.iter().any(|s| {
+                    slot_info(&t.oop_form, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm)
+                }) || t
+                    .slots
+                    .iter()
+                    .filter(|s| {
+                        slot_info(&t.oop_form, &s.oop_code)
+                            .is_some_and(|m| m.group == PosGroup::Dc)
+                    })
+                    .count()
+                    >= 3;
+                if oop_dm_or_3cb {
+                    pen = (pen - 1.5).max(0.0);
+                }
+            }
+            RelativeStrength::Dominant => {
+                if sr.box_n >= 3 && sr.creators >= 2 {
+                    pen = (pen - 1.5).max(0.0);
+                }
+            }
+            RelativeStrength::Strong | RelativeStrength::Mid => {}
+        }
+    }
+
     pen
+}
+
+/// Average Pace/Acceleration of the XI's centre-backs (`PosGroup::Dc`).
+fn xi_cb_pace(t: &Tactic, players: &[Player]) -> Option<f32> {
+    let mut sum = 0.0_f32;
+    let mut n = 0_usize;
+    for s in &t.slots {
+        let Some(a) = slot_info(&t.ip_form, &s.ip_code) else {
+            continue;
+        };
+        if a.group != PosGroup::Dc {
+            continue;
+        }
+        let Some(pid) = s.pid.as_deref() else {
+            continue;
+        };
+        let Some(p) = players.iter().find(|p| p.id == pid) else {
+            continue;
+        };
+        if let (Some(pac), Some(acc)) = (p.attr(Attr::Pac), p.attr(Attr::Acc)) {
+            sum += (pac + acc) / 2.0;
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sum / n as f32)
 }
 
 /// Apply the chosen out-of-possession plan on top of the squad-driven instructions.
 /// Line and trigger press move in opposite directions; counter-press only when shapes stay close.
-fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f64, lang: Lang) {
+/// Never pushes the line higher than Standard when centre-backs sit below the league-calibrated pace floor.
+fn apply_style(
+    g: &mut GeneratedTis,
+    style: PlanStyle,
+    exp: Expectation,
+    gap: f64,
+    cb_pace: Option<f32>,
+    league: Option<&LeagueContext>,
+    lang: Lang,
+) {
     let trigger = g.ti.get("trigger").copied().unwrap_or(2);
+    let cb_lim = slow_cb_threshold(league);
+    let slow_cbs = cb_pace.filter(|&sp| sp < cb_lim);
+    let slow_cb_why = |sp: f32| match (lang, league) {
+        (Lang::Pt, Some(lg)) => format!(
+            "Centrais ({sp:.1}) abaixo do ritmo dos avançados da liga ({:.1}): linha mantida em Normal para proteger as costas.",
+            lg.league_fw_pace
+        ),
+        (Lang::En, Some(lg)) => format!(
+            "Centre-backs ({sp:.1}) below league forwards' pace ({:.1}): defensive line held at Standard to protect space in behind.",
+            lg.league_fw_pace
+        ),
+        (Lang::Pt, None) => format!("Centrais lentos ({sp:.1}): linha mantida em Normal para proteger as costas."),
+        (Lang::En, None) => format!("Slow centre-backs ({sp:.1}): defensive line held at Standard to protect space in behind."),
+    };
     let mut set = |k: &str, v: usize, why: &str| {
         g.ti.insert(k.to_string(), v);
         g.reasons.insert(k.to_string(), why.to_string());
@@ -420,7 +523,11 @@ fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f6
         PlanStyle::Auto => {}
         PlanStyle::HighBlock => {
             set("loe", 2, l(lang, "Plano bloco alto: pressão alta para prender o adversário.", "High block plan: a high press pins the opponent back."));
-            set("dline", 3, l(lang, "Plano bloco alto: linha subida comprime o espaço.", "High block plan: a higher line compresses the space."));
+            if let Some(sp) = slow_cbs {
+                set("dline", 2, &slow_cb_why(sp));
+            } else {
+                set("dline", 3, l(lang, "Plano bloco alto: linha subida comprime o espaço.", "High block plan: a higher line compresses the space."));
+            }
             if trigger > 2 {
                 set("trigger", 2, l(lang, "Linha subida: pressão por gatilho equilibrada para não abrir as costas.", "Higher line: balanced trigger press so the space in behind stays shut."));
             }
@@ -431,7 +538,11 @@ fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f6
             }
         }
         PlanStyle::ShiftingBlock => {
-            set("dline", 3, l(lang, "Plano segurar a linha: linha subida mantém o bloco compacto.", "Hold-the-line plan: a higher line keeps the block compact."));
+            if let Some(sp) = slow_cbs {
+                set("dline", 2, &slow_cb_why(sp));
+            } else {
+                set("dline", 3, l(lang, "Plano segurar a linha: linha subida mantém o bloco compacto.", "Hold-the-line plan: a higher line keeps the block compact."));
+            }
             let (v, why) = if exp == Expectation::Low {
                 (0, l(lang, "Plano segurar a linha: bloco baixo.", "Hold-the-line plan: low block."))
             } else {
@@ -440,6 +551,89 @@ fn apply_style(g: &mut GeneratedTis, style: PlanStyle, exp: Expectation, gap: f6
             set("loe", v, why);
             set("def_trans", 0, l(lang, "Plano segurar a linha: reagrupa primeiro.", "Hold-the-line plan: regroup first."));
         }
+        PlanStyle::ControlledPossession => {
+            g.ment = Mentality::Cautious;
+            g.ment_why = l(
+                lang,
+                "Posse controlada (Maddux): Cautious reduz risco com bola e estreita conexões, permitindo subir a linha e a pressão sem descompactar o bloco.",
+                "Controlled possession (Maddux): Cautious cuts on-ball risk and tightens connections while letting you push lines and press higher in shape.",
+            )
+            .to_string();
+            set("passing", 1, l(lang, "Posse controlada: passe curto entre apoios próximos.", "Controlled possession: shorter passing between close links."));
+            set("tempo", 2, l(lang, "Posse controlada: ritmo equilibrado evita perdas desnecessárias.", "Controlled possession: balanced tempo avoids careless turnovers."));
+            set("width", 2, l(lang, "Cautious já estreita o bloco: largura normal mantém linhas de passe limpas.", "Cautious already narrows the shape: standard width keeps passing lanes open."));
+            set("att_trans", 0, l(lang, "Ao recuperar, reorganiza a posse com calma.", "After recovery, hold shape and secure possession."));
+            set("buildup", 0, l(lang, "Sair a jogar pela pressão com apoios curtos.", "Play through the press with close build-up links."));
+            set("goal_kicks", 0, l(lang, "Pontapés de baliza curtos para manter a bola.", "Short goal kicks to retain possession."));
+            set("gk_speed", 0, l(lang, "Reposicionar a equipa com calma.", "Slow keeper pace to let the team set up."));
+            set("long_shots", 0, l(lang, "Evita remates de longe de baixo valor.", "Discourage low-value long shots."));
+            set("loe", 2, l(lang, "Cautious baixa a linha base: pressão alta para recuperar em bloco.", "Cautious drops the baseline: high press to win the ball back upfield."));
+            if let Some(sp) = slow_cbs {
+                set("dline", 2, &slow_cb_why(sp));
+            } else {
+                set("dline", 3, l(lang, "Linha subida compensa o Cautious e comprime o meio-campo.", "Higher line offsets Cautious and compresses midfield."));
+            }
+            set("trigger", 3, l(lang, "Em Cautious, Pressionar Mais equivale a pressão neutra e disciplinada.", "Under Cautious, More Often nets out to a disciplined, shape-holding press."));
+            set("press_trap", 0, l(lang, "Canaliza o adversário para dentro onde os DMs recuperam.", "Trap opponents inside toward the DM recovery zone."));
+            set("cross_eng", 2, l(lang, "Impede cruzamentos nas alas.", "Stop crosses out wide."));
+            if gap <= SHAPE_GAP_COUNTER_PRESS_MAX {
+                set("def_trans", 2, l(lang, "Formas próximas: counter-press imediato após a perda.", "Close shapes: counter-press straight after losing the ball."));
+            } else {
+                set("def_trans", 1, l(lang, "Formas IP/OOP distantes: transição equilibrada evita contra-pressão fora de forma.", "Wide IP/OOP shape gap: balanced transition avoids out-of-shape counter-pressing."));
+            }
+        }
+    }
+}
+
+fn build_plan_summary(
+    ip_form: &str,
+    oop_form: &str,
+    t: &Tactic,
+    sr: &SynergyReport,
+    style: PlanStyle,
+    league: Option<&LeagueContext>,
+    lang: Lang,
+) -> String {
+    let loe = t.ti.get("loe").copied().unwrap_or(1);
+    let dline = t.ti.get("dline").copied().unwrap_or(2);
+    let def_trans = t.ti.get("def_trans").copied().unwrap_or(1);
+    let press_txt = match loe {
+        2 => l(lang, "pressão alta", "high press"),
+        1 => l(lang, "bloco médio", "mid block"),
+        _ => l(lang, "bloco baixo", "low block"),
+    };
+    let line_txt = match dline {
+        3 | 4 => l(lang, "linha subida", "higher line"),
+        2 => l(lang, "linha normal", "standard line"),
+        _ => l(lang, "linha baixa", "lower line"),
+    };
+    let trans_txt = match def_trans {
+        2 => l(lang, "contra-pressão", "counter-press"),
+        0 => l(lang, "reagrupamento", "regroup"),
+        _ => l(lang, "transição equilibrada", "balanced transition"),
+    };
+    let plan_lbl = style.label(lang);
+    let prefix = league
+        .map(|lg| {
+            format!(
+                "[{} · #{}/{} {}, {:+.1} CA] ",
+                lg.name,
+                lg.strength_rank,
+                lg.club_count,
+                lg.strength.label(lang),
+                lg.ca_delta()
+            )
+        })
+        .unwrap_or_default();
+    match lang {
+        Lang::Pt => format!(
+            "{prefix}{ip_form} → {oop_form} ({plan_lbl}): {} na área, {} criativo(s), {} na rest-defence; {press_txt}, {line_txt}, {trans_txt}.",
+            sr.box_n, sr.creators, sr.rd_n
+        ),
+        Lang::En => format!(
+            "{prefix}{ip_form} → {oop_form} ({plan_lbl}): {} box attacker(s), {} creator(s), {} in rest-defence; {press_txt}, {line_txt}, {trans_txt}.",
+            sr.box_n, sr.creators, sr.rd_n
+        ),
     }
 }
 
@@ -454,6 +648,7 @@ pub fn generate_tactic(
         return None;
     }
     let exp = cfg.expect;
+    let league = cfg.league.as_ref();
     let (w_syn, w_fit, w_bal) = if cfg.use_synergy {
         (0.34f64, 0.36f64, 0.30f64)
     } else {
@@ -522,9 +717,13 @@ pub fn generate_tactic(
         let m = players.len().max(n);
         let mut cost = vec![vec![1000.0f64; m]; n];
         let mut best_table = vec![vec![0.0f64; players.len()]; n];
+        let oop_dm_count = metas
+            .iter()
+            .filter(|(_, b)| b.group == PosGroup::Dm)
+            .count();
         for (si, (a, b)) in metas.iter().enumerate() {
             let ip_roles = ip_candidates(a);
-            let op_role = role_by_id(oop_role(b.group));
+            let op_role = role_by_id(oop_role_for_style(b.group, cfg.style, oop_dm_count));
             for (pi, p) in players.iter().enumerate() {
                 let bi = ip_roles
                     .iter()
@@ -632,10 +831,10 @@ pub fn generate_tactic(
             wsum += w;
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
-        let au = audit_tactic(t, players, cfg.fit_mode, lang);
+        let au = audit_tactic_with_league(t, players, cfg.fit_mode, league, lang);
         let bal = au.overall as f64;
         let sr = synergy_report(t, players, lang);
-        let pen = team_penalty(t, players, &sr, &au, &slot_fits);
+        let pen = team_penalty(t, players, &sr, &au, &slot_fits, league);
         let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
         let role_avg = if wsum > 0.0 { role_sum / wsum } else { 0.0 };
         let v = (fit_avg + role_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
@@ -666,8 +865,15 @@ pub fn generate_tactic(
             ) else {
                 continue;
             };
+            let oop_dm_count = t
+                .slots
+                .iter()
+                .filter(|s| {
+                    slot_info(&t.oop_form, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm)
+                })
+                .count();
             let ip_roles = ip_candidates(&a);
-            let op_role = role_by_id(oop_role(b.group));
+            let op_role = role_by_id(oop_role_for_style(b.group, cfg.style, oop_dm_count));
             let cands: Vec<usize> = {
                 let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
                 let mut c: Vec<(f64, usize)> = (0..players.len())
@@ -757,6 +963,32 @@ pub fn generate_tactic(
                 }
             }
         }
+        // Single-slot IP role neighborhood polish inside improve (TODO.md #3)
+        for si in 0..t.slots.len() {
+            if t.slots[si].pid.is_none() {
+                continue;
+            }
+            let Some(a) = slot_info(&t.ip_form, &t.slots[si].ip_code) else {
+                continue;
+            };
+            if a.group == PosGroup::Gk {
+                continue;
+            }
+            let orig_ip = t.slots[si].ip.clone();
+            let mut best_ip = orig_ip.clone();
+            for role in ip_candidates(&a) {
+                if role.id == orig_ip {
+                    continue;
+                }
+                t.slots[si].ip = role.id.to_string();
+                let v = objective(&*t, &mut *scorer).v;
+                if v > best + 1e-6 {
+                    best = v;
+                    best_ip = role.id.to_string();
+                }
+            }
+            t.slots[si].ip = best_ip;
+        }
     };
 
     let optimised = shortlist.len();
@@ -773,16 +1005,21 @@ pub fn generate_tactic(
             ),
         });
         let mut t = new_tactic(pr.ip, pr.oop, lang);
+        let oop_dm_count = t
+            .slots
+            .iter()
+            .filter(|s| slot_info(pr.oop, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm))
+            .count();
         for s in &mut t.slots {
             if let Some(b) = slot_info(pr.oop, &s.oop_code) {
-                s.oop = oop_role(b.group).to_string();
+                s.oop = oop_role_for_style(b.group, cfg.style, oop_dm_count).to_string();
             }
         }
         t.ment = exp.mentality();
         t.name = format!("{} ({})", pr.ip, l(lang, "gerada", "generated"));
         assign(&mut t, &mut scorer);
-        let mut prov = generate_tis(&t, players, exp, lang);
-        apply_style(&mut prov, cfg.style, exp, shape_gap(&t), lang);
+        let mut prov = generate_tis_with_league(&t, players, exp, league, lang);
+        apply_style(&mut prov, cfg.style, exp, shape_gap(&t), xi_cb_pace(&t, players), league, lang);
         t.ti = prov.ti;
         t.ment = prov.ment;
         for pass in 0..2 {
@@ -807,8 +1044,8 @@ pub fn generate_tactic(
             }
             assign(&mut t, &mut scorer);
             if pass == 0 {
-                let mut prov = generate_tis(&t, players, exp, lang);
-                apply_style(&mut prov, cfg.style, exp, shape_gap(&t), lang);
+                let mut prov = generate_tis_with_league(&t, players, exp, league, lang);
+                apply_style(&mut prov, cfg.style, exp, shape_gap(&t), xi_cb_pace(&t, players), league, lang);
                 t.ti = prov.ti;
                 t.ment = prov.ment;
             }
@@ -825,8 +1062,10 @@ pub fn generate_tactic(
             total: 0,
             score_v: e.v,
             reasons: BTreeMap::new(),
+            pi_reasons: BTreeMap::new(),
             ment_why: String::new(),
-            audit: audit_tactic(&new_tactic(pr.ip, pr.oop, lang), &[], cfg.fit_mode, lang),
+            plan_summary: String::new(),
+            audit: audit_tactic_with_league(&new_tactic(pr.ip, pr.oop, lang), &[], cfg.fit_mode, league, lang),
             synergy: synergy_report(&new_tactic(pr.ip, pr.oop, lang), &[], lang),
         });
     }
@@ -845,8 +1084,8 @@ pub fn generate_tactic(
 
     // ---------- 3. Reasoned Team Instructions + TI-aware role polish + PIs + final scoring
     for r in &mut results {
-        let mut g = generate_tis(&r.tactic, players, exp, lang);
-        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
+        let mut g = generate_tis_with_league(&r.tactic, players, exp, league, lang);
+        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), xi_cb_pace(&r.tactic, players), league, lang);
         r.tactic.ti = g.ti;
         r.tactic.ment = g.ment;
         r.ment_why = g.ment_why;
@@ -877,10 +1116,12 @@ pub fn generate_tactic(
         }
 
         // Player instructions first: they count towards the complexity the team ones must fit in.
-        assign_pis(&mut r.tactic, players);
-        let mut g = generate_tis(&r.tactic, players, exp, lang);
-        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), lang);
+        r.pi_reasons = assign_pis(&mut r.tactic, players, league, lang);
+        let mut g = generate_tis_with_league(&r.tactic, players, exp, league, lang);
+        apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), xi_cb_pace(&r.tactic, players), league, lang);
         r.tactic.ti = g.ti;
+        r.tactic.ment = g.ment;
+        r.ment_why = g.ment_why;
         r.reasons = g.reasons;
 
         let e = objective(&r.tactic, &mut scorer);
@@ -907,9 +1148,10 @@ pub fn generate_tactic(
         r.score_v = e.v;
         r.fit_avg = real_fit_avg.round() as u8;
         r.balance = e.bal.round() as u8;
-        r.audit = audit_tactic(&r.tactic, players, cfg.fit_mode, lang);
+        r.audit = audit_tactic_with_league(&r.tactic, players, cfg.fit_mode, league, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
+        r.plan_summary = build_plan_summary(&r.ip_form, &r.oop_form, &r.tactic, &r.synergy, cfg.style, league, lang);
         let shape = shape_bonus(&r.tactic.ip_form, &r.tactic.oop_form);
         r.total = (e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen + shape)
             .round()
@@ -953,6 +1195,7 @@ pub fn generate_tactic(
         considered,
         optimised,
         expect: exp,
+        league: cfg.league.clone(),
     })
 }
 

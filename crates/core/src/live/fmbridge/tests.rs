@@ -3020,6 +3020,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 focus_attrs: vec![],
                 intensity: TrainingIntensity::Double,
                 reason: String::new(),
+                dev_advice: None,
             },
             IndividualTrainingRec {
                 player_id: "p2".into(),
@@ -3036,6 +3037,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 focus_attrs: vec![],
                 intensity: TrainingIntensity::Automatic,
                 reason: String::new(),
+                dev_advice: None,
             },
         ];
 
@@ -3157,6 +3159,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             focus_attrs: vec![],
             intensity: TrainingIntensity::Double,
             reason: String::new(),
+            dev_advice: None,
         }];
 
         let summary = client

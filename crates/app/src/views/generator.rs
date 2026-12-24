@@ -29,7 +29,7 @@ use ta_core::types::{
 };
 
 /// View-local UI state for the Tactic Generator.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct GeneratorViewState {
     pub config: GeneratorConfig,
     pub result: Option<GeneratorResult>,
@@ -37,6 +37,23 @@ pub struct GeneratorViewState {
     /// is measured against it, not against whatever "View on pitch" later applies.
     pub baseline: Option<Tactic>,
     pub pick: usize,
+    /// Calibrate complexity, team instructions and player instructions to the loaded league context.
+    pub use_league_context: bool,
+    /// User explicitly clicked an objective button (stops auto-syncing from `league_ctx`).
+    pub expect_manual: bool,
+}
+
+impl Default for GeneratorViewState {
+    fn default() -> Self {
+        Self {
+            config: GeneratorConfig::default(),
+            result: None,
+            baseline: None,
+            pick: 0,
+            use_league_context: true,
+            expect_manual: false,
+        }
+    }
 }
 
 /// Whether `t` is a tactic the user set up or loaded, not the untouched starting template that
@@ -68,6 +85,11 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
 
     let mut cfg = app.gen_ui.config.clone();
     cfg.fit_mode = app.state.fit_mode;
+    cfg.league = app
+        .gen_ui
+        .use_league_context
+        .then(|| app.state.league_ctx.clone())
+        .flatten();
     let elig_ids: HashSet<&str> = squad.iter().map(|p| p.id.as_str()).collect();
     cfg.must.retain(|id| elig_ids.contains(id.as_str()));
     cfg.youth.retain(|id| elig_ids.contains(id.as_str()));
@@ -179,6 +201,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 .toggle_style(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gen_ui.config.expect = exp;
+                    this.gen_ui.expect_manual = true;
                     cx.notify();
                 })),
         );
@@ -187,10 +210,29 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     let mut style_row = div().h_flex().flex_wrap().gap_1();
     for style in PlanStyle::ALL {
         let active = cfg.style == style;
+        let tip = match style {
+            PlanStyle::Auto => lang.pick(
+                "O gerador escolhe a estrutura OOP que melhor encaixa no plantel.",
+                "The generator picks whichever OOP shape best fits your squad.",
+            ),
+            PlanStyle::HighBlock => lang.pick(
+                "4-2-3-1 / 4-2-4 sem bola: pressão alta, linha subida (limitada se CBs lentos) e contra-pressão quando as formas ficam próximas.",
+                "4-2-3-1 / 4-2-4 OOP: high press, higher line (capped for slow CBs), and counter-press when shapes stay close.",
+            ),
+            PlanStyle::ShiftingBlock => lang.pick(
+                "4-4-2 / 4-1-4-1 / 5-4-1 sem bola: bloco compacto, linha subida (limitada se CBs lentos) e reagrupamento.",
+                "4-4-2 / 4-1-4-1 / 5-4-1 OOP: compact block, higher line (capped for slow CBs), and regroup.",
+            ),
+            PlanStyle::ControlledPossession => lang.pick(
+                "Posse controlada (Maddux @GRMFM): Cautious, passe curto, largura normal, pressão alta + Trap Inside + Stop Crosses e DM especializado sem bola (sdm/pdm).",
+                "Controlled possession (Maddux @GRMFM): Cautious mentality, shorter passing, standard width, high press + Trap Inside + Stop Crosses, and specialized OOP DM (sdm/pdm).",
+            ),
+        };
         style_row = style_row.child(
             Button::new(("gen-style", style as usize))
                 .xsmall()
                 .label(style.label(lang))
+                .tooltip(tip)
                 .when(active, |b| b.primary())
                 .when(!active, |b| b.outline())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -278,6 +320,120 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         );
     }
 
+    let league_card = match &app.state.league_ctx {
+        Some(lg) => {
+            let suggested = lg.suggested_expectation();
+            let tone = match lg.strength {
+                ta_core::types::RelativeStrength::Dominant => BadgeTone::Good,
+                ta_core::types::RelativeStrength::Strong => BadgeTone::Info,
+                ta_core::types::RelativeStrength::Mid => BadgeTone::Info,
+                ta_core::types::RelativeStrength::Underdog => BadgeTone::Warn,
+            };
+            let table_line = (lg.table_played > 0)
+                .then_some(lg.table_position)
+                .flatten()
+                .map(|pos| match lang {
+                    Lang::Pt => format!(" · Tabela: {pos}º ({} J)", lg.table_played),
+                    Lang::En => format!(" · Table: {pos} ({} P)", lg.table_played),
+                })
+                .unwrap_or_default();
+            div()
+                .v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(lg.name.clone()),
+                        )
+                        .child(badge_pill(lg.source.label(lang), tone, cx)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "#{}/{} · {} · CA {:.0} vs {:.0} ({:+.1}){table_line}",
+                            lg.strength_rank,
+                            lg.club_count,
+                            lg.strength.label(lang),
+                            lg.our_ca,
+                            lg.league_avg_ca,
+                            lg.ca_delta()
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{} {:.1} · {} {:.1} · {} {:.1} · IQ {:.1}",
+                            lang.pick("Rit", "Pac"),
+                            lg.league_pace,
+                            lang.pick("Téc", "Tec"),
+                            lg.league_tech,
+                            lang.pick("Tra/Res", "Wor/Sta"),
+                            lg.league_energy,
+                            lg.league_iq
+                        )),
+                )
+                .when(cfg.expect != suggested, |d| {
+                    d.child(
+                        Button::new("gen-match-league-exp")
+                            .xsmall()
+                            .outline()
+                            .label(match lang {
+                                Lang::Pt => {
+                                    format!("Usar objetivo detetado ({})", suggested.label(lang))
+                                }
+                                Lang::En => {
+                                    format!("Match detected objective ({})", suggested.label(lang))
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.gen_ui.config.expect = suggested;
+                                this.gen_ui.expect_manual = false;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    Switch::new("gen-use-league")
+                        .checked(app.gen_ui.use_league_context)
+                        .label(lang.pick(
+                            "Adaptar à liga e força da equipa",
+                            "Adapt to league & team strength",
+                        ))
+                        .on_change(cx.listener(|this, v: &bool, _, cx| {
+                            this.gen_ui.use_league_context = *v;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        }
+        None => div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(lang.pick(
+                "Ler um save .fm calibra complexidade, instruções e PIs à tua liga real.",
+                "Reading a .fm save calibrates complexity, instructions and PIs to your exact league.",
+            ))
+            .into_any_element(),
+    };
+
     let mut left_col = div()
         .v_flex()
         .w(px(340.0))
@@ -287,6 +443,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
             panel(cx)
                 .gap_3()
                 .child(panel_title(lang.pick("O teu contexto", "Your context"), cx))
+                .child(league_card)
                 .child(
                     div()
                         .v_flex()
@@ -639,23 +796,61 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         )
     });
 
-    // Section 1: Mentality
+    // Section 1: Mentality & Complexity
+    let cx_val = cand.audit.complexity.cx;
+    let cx_cap = cand.audit.cap;
+    let cx_tone = if cx_val <= cx_cap {
+        BadgeTone::Good
+    } else {
+        BadgeTone::Warn
+    };
     let sec1 = panel(cx)
         .gap_1()
-        .child(panel_title(
-            format!(
-                "1. {} — {}",
-                lang.pick("Estilo e mentalidade", "Style & mentality"),
-                mentality_name(tac.ment, lang)
-            ),
-            cx,
-        ))
+        .child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(panel_title(
+                    format!(
+                        "1. {} — {}",
+                        lang.pick("Estilo e mentalidade", "Style & mentality"),
+                        mentality_name(tac.ment, lang)
+                    ),
+                    cx,
+                ))
+                .child(badge_pill(
+                    match lang {
+                        Lang::Pt => format!("Complexidade {cx_val:.1} / {cx_cap:.1}"),
+                        Lang::En => format!("Complexity {cx_val:.1} / {cx_cap:.1}"),
+                    },
+                    cx_tone,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(cand.ment_why.clone()),
-        );
+        )
+        .when(!cand.plan_summary.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted)
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(cand.plan_summary.clone()),
+            )
+        });
 
     // Section 2: XI Table
     let mut xi_rows = div().v_flex().gap_1();
@@ -843,14 +1038,60 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         ))
         .child(ti_body);
 
-    // Section 5: Individual Instructions
-    let mut pi_list = div().v_flex().gap_1();
-    let mut pi_count = 0usize;
+    // Section 5: Individual Instructions (applied first, then optional suggestions)
+    let mut applied_list = div().v_flex().gap_1();
+    let mut applied_count = 0usize;
+    let mut opt_list = div().v_flex().gap_1();
+    let mut opt_count = 0usize;
     for s in &tac.slots {
         if let (Some(p), Some(meta)) = (
             s.pid.as_deref().and_then(|id| pm.get(id)).copied(),
             slot_info(&tac.ip_form, &s.ip_code),
         ) {
+            if !s.pis.is_empty() {
+                let reasons = cand.pi_reasons.get(&s.ip_code);
+                for pi_key in &s.pis {
+                    applied_count += 1;
+                    let why = reasons
+                        .and_then(|rs| rs.iter().find(|(k, _)| k == pi_key).map(|(_, w)| w.clone()))
+                        .unwrap_or_default();
+                    applied_list = applied_list.child(
+                        div()
+                            .h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .w(px(150.0))
+                                    .flex_shrink_0()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(format!("{} {}", s.ip_code, p.name)),
+                            )
+                            .child(badge_pill(
+                                lang.pick("Aplicada", "Applied"),
+                                BadgeTone::Good,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(145.0))
+                                    .flex_shrink_0()
+                                    .text_color(theme.primary)
+                                    .child(pi_name(pi_key, lang)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(theme.muted_foreground)
+                                    .child(why),
+                            ),
+                    );
+                }
+            }
             let recs = recommend_pis(
                 p,
                 role_by_id(&s.ip),
@@ -860,14 +1101,14 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 lang,
             );
             if !recs.is_empty() {
-                pi_count += 1;
+                opt_count += 1;
                 let pills: String = recs
                     .iter()
                     .take(2)
                     .map(|r| pi_name(r.pi, lang))
                     .collect::<Vec<_>>()
                     .join(" · ");
-                pi_list = pi_list.child(
+                opt_list = opt_list.child(
                     div()
                         .h_flex()
                         .gap_2()
@@ -884,7 +1125,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                             div()
                                 .w(px(170.0))
                                 .flex_shrink_0()
-                                .text_color(theme.primary)
+                                .text_color(theme.muted_foreground)
                                 .child(pills),
                         )
                         .child(
@@ -899,21 +1140,38 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         }
     }
     let sec5 = panel(cx)
+        .gap_2()
         .child(panel_title(
             format!("5. {}", lang.pick("Instruções individuais", "Player instructions")),
             cx,
         ))
-        .child(if pi_count > 0 {
-            pi_list.into_any_element()
-        } else {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(lang.pick(
-                    "Nenhum atributo exige instruções individuais extra.",
-                    "No attributes require extra individual instructions.",
-                ))
-                .into_any_element()
+        .when(applied_count > 0, |d| d.child(applied_list))
+        .when(opt_count > 0, |d| {
+            d.child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .when(applied_count > 0, |x| x.pt_1().border_t_1().border_color(theme.border))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(lang.pick("Sugestões opcionais", "Optional extras")),
+                    )
+                    .child(opt_list),
+            )
+        })
+        .when(applied_count == 0 && opt_count == 0, |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(lang.pick(
+                        "Nenhum atributo exige instruções individuais extra.",
+                        "No attributes require extra individual instructions.",
+                    )),
+            )
         });
 
     // Section 6: Set Pieces & Captains

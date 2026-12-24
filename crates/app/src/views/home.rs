@@ -101,7 +101,7 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     let opp = &app.state.opponent;
 
     let fit_mode = app.state.fit_mode;
-    let audit = app.cache.audit(tactic, squad, fit_mode, lang);
+    let audit = app.cache.audit(tactic, squad, fit_mode, app.state.league_ctx.as_ref(), lang);
     let top_findings: Vec<_> = audit
         .findings
         .iter()

@@ -159,8 +159,8 @@ pub fn plan_panel(app: &ArchitectApp, rep: &OpponentReport, cx: &mut Context<Arc
             body = body.child(extra_overrides_block(&extra, lang, cx));
         }
     }
-    if !rep.dangers.is_empty() {
-        body = body.child(oi_checklist(app, &rep.dangers, cx));
+    if !rep.dangers.is_empty() || !rep.oi_notes.is_empty() {
+        body = body.child(oi_checklist(app, &rep.dangers, &rep.oi_notes, cx));
     }
     body
 }
@@ -601,11 +601,26 @@ fn extra_overrides_block(
 fn oi_checklist(
     app: &ArchitectApp,
     dangers: &[OpponentDanger],
+    oi_notes: &[String],
     cx: &mut Context<ArchitectApp>,
 ) -> Div {
     let lang = app.state.lang;
     let done = app.state.active_plan().map(|p| &p.ois_done);
     let mut col = oi_header(lang, cx);
+    for text in oi_notes {
+        col = col.child(
+            div()
+                .px_2()
+                .py(px(4.0))
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(text.clone()),
+        );
+    }
     let mut n = 0usize;
     for d in dangers {
         col = col.child(danger_row(d, done, n, lang, cx));

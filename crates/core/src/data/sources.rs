@@ -33,6 +33,16 @@ pub const SOURCES: &[Source] = &[
     Source { id: "sortitoutsi-fm26-set-pieces", title: "FM26 / FM27 Set Pieces Downloads & Routines Hub", publisher: "Sortitoutsi", url: "https://sortitoutsi.net/football-manager-2026-downloads/type/set_piece" },
     Source { id: "si-forums-lines-diamonds", title: "Lines and Diamonds: The Tactician's Handbook", publisher: "Sports Interactive Forums", url: "https://community.sigames.com/forums/topic/345094-lines-and-diamonds-the-tacticians-handbook-for-football-manager-2015/" },
     Source { id: "si-forums-tactics", title: "Sports Interactive Forums — Tactics, Training & Strategies", publisher: "Sports Interactive Forums", url: "https://community.sports-interactive.com/forums/" },
+    Source { id: "bustthenet-rest-defence", title: "BustTheNet — Rest Defence, High Lines & Positional Play", publisher: "BustTheNet (Daljit / Rashidi)", url: "https://www.youtube.com/@BusttheNet" },
+    Source { id: "strikerless-fm26-engine", title: "Creating Tactics & Verticality in the Dual-Shape Engine", publisher: "Guido Merry (Strikerless)", url: "https://strikerless.com/" },
+    Source { id: "crusadertsar-hybrid-oop", title: "Hybrid IP/OOP Shapes, Compact Pressing & Player Traits", publisher: "Ihor Crusadertsar", url: "https://www.footballmanager.com/the-dugout" },
+    Source { id: "dlp-role-mechanics", title: "Granular Role Mechanics & Space Occupation", publisher: "The Deep Lying Playmaker", url: "https://www.youtube.com/@TheDeepLyingPlaymaker" },
+    Source { id: "mustermann-moneyball", title: "Moneyball Clinic & Percentile Player Evaluation", publisher: "MustermannFM", url: "https://www.youtube.com/@MustermannFM" },
+    Source { id: "fmstag-pvi", title: "The Player Value Index (PVI) & Statistical Benchmarking", publisher: "FM Stag", url: "https://fmstag.com/" },
+    Source { id: "syc-scouting", title: "Market-Inefficiency Scouting & Full-Detail Data Hygiene", publisher: "Second Yellow Card", url: "https://www.youtube.com/@SecondYellowCard" },
+    Source { id: "ebfm-training-growth", title: "Empirical Training, Professionalism & Youth Growth Curves", publisher: "Evidence Based Football Manager", url: "https://www.youtube.com/@EvidenceBasedFootballManager" },
+    Source { id: "cleon-touchline", title: "Youth Development Pipelines & Game Model Stability", publisher: "Cleon (View From The Touchline)", url: "https://viewfromthetouchline.com/" },
+    Source { id: "maddux-cautious-possession", title: "The Second Coming of Jesus (Arribas): Cautious Possession & FM27 OOP/OI Mechanics", publisher: "Maddux (@GRMFM)", url: "https://madduxfm.substack.com/p/the-second-coming-of-jesus-arribas" },
 ];
 
 /// Source ids backing the confirmed role attribute lists (`AttrSrc::Conf`).

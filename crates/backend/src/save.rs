@@ -49,6 +49,9 @@ pub struct SaveDb {
     /// `player_uid,buyer_uid,buyer,fee,instalments,conditional,sell_on,status` of the open bids for
     /// the user's players; header only (or empty) when there are none.
     pub offers: String,
+    /// `competition_id,competition_name,source,objective,club_uid,club_name,position,played,points,goals_for,goals_against`
+    /// of the managed club's domestic league; header only (or empty) when unknown.
+    pub league: String,
     pub info: String,
     pub runner: String,
     pub cached: bool,
@@ -268,7 +271,7 @@ fn fmsave_exec(
 fn run_python_db_export(
     save_target: &Path,
     main_outs: [&Path; 4],
-    extra_outs: [&Path; 3],
+    extra_outs: [&Path; 4],
 ) -> Result<String, String> {
     let mut order: Vec<usize> = Vec::with_capacity(PYTHON_DB_RUNNERS.len());
     if let Some(&cached) = CACHED_PYTHON_DB_RUNNER.get() {
@@ -585,6 +588,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let clausesf = tmp.join("db_clauses.csv");
     let budgetf = tmp.join("db_budget.csv");
     let offersf = tmp.join("db_offers.csv");
+    let leaguef = tmp.join("db_league.csv");
     let infof = tmp.join("db_info.json");
     let squad_meta = tmp.join("squad.meta");
     let squadf = tmp.join("plantel.csv");
@@ -595,6 +599,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         && clausesf.is_file()
         && budgetf.is_file()
         && offersf.is_file()
+        && leaguef.is_file()
     {
         return Ok(SaveDb {
             save: save_name,
@@ -604,7 +609,8 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
             nations: read_lossy(&natf),
             clauses: read_lossy(&clausesf),
             budget: read_lossy(&budgetf),
-        offers: read_lossy(&offersf),
+            offers: read_lossy(&offersf),
+            league: read_lossy(&leaguef),
             info: read_lossy(&infof),
             runner: "cache".to_string(),
             cached: true,
@@ -616,13 +622,14 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let _ = fs::remove_file(&clausesf);
     let _ = fs::remove_file(&budgetf);
     let _ = fs::remove_file(&offersf);
+    let _ = fs::remove_file(&leaguef);
 
     let (runner, players, nations, info) = with_readonly_or_copy(&src, tmp, |target| {
         if let Ok(py_runner) =
             run_python_db_export(
             target,
             [&dbf, &natf, &infof, &squadf],
-            [&clausesf, &budgetf, &offersf],
+            [&clausesf, &budgetf, &offersf, &leaguef],
         )
         {
             return Ok((
@@ -636,8 +643,8 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     })
     .map_err(|e| format!("Não consegui correr o fmsave. {}", e))?;
 
-    for marker in [&clausesf, &budgetf, &offersf] {
-        // The CLI fallback exports no clauses, budget or bids; the marker keeps the export cacheable.
+    for marker in [&clausesf, &budgetf, &offersf, &leaguef] {
+        // The CLI fallback exports no clauses, budget, bids or league; the marker keeps the export cacheable.
         if !marker.is_file() {
             let _ = fs::write(marker, "");
         }
@@ -656,6 +663,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         clauses: read_lossy(&clausesf),
         budget: read_lossy(&budgetf),
         offers: read_lossy(&offersf),
+        league: read_lossy(&leaguef),
         info,
         runner,
         cached: false,
@@ -796,6 +804,11 @@ mod tests {
         fs::write(cache.join("db_clauses.csv"), "uid,general\n1,500\n").unwrap();
         fs::write(cache.join("db_budget.csv"), "club_uid,month\n7,2027-01-01\n").unwrap();
         fs::write(cache.join("db_offers.csv"), "player_uid,fee\n1,900\n").unwrap();
+        fs::write(
+            cache.join("db_league.csv"),
+            "competition_id,competition_name,source,objective,club_uid,club_name,position,played,points,goals_for,goals_against\n11,Liga Portugal,table,challenge_for_league_title,7,My FC,1,10,27,22,5\n",
+        )
+        .unwrap();
         fs::write(cache.join("db_info.json"), r#"{"date":"2027-08-01"}"#).unwrap();
 
         let db = export_save_db_in_cache(&save_str, &cache).expect("cache hit should succeed");
@@ -807,6 +820,7 @@ mod tests {
         assert!(db.clauses.contains("1,500"));
         assert!(db.budget.contains("2027-01-01"));
         assert!(db.offers.contains("1,900"));
+        assert!(db.league.contains("Liga Portugal"));
         assert!(db.info.contains("2027-08-01"));
 
         let _ = fs::remove_dir_all(&dir);

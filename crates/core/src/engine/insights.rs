@@ -1,6 +1,7 @@
 //! Insights: recommended player instructions, bench & youth successors,
 //! opponent scouting report, set-piece ratings, and set-piece planner.
 
+use crate::data::l;
 use crate::data::pi_rules::{pi_allowed, pi_conflict_in, pi_conflicts};
 use crate::data::roles::attr_name;
 use crate::data::tactics_data::{
@@ -536,6 +537,89 @@ fn my_xi_refs<'a>(t: &Tactic, players: &'a [Player], mode: FitMode) -> Vec<XiSlo
 }
 
 /// Compare our XI against an opponent squad across 9 tactical sectors and produce TI/OI advice.
+/// Attribute-driven Opposition Instructions (RDF Tactics / Zealand / Crusadertsar).
+/// Targets low Composure/Acceleration with pressing, low Bravery/Agility with hard tackling,
+/// never tackles elite high-Dribbling/Agility technicians hard, and aligns weak-foot showing
+/// with the team's pressing trap.
+pub fn recommend_ois_for_danger(
+    p: &Player,
+    group: PosGroup,
+    trap_ti: usize,
+    lang: Lang,
+) -> (Vec<&'static str>, String) {
+    let cmp = p.attr(Attr::Cmp).unwrap_or(12.0);
+    let acc = p.attr(Attr::Acc).unwrap_or(12.0);
+    let bra = p.attr(Attr::Bra).unwrap_or(12.0);
+    let agi = p.attr(Attr::Agi).unwrap_or(12.0);
+    let dri = p.attr(Attr::Dri).unwrap_or(12.0);
+    let elite_press_resistant = cmp >= 16.0 && dri >= 15.0 && agi >= 15.0;
+    let physical_freak = group == PosGroup::St
+        && p.attr(Attr::Pac).unwrap_or(0.0).max(p.attr(Attr::Acc).unwrap_or(0.0)) >= 15.0
+        && p.attr(Attr::Str).unwrap_or(0.0) >= 14.0;
+    let wide = matches!(group, PosGroup::AmLr | PosGroup::MLr);
+    let one_footed = matches!((p.lf, p.rf), (Some(l), Some(r)) if (l - r).abs() >= 5.0);
+
+    let mut ois: Vec<&'static str> = Vec::new();
+    let mut why: Vec<&'static str> = Vec::new();
+
+    if physical_freak {
+        ois.push("Show onto weaker foot");
+        if dri >= 13.0 || agi >= 13.0 {
+            ois.push("Ease off tackles");
+        }
+        why.push(l(
+            lang,
+            "avançado rápido e forte: evitar marcação apertada e entradas duras para não deixar espaço nas costas",
+            "fast, powerful striker: avoid tight marking or diving in so he cannot spin into space behind",
+        ));
+    } else if elite_press_resistant {
+        ois.push("Tight marking");
+        ois.push("Show onto weaker foot");
+        why.push(l(
+            lang,
+            "muito resistente à pressão (evitar saltar à queima)",
+            "press-resistant technician (avoid diving in)",
+        ));
+    } else {
+        if cmp < 13.0 || acc < 12.0 || (!wide && group != PosGroup::St) {
+            ois.push("Close down more");
+            why.push(if cmp < 13.0 || acc < 12.0 {
+                l(lang, "compostura/aceleração vulnerável à pressão", "vulnerable composure/acceleration under press")
+            } else {
+                l(lang, "limitar tempo no corredor central", "limit time in central zones")
+            });
+        }
+        if wide || one_footed || trap_ti == 1 || trap_ti == 2 {
+            ois.push("Show onto weaker foot");
+            why.push(if wide || one_footed {
+                l(lang, "forçar para o pé mais fraco", "funnel onto weaker foot")
+            } else {
+                l(lang, "alinhado com a armadilha de pressão", "aligned with pressing trap")
+            });
+        }
+        if !wide {
+            ois.push("Tight marking");
+        }
+        if bra <= 12.0 && !(dri >= 15.0 && agi >= 15.0) {
+            ois.push("Tackle harder");
+            why.push(l(lang, "bravura baixa favorece entradas duras", "lower bravery invites physical duels"));
+        } else if group == PosGroup::St && agi <= 12.0 && !(dri >= 15.0 && agi >= 15.0) {
+            ois.push("Tackle harder");
+            why.push(l(lang, "pouca agilidade no apoio", "lower agility on the turn"));
+        }
+    }
+
+    if ois.is_empty() {
+        ois.push("Tight marking");
+    }
+    let reason = if why.is_empty() {
+        l(lang, "Um dos três mais perigosos do adversário.", "One of the opponent's three most dangerous players.").to_string()
+    } else {
+        why.join(" · ")
+    };
+    (ois, reason)
+}
+
 pub fn opponent_report(
     t: &Tactic,
     my_players: &[Player],
@@ -814,14 +898,11 @@ pub fn opponent_report(
     dangers.sort_by(|a, b| b.1.total_cmp(&a.1));
     dangers.truncate(3);
 
+    let trap_ti = ti_val(t, "press_trap");
     let dangers_out: Vec<OpponentDanger> = dangers
         .into_iter()
         .map(|(x, th)| {
-            let ois = match x.group {
-                PosGroup::AmLr | PosGroup::MLr => vec!["Show onto weaker foot", "Tight marking"],
-                PosGroup::St => vec!["Tight marking", "Tackle harder"],
-                _ => vec!["Close down more", "Tight marking"],
-            };
+            let (ois, _) = recommend_ois_for_danger(x.p, x.group, trap_ti, lang);
             OpponentDanger {
                 player_id: x.p.id.clone(),
                 player_name: x.p.name.clone(),
@@ -838,6 +919,50 @@ pub fn opponent_report(
         .filter(|x| own.can_do(x.ti, x.value) && seen_ti.insert(x.ti))
         .collect();
 
+    let mut oi_notes = Vec::new();
+    if trap_ti == 0 || ti_val(t, "loe") == 2 {
+        oi_notes.push(
+            l(
+                lang,
+                "Armadilha na saída (Maddux): pressione e marque de perto os centrais e laterais adversários empurrando-os para o pé de fora (fecha o meio), e force os extremos para dentro onde os seus DMs/CBs recuperam.",
+                "Build-up OI trap (Maddux): press and tight-mark opponent CBs/FBs onto their outside foot to shut central lanes, then show wingers inside into your DM/CB trap.",
+            )
+            .to_string(),
+        );
+    }
+    let dc_count = t
+        .slots
+        .iter()
+        .filter(|s| slot_info(&t.ip_form, &s.ip_code).is_some_and(|m| m.group == PosGroup::Dc))
+        .count();
+    let has_back_holder = t.slots.iter().any(|s| {
+        matches!(s.ip.as_str(), "ifb" | "hb")
+            || slot_info(&t.ip_form, &s.ip_code).is_some_and(|m| {
+                m.group == PosGroup::DLr && s.pis.iter().any(|pi| pi == "Hold position")
+            })
+    });
+    let fast_opp_attackers = them
+        .iter()
+        .filter(|x| {
+            matches!(x.group, PosGroup::St | PosGroup::AmLr | PosGroup::Amc)
+                && x.p.attr(Attr::Pac).unwrap_or(0.0).max(x.p.attr(Attr::Acc).unwrap_or(0.0)) >= 14.0
+        })
+        .count();
+    if dc_count <= 2
+        && !has_back_holder
+        && (by_key.get("fw_pace").and_then(|s| s.them_val).is_some_and(|v| v >= 13.0)
+            || fast_opp_attackers >= 2)
+    {
+        oi_notes.push(
+            l(
+                lang,
+                "Risco 2v2 atrás (Maddux): contra avançados rápidos ou dupla de ataque, recue um lateral como Inside Full-Back ou FB com «Manter posição» para não expor os dois centrais.",
+                "Back-2 transition risk (Maddux): against fast forwards or two strikers, tuck one full-back into Inside Full-Back or a holding FB so your two CBs are never left 2v2.",
+            )
+            .to_string(),
+        );
+    }
+
     OpponentReport {
         them: them.iter().map(XiSlotRef::to_member).collect(),
         us: us.iter().map(XiSlotRef::to_member).collect(),
@@ -846,6 +971,7 @@ pub fn opponent_report(
         strengths,
         weaknesses,
         dangers: dangers_out,
+        oi_notes,
         club: majority_club(opp_players).club,
         own,
     }

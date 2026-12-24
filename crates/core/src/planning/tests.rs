@@ -422,6 +422,13 @@
                     assert_eq!(r.main.tactic.ti.get("def_trans"), Some(&0));
                     assert!(r.main.tactic.ti.get("loe").is_some_and(|&v| v <= 1));
                 }
+                PlanStyle::ControlledPossession => {
+                    assert_eq!(r.main.tactic.ment, Mentality::Cautious);
+                    assert_eq!(r.main.tactic.ti.get("loe"), Some(&2));
+                    assert_eq!(r.main.tactic.ti.get("trigger"), Some(&3));
+                    assert_eq!(r.main.tactic.ti.get("press_trap"), Some(&0));
+                    assert_eq!(r.main.tactic.ti.get("cross_eng"), Some(&2));
+                }
                 PlanStyle::Auto => {}
             }
         }
@@ -1281,4 +1288,398 @@
         assert_eq!(sim.len(), 5);
         assert!(sim.windows(2).all(|w| w[0].score >= w[1].score));
         assert!(ms < 1_000, "100k similar_players took {ms} ms");
+    }
+
+    #[test]
+    fn generator_high_block_caps_dline_for_slow_cbs_and_builds_plan_summary() {
+        use crate::types::PlanStyle;
+        let mut ps = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        for p in &mut ps {
+            if p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pac, 9.0);
+                p.a.insert(Attr::Acc, 9.0);
+            }
+        }
+        let cfg = GeneratorConfig {
+            expect: Expectation::Title,
+            style: PlanStyle::HighBlock,
+            ..GeneratorConfig::default()
+        };
+        let en = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap();
+        assert_eq!(en.main.tactic.ti.get("dline"), Some(&2));
+        assert!(!en.main.plan_summary.is_empty());
+        assert!(en.main.plan_summary.contains("standard line"));
+
+        let pt = generate_tactic(&ps, &cfg, Lang::Pt, |_| {}).unwrap();
+        assert!(!pt.main.plan_summary.is_empty());
+        assert!(pt.main.plan_summary.contains("linha normal"));
+    }
+
+    #[test]
+    fn generator_handles_finisher_creator_and_dm_screen_squads() {
+        let base = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+
+        // Finisher-heavy squad
+        let mut finishers = base.clone();
+        for p in &mut finishers {
+            if p.has_pos_group(PosGroup::St) || p.has_pos_group(PosGroup::AmLr) {
+                p.a.insert(Attr::Fin, 18.0);
+                p.a.insert(Attr::Otb, 17.0);
+                p.a.insert(Attr::Pas, 9.0);
+                p.a.insert(Attr::Vis, 9.0);
+            }
+        }
+        let rf = generate_tactic(&finishers, &GeneratorConfig::default(), Lang::En, |_| {}).unwrap();
+        assert!(rf.main.synergy.box_n >= 2);
+
+        // Creator-heavy squad must stay capped at <= 3 playmakers
+        let mut creators = base.clone();
+        for p in &mut creators {
+            if p.has_pos_group(PosGroup::Mc) || p.has_pos_group(PosGroup::Amc) || p.has_pos_group(PosGroup::Dm) {
+                p.a.insert(Attr::Vis, 18.0);
+                p.a.insert(Attr::Pas, 18.0);
+                p.a.insert(Attr::Tec, 17.0);
+            }
+        }
+        let rc = generate_tactic(&creators, &GeneratorConfig::default(), Lang::En, |_| {}).unwrap();
+        assert!(rc.main.synergy.creators <= 3);
+
+        // DM-screen squad keeps solid rest-defence
+        let mut screens = base;
+        for p in &mut screens {
+            if p.has_pos_group(PosGroup::Dm) || p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pos, 17.0);
+                p.a.insert(Attr::Tck, 17.0);
+                p.a.insert(Attr::Cnt, 16.0);
+            }
+        }
+        let rd = generate_tactic(&screens, &GeneratorConfig::default(), Lang::En, |_| {}).unwrap();
+        assert!(rd.main.synergy.rd_n >= 3);
+    }
+
+    #[test]
+    fn gameplans_respect_shape_gap_tested_patience_and_smart_ois() {
+        use crate::engine::new_tactic;
+        use crate::types::Player;
+        let ps = parse_squad(&fixture("squad_en.csv"), Lang::En).players;
+        let opp = parse_squad(&fixture("squad_de.csv"), Lang::En).players;
+
+        // Wide IP/OOP gap tactic: Chase and HomeWeak must NOT set def_trans = 2
+        let mut wide = new_tactic("2-3-2-3 DM", "5-2-3", Lang::En);
+        crate::engine::hungarian::auto_pick_xi(&mut wide, &ps, FitMode::Pure);
+        assert!(crate::engine::audit::shape_gap(&wide) > crate::engine::audit::SHAPE_GAP_COUNTER_PRESS_MAX);
+
+        let chase = game_plan(&wide, &ps, GameStateKind::Chase, &opp, FitMode::Pure, Lang::En);
+        assert_ne!(chase.tactic.ti.get("def_trans"), Some(&2));
+        assert_eq!(chase.ois.len(), 3);
+
+        let hw_me = game_plan(&wide, &ps, GameStateKind::HomeWeak, &opp, FitMode::Me, Lang::En);
+        assert_ne!(hw_me.tactic.ti.get("def_trans"), Some(&2));
+        assert_ne!(hw_me.tactic.ti.get("patience"), Some(&2));
+
+        let protect = game_plan(&wide, &ps, GameStateKind::Protect, &opp, FitMode::Pure, Lang::En);
+        assert_ne!(protect.tactic.ti.get("patience"), Some(&2));
+        assert_eq!(protect.ois.len(), 3);
+
+        let eq = game_plan(&wide, &ps, GameStateKind::AwayEqual, &opp, FitMode::Pure, Lang::En);
+        assert_eq!(eq.ois.len(), 3);
+
+        // Attribute-driven OI rules: never tackle elite Dri/Agi hard; press low Cmp
+        let mut wizard = Player { id: "w".into(), name: "Wizard".into(), ..Player::default() };
+        wizard.a.insert(Attr::Dri, 17.0);
+        wizard.a.insert(Attr::Agi, 17.0);
+        wizard.a.insert(Attr::Cmp, 17.0);
+        let (w_ois, _) = crate::engine::insights::recommend_ois_for_danger(&wizard, PosGroup::AmLr, 0, Lang::En);
+        assert!(!w_ois.contains(&"Tackle harder"));
+        assert!(!w_ois.contains(&"Close down more"));
+
+        let mut shaky = Player { id: "s".into(), name: "Shaky".into(), ..Player::default() };
+        shaky.a.insert(Attr::Cmp, 9.0);
+        shaky.a.insert(Attr::Bra, 10.0);
+        let (s_ois, _) = crate::engine::insights::recommend_ois_for_danger(&shaky, PosGroup::Mc, 0, Lang::En);
+        assert!(s_ois.contains(&"Close down more"));
+        assert!(s_ois.contains(&"Tackle harder"));
+    }
+
+    #[test]
+    fn sell_peak_durability_and_syc_scouting_presets() {
+        use crate::planning::sell_peak::{sell_signal, SellReason};
+        use crate::types::Player;
+        let mut durable = Player {
+            pos: vec!["MC".into()],
+            age: Some(29.0),
+            ca: Some(150.0),
+            pa: Some(152.0),
+            end: Some("2029-06-30".into()),
+            ..Player::default()
+        };
+        durable.a.insert(Attr::Nat, 18.0);
+        durable.pers.insert("professionalism".into(), 17.0);
+        let sig = sell_signal(&durable, Some("2026-07-01"), None).unwrap();
+        assert!(sig.reasons.iter().any(|r| matches!(r, SellReason::Durability { shift: 1, .. })));
+        assert_eq!(sig.level, crate::planning::SellLevel::Watch); // peak shifted 29 -> 30
+
+        let mut fragile = durable.clone();
+        fragile.a.insert(Attr::Nat, 7.0);
+        fragile.age = Some(28.0);
+        let fsig = sell_signal(&fragile, Some("2026-07-01"), None).unwrap();
+        assert!(fsig.reasons.iter().any(|r| matches!(r, SellReason::Durability { shift: -1, .. })));
+        assert_eq!(fsig.level, crate::planning::SellLevel::SellNow); // peak shifted 29 -> 28
+
+        let low_ctx = ScoutContext { xi_ca: 90, ..ScoutContext::default() };
+        let presets = scout_presets(&low_ctx, Lang::En);
+        assert!(presets.iter().any(|p| p.key == "syc_expiring_fit"));
+        assert!(presets.iter().any(|p| p.key == "syc_zero_cost_youth"));
+        let phys = presets.iter().find(|p| p.key == "engine_physical").unwrap();
+        assert_eq!(phys.filter.attrs[0].min, Some(11));
+    }
+
+    #[test]
+    fn generator_controlled_possession_sets_cautious_traps_and_specialized_oop_dm() {
+        use crate::types::PlanStyle;
+        let ps = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        let cfg = GeneratorConfig {
+            expect: Expectation::Title,
+            style: PlanStyle::ControlledPossession,
+            ..GeneratorConfig::default()
+        };
+        let res = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap();
+        let t = &res.main.tactic;
+        assert_eq!(t.ment, Mentality::Cautious);
+        assert_eq!(t.ti.get("passing"), Some(&1));
+        assert_eq!(t.ti.get("loe"), Some(&2));
+        assert_eq!(t.ti.get("trigger"), Some(&3));
+        assert_eq!(t.ti.get("press_trap"), Some(&0));
+        assert_eq!(t.ti.get("cross_eng"), Some(&2));
+        assert_eq!(t.ti.get("att_trans"), Some(&0));
+        assert_eq!(t.ti.get("dline"), Some(&3));
+        let dms: Vec<&str> = t
+            .slots
+            .iter()
+            .filter(|s| slot_info(&t.oop_form, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm))
+            .map(|s| s.oop.as_str())
+            .collect();
+        assert!(!dms.is_empty());
+        assert!(dms.iter().all(|r| matches!(*r, "sdm" | "pdm")), "got {dms:?}");
+
+        // Slow CBs still cap dline at Standard (2)
+        let mut slow = ps;
+        for p in &mut slow {
+            if p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pac, 9.0);
+                p.a.insert(Attr::Acc, 9.0);
+            }
+        }
+        let sres = generate_tactic(&slow, &cfg, Lang::En, |_| {}).unwrap();
+        assert_eq!(sres.main.tactic.ti.get("dline"), Some(&2));
+    }
+
+    #[test]
+    fn physical_freak_striker_oi_and_opponent_oi_notes() {
+        use crate::types::Player;
+        let mut freak = Player { id: "h".into(), name: "Freak".into(), ..Player::default() };
+        freak.a.insert(Attr::Pac, 17.0);
+        freak.a.insert(Attr::Acc, 16.0);
+        freak.a.insert(Attr::Str, 16.0);
+        freak.a.insert(Attr::Dri, 14.0);
+        let (ois, why) = crate::engine::insights::recommend_ois_for_danger(&freak, PosGroup::St, 0, Lang::En);
+        assert!(!ois.contains(&"Tight marking"));
+        assert!(!ois.contains(&"Tackle harder"));
+        assert!(ois.contains(&"Show onto weaker foot"));
+        assert!(ois.contains(&"Ease off tackles"));
+        assert!(why.contains("fast, powerful striker"));
+
+        let me = parse_squad(&fixture("squad_en.csv"), Lang::En).players;
+        let mut opp = parse_squad(&fixture("squad_de.csv"), Lang::En).players;
+        for p in &mut opp {
+            p.a.insert(Attr::Pac, 15.0);
+            p.a.insert(Attr::Acc, 15.0);
+        }
+        let mut t = crate::engine::new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        t.ti.insert("loe".into(), 2);
+        t.ti.insert("press_trap".into(), 0);
+        crate::engine::hungarian::auto_pick_xi(&mut t, &me, FitMode::Pure);
+        let rep = crate::engine::insights::opponent_report(&t, &me, &opp, FitMode::Pure, Lang::En);
+        assert!(rep.oi_notes.iter().any(|n| n.contains("Build-up OI trap")));
+        assert!(rep.oi_notes.iter().any(|n| n.contains("Back-2 transition risk")));
+    }
+
+    #[test]
+    fn generator_adapts_complexity_tis_and_pis_to_league_and_strength() {
+        use crate::data::ti_val;
+        use crate::engine::audit::complexity_cap;
+        use crate::types::{LeagueContext, LeagueSource, RelativeStrength};
+
+        let lower_dom = LeagueContext {
+            name: "Liga 3".into(),
+            source: LeagueSource::SaveTable,
+            club_count: 16,
+            strength_rank: 1,
+            table_position: Some(1),
+            table_played: 10,
+            our_ca: 100.0,
+            league_avg_ca: 85.0,
+            strength_pct: 100,
+            strength: RelativeStrength::Dominant,
+            board_expect: Some(Expectation::Title),
+            league_pace: 10.0,
+            league_fw_pace: 10.2,
+            league_cb_pace: 9.8,
+            league_cb_air: 10.5,
+            league_st_air: 10.5,
+            league_tech: 9.5,
+            league_energy: 10.0,
+            league_dri: 9.8,
+            league_iq: 9.2,
+            league_stamina: 10.0,
+            league_gk_shot: 10.0,
+            league_def: 9.8,
+        };
+        let top_und = LeagueContext {
+            name: "Premier League".into(),
+            source: LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: 19,
+            table_position: Some(18),
+            table_played: 10,
+            our_ca: 138.0,
+            league_avg_ca: 152.0,
+            strength_pct: 5,
+            strength: RelativeStrength::Underdog,
+            board_expect: Some(Expectation::Low),
+            league_pace: 14.0,
+            league_fw_pace: 14.5,
+            league_cb_pace: 13.8,
+            league_cb_air: 14.2,
+            league_st_air: 14.2,
+            league_tech: 14.0,
+            league_energy: 14.2,
+            league_dri: 14.0,
+            league_iq: 13.8,
+            league_stamina: 14.0,
+            league_gk_shot: 14.0,
+            league_def: 13.8,
+        };
+        let top_dom = LeagueContext {
+            name: "Premier League".into(),
+            source: LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: 1,
+            table_position: Some(1),
+            table_played: 10,
+            our_ca: 168.0,
+            league_avg_ca: 152.0,
+            strength_pct: 100,
+            strength: RelativeStrength::Dominant,
+            board_expect: Some(Expectation::Title),
+            ..top_und.clone()
+        };
+
+        // 4-quadrant complexity cap scaling
+        assert!(complexity_cap(Some(11.5), Some(&lower_dom)) <= 10.0);
+        assert!(complexity_cap(Some(11.5), Some(&top_und)) < complexity_cap(Some(11.5), Some(&lower_dom)));
+        assert!(complexity_cap(Some(15.0), Some(&top_dom)) >= 15.0);
+        let lower_und = LeagueContext {
+            strength_rank: 15,
+            our_ca: 76.0,
+            strength_pct: 7,
+            strength: RelativeStrength::Underdog,
+            ..lower_dom.clone()
+        };
+        assert!(complexity_cap(Some(9.5), Some(&lower_und)) <= 6.0);
+
+        // Same ~11.5-level squad tested in Lower-League Dominant vs Top-Flight Underdog
+        let mut squad = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        for p in &mut squad {
+            for &attr in &Attr::ALL {
+                p.a.insert(attr, 11.5);
+            }
+            if p.has_pos_group(PosGroup::St) || p.has_pos_group(PosGroup::AmLr) {
+                p.a.insert(Attr::Pac, 12.5);
+                p.a.insert(Attr::Acc, 12.5);
+                p.a.insert(Attr::Otb, 12.0);
+            }
+            if p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pac, 11.5);
+                p.a.insert(Attr::Acc, 11.5);
+                p.a.insert(Attr::Pas, 11.0);
+                p.a.insert(Attr::Cmp, 11.0);
+            }
+        }
+
+        let dom_res = generate_tactic(
+            &squad,
+            &GeneratorConfig {
+                expect: Expectation::Mid,
+                league: Some(lower_dom.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .expect("lower dominant");
+        assert_eq!(dom_res.main.tactic.ment, Mentality::Positive);
+        assert!(dom_res.main.audit.cap <= 10.0);
+        assert!(
+            dom_res.main.audit.complexity.cx <= dom_res.main.audit.cap,
+            "lower-league dominant tactic must stay within complexity cap ({} <= {})",
+            dom_res.main.audit.complexity.cx,
+            dom_res.main.audit.cap
+        );
+        assert_eq!(ti_val(&dom_res.main.tactic, "trigger"), 3, "press more with energy edge");
+        assert!(dom_res.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
+        assert!(crate::data::pi_rules::pi_violations(&dom_res.main.tactic).is_empty());
+        assert!(dom_res.main.plan_summary.contains("Liga 3"));
+        assert!(!dom_res.main.pi_reasons.is_empty());
+
+        // High-tier dominant squad (high complexity cap) retains Pass into Space (reception = 0).
+        let mut elite_squad = squad.clone();
+        for p in &mut elite_squad {
+            for &attr in &Attr::ALL {
+                p.a.insert(attr, 15.5);
+            }
+        }
+        let elite_dom = generate_tactic(
+            &elite_squad,
+            &GeneratorConfig {
+                expect: Expectation::Title,
+                league: Some(top_dom),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .expect("top dominant");
+        assert!(elite_dom.main.audit.cap >= 15.0);
+        assert_eq!(ti_val(&elite_dom.main.tactic, "reception"), 0, "pass into space when pace beats league CBs and cap allows");
+        assert!(elite_dom.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
+
+        let und_res = generate_tactic(
+            &squad,
+            &GeneratorConfig {
+                expect: Expectation::Low,
+                league: Some(top_und.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .expect("top underdog");
+        assert!(und_res.main.audit.cap <= 10.0);
+        assert!(ti_val(&und_res.main.tactic, "dline") <= 1, "lower line vs fast top-flight forwards");
+        assert!(ti_val(&und_res.main.tactic, "trigger") <= 2, "restrained trigger press as underdog");
+        assert!(und_res.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
+        assert!(crate::data::pi_rules::pi_violations(&und_res.main.tactic).is_empty());
+        assert!(und_res.main.plan_summary.contains("Premier League"));
+        let all_pis: Vec<&str> = und_res
+            .main
+            .tactic
+            .slots
+            .iter()
+            .flat_map(|s| s.pis.iter().map(String::as_str))
+            .collect();
+        assert!(
+            all_pis.contains(&"Take fewer risks") || all_pis.contains(&"Hold position"),
+            "expected protective PIs for underdog, got {all_pis:?}"
+        );
     }

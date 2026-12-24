@@ -361,7 +361,7 @@ pub fn render_tactic_analyse(
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let pmap: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let audit = app.cache.audit(t, squad, fit_mode, lang);
+    let audit = app.cache.audit(t, squad, fit_mode, app.state.league_ctx.as_ref(), lang);
     let syn = app.cache.synergy(t, squad, lang);
 
     // ------------------------------------------------------------------ header

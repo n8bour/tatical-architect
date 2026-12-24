@@ -120,6 +120,7 @@ pub(super) fn build_week_plan(
 
 /// Raise the areas FM's own Tactical Effectiveness report shows as least understood: since
 /// 27.2.0 delegated training also prioritises the weakest areas (FMPortugal patch notes).
+/// Keeps the +3 / +1 weighting delta and flags `< 41%` areas (FM-Arena cliff).
 pub(super) fn weight_by_live_understanding(
     areas: &mut Vec<TrainingAreaPriority>,
     te: &LiveTacticalEffectiveness,
@@ -131,9 +132,16 @@ pub(super) fn weight_by_live_understanding(
             50..60 => 1,
             _ => continue,
         };
-        let why = match lang {
-            Lang::Pt => format!("FM: compreendida a {pct}%."),
-            Lang::En => format!("FM: {pct}% understood."),
+        let why = if pct < 41 {
+            match lang {
+                Lang::Pt => format!("FM: compreendida a {pct}% (<41% quebra crítica no motor)."),
+                Lang::En => format!("FM: {pct}% understood (<41% match-engine cliff)."),
+            }
+        } else {
+            match lang {
+                Lang::Pt => format!("FM: compreendida a {pct}%."),
+                Lang::En => format!("FM: {pct}% understood."),
+            }
         };
         match areas.iter_mut().find(|a| a.key == key) {
             Some(a) => {
@@ -445,6 +453,59 @@ pub(super) fn pick_intensity(player: &Player) -> TrainingIntensity {
     }
 }
 
+/// Age-gated youth development guidance (EBFM / Cleon):
+/// - Ages 15–17: full training weeks beat short senior sub cameos.
+/// - Ages 18–21: regular 90-min competitive starts unlock PA.
+/// - Ages 22–23 with headroom >= 10: final physical growth window before 24.
+pub(super) fn youth_dev_advice(player: &Player, is_starter: bool, lang: Lang) -> Option<String> {
+    let age = player.age?;
+    let headroom = match (player.pa, player.ca) {
+        (Some(pa), Some(ca)) => pa - ca,
+        _ => 12.0,
+    };
+    if age < 18.0 {
+        Some(
+            l(
+                lang,
+                "15–17: Semanas completas de treino evoluem mais que 15 min a sair do banco (EBFM/Cleon).",
+                "15–17: Full training weeks develop faster than short sub cameos (EBFM/Cleon).",
+            )
+            .to_string(),
+        )
+    } else if age <= 21.0 {
+        if is_starter {
+            Some(
+                l(
+                    lang,
+                    "18–21: Jogos de 90 min como titular desbloqueiam o PA — vigie fadiga com condição baixa.",
+                    "18–21: Regular 90-min starts unlock PA — watch fatigue at low condition.",
+                )
+                .to_string(),
+            )
+        } else {
+            Some(
+                l(
+                    lang,
+                    "18–21: Precisa de jogos regulares de 90 min (Sub-21/B ou empréstimo com boas infraestruturas) para atingir o PA.",
+                    "18–21: Needs regular 90-min starts (U21/B team or loan with good facilities) to reach PA.",
+                )
+                .to_string(),
+            )
+        }
+    } else if age <= 23.0 && headroom >= 10.0 {
+        Some(
+            l(
+                lang,
+                "22–23: Última janela forte de evolução física antes dos 24 — priorize minutos competitivos.",
+                "22–23: Final physical growth window before 24 — prioritize competitive 90-min matches.",
+            )
+            .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
 pub(super) fn build_individual_rec(
     player: &Player,
     is_starter: bool,
@@ -462,6 +523,7 @@ pub(super) fn build_individual_rec(
 
     let (oop_training_id, oop_training_label) = oop_role_to_training_id(oop_role.id);
     let focus = pick_additional_focus(player, ip_role, lang);
+    let dev_advice = youth_dev_advice(player, is_starter, lang);
 
     IndividualTrainingRec {
         player_id: player.id.clone(),
@@ -478,6 +540,7 @@ pub(super) fn build_individual_rec(
         focus_attrs: focus.attrs,
         intensity: pick_intensity(player),
         reason: focus.reason,
+        dev_advice,
     }
 }
 
@@ -642,13 +705,27 @@ pub fn build_mentoring(
                 unsafe_mentors.push(p.name.clone());
                 continue;
             }
-            let quality = prof.unwrap_or(11.0) * 0.40
-                + det.unwrap_or(11.0) * 0.25
-                + amb.unwrap_or(10.0) * 0.15
+            // EBFM: Professionalism drives development ~2x Determination; squad hierarchy boosts influence.
+            let is_senior_leader = p.attr(Attr::Ldr).unwrap_or(0.0) >= 15.0
+                || p.status.as_deref().is_some_and(|st| {
+                    let s = st.to_lowercase();
+                    s.contains("star") || s.contains("important") || s.contains("key")
+                        || s.contains("estrela") || s.contains("importante")
+                });
+            let hierarchy_bonus = if is_senior_leader { 0.5 } else { 0.0 };
+            let quality = prof.unwrap_or(11.0) * 0.52
+                + amb.unwrap_or(10.0) * 0.16
+                + det.unwrap_or(11.0) * 0.14
                 + pre.unwrap_or(10.0) * 0.10
-                + tem.unwrap_or(10.0) * 0.05
-                + loy.unwrap_or(10.0) * 0.05;
-            if quality >= 12.0 && prof.is_none_or(|v| v >= 11.0) && det.is_none_or(|v| v >= 11.0) {
+                + tem.unwrap_or(10.0) * 0.04
+                + loy.unwrap_or(10.0) * 0.04
+                + hierarchy_bonus;
+            let det_ok = if prof.is_some_and(|v| v >= 16.0) {
+                det.is_none_or(|v| v >= 10.0)
+            } else {
+                det.is_none_or(|v| v >= 11.0)
+            };
+            if quality >= 12.0 && prof.is_none_or(|v| v >= 11.0) && det_ok {
                 unit_mentors.entry(unit).or_default().push((p, quality));
             }
             continue;

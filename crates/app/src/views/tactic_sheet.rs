@@ -19,7 +19,7 @@ use ta_core::data::{
     l, mentality_name, pi_name, pt_terms, role_by_id, role_name, t_name, ti_by_key, ti_name,
     ti_opt_name, ti_val, FM_SECTIONS, TEAM_INSTRUCTIONS,
 };
-use ta_core::engine::{audit_tactic, set_piece_plan, synergy_phase_name, synergy_report};
+use ta_core::engine::{audit_tactic_with_league, set_piece_plan, synergy_phase_name, synergy_report};
 use ta_core::types::{Lang, Player, Severity, Tactic};
 
 /// Sheet-tab UI state owned by the root app (`app.sheet_ui`). Ticks last for the session,
@@ -340,7 +340,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #ddd;
 
     if analysis {
         let t = &state.tactic;
-        let audit = audit_tactic(t, &state.squad, state.fit_mode, lang);
+        let audit = audit_tactic_with_league(t, &state.squad, state.fit_mode, state.league_ctx.as_ref(), lang);
         out.push_str(&format!(
             "<h2>{} — {}/100</h2><ul>",
             esc(l(lang, "Diagnóstico", "Diagnosis")),

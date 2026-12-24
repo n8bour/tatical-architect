@@ -1487,6 +1487,9 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     for item in &orep.plan {
         check("opp:plan", &item.why);
     }
+    for note in &orep.oi_notes {
+        check("opp:oi_note", note);
+    }
     for tw in ta_core::planning::opponent_tweaks(&tac0, &orep, Lang::En) {
         check("opp:tweak:name", &tw.name);
         check("opp:tweak:why", &tw.why);
@@ -1531,8 +1534,145 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     )
     .unwrap();
     check("gen:ment_why", &gen_res.main.ment_why);
+    check("gen:plan_summary", &gen_res.main.plan_summary);
     for (k, why) in &gen_res.main.reasons {
         check(&format!("gen:ti:{k}"), why);
+    }
+    let cp_res = generate_tactic(
+        &me,
+        &GeneratorConfig {
+            expect: Expectation::Mid,
+            style: ta_core::types::PlanStyle::ControlledPossession,
+            ..GeneratorConfig::default()
+        },
+        Lang::En,
+        |_| {},
+    )
+    .unwrap();
+    check("gen_cp:ment_why", &cp_res.main.ment_why);
+    check("gen_cp:plan_summary", &cp_res.main.plan_summary);
+    for (k, why) in &cp_res.main.reasons {
+        check(&format!("gen_cp:ti:{k}"), why);
+    }
+
+    // League-calibrated generator + audit (Dominant & Underdog)
+    for (tag, strength, rank, our_ca, avg_ca) in [
+        ("dom", ta_core::types::RelativeStrength::Dominant, 1, 155.0_f32, 140.0_f32),
+        ("und", ta_core::types::RelativeStrength::Underdog, 19, 128.0_f32, 145.0_f32),
+    ] {
+        let lg = ta_core::types::LeagueContext {
+            name: "Premier League".into(),
+            source: ta_core::types::LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: rank,
+            table_position: Some(rank as u16),
+            table_played: 10,
+            our_ca,
+            league_avg_ca: avg_ca,
+            strength_pct: if rank == 1 { 100 } else { 5 },
+            strength,
+            board_expect: Some(strength.suggested_expectation()),
+            league_pace: 13.0,
+            league_fw_pace: 13.2,
+            league_cb_pace: 12.2,
+            league_cb_air: 12.8,
+            league_st_air: 12.8,
+            league_tech: 12.5,
+            league_energy: 12.8,
+            league_dri: 12.5,
+            league_iq: 12.2,
+            league_stamina: 12.8,
+            league_gk_shot: 12.5,
+            league_def: 12.5,
+        };
+        check(&format!("lg:{tag}:src"), lg.source.label(Lang::En));
+        check(&format!("lg:{tag}:str"), lg.strength.label(Lang::En));
+        let lres = generate_tactic(
+            &me,
+            &GeneratorConfig {
+                expect: lg.suggested_expectation(),
+                league: Some(lg.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .unwrap();
+        check(&format!("gen_lg_{tag}:ment_why"), &lres.main.ment_why);
+        check(&format!("gen_lg_{tag}:plan_summary"), &lres.main.plan_summary);
+        for (k, why) in &lres.main.reasons {
+            check(&format!("gen_lg_{tag}:ti:{k}"), why);
+        }
+        for (code, entries) in &lres.main.pi_reasons {
+            for (pi, why) in entries {
+                check(&format!("gen_lg_{tag}:pi:{code}:{pi}"), why);
+            }
+        }
+        for f in &lres.main.audit.findings {
+            check(&format!("gen_lg_{tag}:audit:title"), &f.title);
+            check(&format!("gen_lg_{tag}:audit:text"), &f.text);
+            if let Some(fix) = &f.fix {
+                check(&format!("gen_lg_{tag}:audit:fix"), fix);
+            }
+        }
+    }
+
+    // Moneyball profile labels & badges
+    let mb = ta_core::planning::moneyball_profile(&me[0], None, Lang::En);
+    for s in &mb.slices {
+        check("moneyball:slice", &s.label);
+    }
+    for b in &mb.badges {
+        check("moneyball:badge", &b.label);
+        check("moneyball:badge_desc", &b.desc);
+    }
+
+    // Player trait conflict findings
+    let mut tr_me = me.clone();
+    let mut tr_tac = tac0.clone();
+    tr_tac.ti.insert("tempo".into(), 4);
+    for (i, s) in tr_tac.slots.iter().enumerate() {
+        if let Some(p) = tr_me.iter_mut().find(|p| Some(p.id.as_str()) == s.pid.as_deref()) {
+            p.traits = match i {
+                0 => vec!["holds_up_ball".into()],
+                1 => vec!["gets_forward".into()],
+                2 => vec!["shoots_from_distance".into()],
+                3 => vec!["comes_deep".into()],
+                _ => vec!["runs_with_ball_often".into()],
+            };
+        }
+    }
+    for f in ta_core::engine::audit_player_traits(&tr_tac, &tr_me, Lang::En) {
+        check("traits:title", &f.title);
+        check("traits:text", &f.text);
+        if let Some(fix) = &f.fix {
+            check("traits:fix", fix);
+        }
+    }
+
+    // Youth development advice strings
+    let mut age_me = me.clone();
+    if age_me.len() >= 3 {
+        age_me[0].age = Some(16.0);
+        age_me[1].age = Some(19.0);
+        age_me[2].age = Some(22.0);
+        age_me[2].ca = Some(110.0);
+        age_me[2].pa = Some(140.0);
+    }
+    let tr_au = audit_tactic(&tac0, &age_me, ta_core::types::FitMode::Pure, Lang::En);
+    let tr_opt = ta_core::planning::optimize_training(
+        &tac0,
+        &age_me,
+        &tr_au,
+        ta_core::types::ScheduleMode::OneMatch,
+        ta_core::types::FitMode::Pure,
+        None,
+        Lang::En,
+    );
+    for rec in &tr_opt.individual {
+        if let Some(adv) = &rec.dev_advice {
+            check("training:dev_advice", adv);
+        }
     }
     for kind in GameStateKind::ALL {
         let gp = game_plan(&gen_res.main.tactic, &me, kind, &them, ta_core::types::FitMode::Pure, Lang::En);

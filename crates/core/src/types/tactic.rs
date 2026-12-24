@@ -125,6 +125,83 @@ pub struct PlayerMeta {
     pub height: Option<String>,
 }
 
+/// Per-90 and match-performance statistics imported from an FM custom view (Mustermann / FM Stag Moneyball).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayerMatchStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mins: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub av_rat: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goals_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub np_xg_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xa_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_passes_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prog_passes_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dribbles_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tackles_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interceptions_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearances_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poss_won_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poss_lost_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressures_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crosses_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xgp_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conceded_90: Option<f32>,
+}
+
+impl PlayerMatchStats {
+    pub fn has_any(&self) -> bool {
+        self.mins.is_some()
+            || self.apps.is_some()
+            || self.av_rat.is_some()
+            || self.goals_90.is_some()
+            || self.np_xg_90.is_some()
+            || self.xa_90.is_some()
+            || self.key_passes_90.is_some()
+            || self.prog_passes_90.is_some()
+            || self.pass_pct.is_some()
+            || self.dribbles_90.is_some()
+            || self.tackles_90.is_some()
+            || self.interceptions_90.is_some()
+            || self.hdr_pct.is_some()
+            || self.headers_90.is_some()
+            || self.clearances_90.is_some()
+            || self.poss_won_90.is_some()
+            || self.poss_lost_90.is_some()
+            || self.pressures_90.is_some()
+            || self.crosses_90.is_some()
+            || self.save_pct.is_some()
+            || self.xgp_90.is_some()
+            || self.conceded_90.is_some()
+    }
+}
+
 /// Squad / opponent player with full attributes, position proficiencies, and optional fmsave fields.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -180,6 +257,10 @@ pub struct Player {
     pub club: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nat_pos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<PlayerMatchStats>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traits: Vec<String>,
 }
 
 /// Shared read-only view over player attributes/positions/foot so scoring formulas work

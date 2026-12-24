@@ -5,12 +5,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use ta_core::engine::audit::audit_tactic;
+use ta_core::engine::audit::audit_tactic_with_league;
 use ta_core::engine::synergy::synergy_report;
 use ta_core::planning::{best_roles, opponent_formations, optimize_training, OpponentFormation};
 use ta_core::types::{
-    AuditReport, FitMode, Lang, LiveTacticalEffectiveness, OpponentReport, OptimizedTrainingPlan,
-    Phase, Player, PosGroup, Role, ScheduleMode, SynergyReport, Tactic,
+    AuditReport, FitMode, Lang, LeagueContext, LiveTacticalEffectiveness, OpponentReport,
+    OptimizedTrainingPlan, Phase, Player, PosGroup, Role, ScheduleMode, SynergyReport, Tactic,
 };
 
 type RoleList = Vec<(PosGroup, &'static Role, u8)>;
@@ -19,6 +19,7 @@ struct AuditEntry {
     tactic: Tactic,
     squad: Vec<Player>,
     fit_mode: FitMode,
+    league: Option<LeagueContext>,
     lang: Lang,
     report: Rc<AuditReport>,
 }
@@ -35,6 +36,7 @@ struct TrainingEntry {
     squad: Vec<Player>,
     mode: ScheduleMode,
     fit_mode: FitMode,
+    league: Option<LeagueContext>,
     live_te: Option<LiveTacticalEffectiveness>,
     lang: Lang,
     audit: Rc<AuditReport>,
@@ -67,12 +69,20 @@ pub struct RenderCache {
 }
 
 impl RenderCache {
-    pub fn audit(&self, tactic: &Tactic, squad: &[Player], fit_mode: FitMode, lang: Lang) -> Rc<AuditReport> {
+    pub fn audit(
+        &self,
+        tactic: &Tactic,
+        squad: &[Player],
+        fit_mode: FitMode,
+        league: Option<&LeagueContext>,
+        lang: Lang,
+    ) -> Rc<AuditReport> {
         {
             let guard = self.audit.borrow();
             if let Some(e) = guard.as_ref() {
                 if e.fit_mode == fit_mode
                     && e.lang == lang
+                    && e.league.as_ref() == league
                     && e.tactic == *tactic
                     && e.squad.as_slice() == squad
                 {
@@ -80,11 +90,12 @@ impl RenderCache {
                 }
             }
         }
-        let report = Rc::new(audit_tactic(tactic, squad, fit_mode, lang));
+        let report = Rc::new(audit_tactic_with_league(tactic, squad, fit_mode, league, lang));
         *self.audit.borrow_mut() = Some(AuditEntry {
             tactic: tactic.clone(),
             squad: squad.to_vec(),
             fit_mode,
+            league: league.cloned(),
             lang,
             report: Rc::clone(&report),
         });
@@ -110,12 +121,14 @@ impl RenderCache {
         report
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn training(
         &self,
         tactic: &Tactic,
         squad: &[Player],
         mode: ScheduleMode,
         fit_mode: FitMode,
+        league: Option<&LeagueContext>,
         live_te: Option<&LiveTacticalEffectiveness>,
         lang: Lang,
     ) -> (Rc<AuditReport>, Rc<OptimizedTrainingPlan>) {
@@ -125,6 +138,7 @@ impl RenderCache {
                 if e.mode == mode
                     && e.fit_mode == fit_mode
                     && e.lang == lang
+                    && e.league.as_ref() == league
                     && e.live_te.as_ref() == live_te
                     && e.tactic == *tactic
                     && e.squad.as_slice() == squad
@@ -133,7 +147,7 @@ impl RenderCache {
                 }
             }
         }
-        let audit = self.audit(tactic, squad, fit_mode, lang);
+        let audit = self.audit(tactic, squad, fit_mode, league, lang);
         let plan = Rc::new(optimize_training(
             tactic,
             squad,
@@ -148,6 +162,7 @@ impl RenderCache {
             squad: squad.to_vec(),
             mode,
             fit_mode,
+            league: league.cloned(),
             live_te: live_te.cloned(),
             lang,
             audit: Rc::clone(&audit),

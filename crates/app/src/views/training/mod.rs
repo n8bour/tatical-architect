@@ -116,6 +116,7 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
         squad,
         app.training_ui.mode,
         fit_mode,
+        app.state.league_ctx.as_ref(),
         app.training_ui.live_te_for(tactic),
         lang,
     );

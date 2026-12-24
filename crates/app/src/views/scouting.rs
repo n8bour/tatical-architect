@@ -9,8 +9,8 @@ use crate::widgets::common::{
     panel, score_color, sort_header, truncate_graphemes,
 };
 use crate::widgets::profile::{
-    attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
-    profile_overlay, score_bar_row, traits_sheet,
+    attr_sheet, foot_text, moneyball_and_traits_section, position_map, profile_facts,
+    profile_header, profile_heading, profile_overlay, score_bar_row, traits_sheet,
 };
 use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
@@ -35,9 +35,10 @@ use ta_backend::{
 };
 use ta_core::data::{role_name, t};
 use ta_core::planning::{
-    apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
-    join_likelihood,
-    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_sale_offers, parse_scout_db,
+    apply_release_clauses, best_gain, best_roles, compute_league_context, game_date_from_info,
+    infer_game_date, join_likelihood,
+    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_sale_offers,
+    parse_save_league, parse_scout_db,
     reach_likelihood,
     scout_filter, scout_presets, Similar, JOIN_INTERESTED,
 };
@@ -413,6 +414,24 @@ pub fn my_club_uid(app: &ArchitectApp) -> Option<String> {
     Some(me.club_uid.clone())
 }
 
+/// Recomputes `state.league_ctx` from the loaded `scout_db` and current club/squad.
+/// When a league context appears or changes and the user hasn't manually overridden the
+/// Generator's objective, auto-syncs `gen_ui.config.expect` to the detected strength tier.
+pub fn refresh_league_context(app: &mut ArchitectApp) {
+    let prev_name = app.state.league_ctx.as_ref().map(|l| (l.name.clone(), l.strength_rank, l.club_count));
+    let ctx = app.state.scout_db.as_ref().and_then(|db| {
+        let uid = my_club_uid(app).unwrap_or_default();
+        compute_league_context(db, &uid, &app.state.squad, app.state.lang)
+    });
+    if let Some(ref lg) = ctx {
+        let key = (lg.name.clone(), lg.strength_rank, lg.club_count);
+        if prev_name.as_ref() != Some(&key) && !app.gen_ui.expect_manual {
+            app.gen_ui.config.expect = lg.suggested_expectation();
+        }
+    }
+    app.state.league_ctx = ctx;
+}
+
 /// Updates the remembered sell-on clauses from a newly loaded save.
 fn remember_sell_ons(app: &mut ArchitectApp) {
     // A guessed date (CSV import) cannot tell an older save from a newer one.
@@ -572,6 +591,7 @@ pub fn spawn_parse_exported_scout_db(
                 apply_release_clauses(&mut db, &raw.clauses);
                 db.club_budget = parse_club_budget(&raw.budget);
                 db.offers = parse_sale_offers(&raw.offers);
+                db.league = parse_save_league(&raw.league);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -600,6 +620,7 @@ pub fn spawn_parse_exported_scout_db(
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
                     remember_sell_ons(this);
+                    refresh_league_context(this);
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -684,6 +705,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 apply_release_clauses(&mut db, &raw.clauses);
                 db.club_budget = parse_club_budget(&raw.budget);
                 db.offers = parse_sale_offers(&raw.offers);
+                db.league = parse_save_league(&raw.league);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -715,6 +737,7 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
                     remember_sell_ons(this);
+                    refresh_league_context(this);
                     if mode != ScoutLoad::CacheOnly {
                         this.state.set_toast(
                             format!(
@@ -1986,10 +2009,12 @@ fn render_player_profile_modal(
     );
 
     let is_gk = p.is_only_gk() || p.pos_r[ScoutPosKey::Gk as usize] >= 15;
+    let p_full = p.to_player();
     let main = div()
         .v_flex()
         .child(attr_sheet(|a| Some(p.attrs[a.index()]).filter(|&v| v > 0), is_gk, lang, cx))
-        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t));
+        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t))
+        .child(moneyball_and_traits_section(&p_full, Some(db), None, lang, cx));
 
     let mut roles_box = div()
         .v_flex()

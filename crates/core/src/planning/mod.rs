@@ -3,8 +3,11 @@
 pub mod gameplans;
 pub mod generator;
 pub mod instructions;
+pub mod league;
 pub mod match_plan;
+pub mod moneyball;
 pub mod opponent_variants;
+pub mod pvi;
 pub mod release_clause;
 pub mod sale_offers;
 pub mod sale_plan;
@@ -20,7 +23,10 @@ pub use generator::{
     changed_familiarity_areas, depth_chart, filter_generator_squad, form_depth, formation_pairs,
     generate_tactic, pair_cost, tactic_change_note, weak_spots, FormationPair,
 };
-pub use instructions::{generate_tis, GeneratedTis};
+pub use instructions::{generate_tis, generate_tis_with_league, GeneratedTis};
+pub use league::{compute_league_context, parse_save_league};
+pub use moneyball::{moneyball_profile, ArchetypeBadge, MoneyballProfile, MoneyballSlice, MIN_SAMPLE_MINS};
+pub use pvi::{squad_pvi, PviEntry, PviTier};
 pub use release_clause::{
     applicable_clause, apply_release_clauses, clause_within_value, my_club_nation,
 };
