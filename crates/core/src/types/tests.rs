@@ -168,6 +168,21 @@ use std::collections::HashMap;
         let db = ScoutDb {
             players: vec![sp.clone()],
             offers: Vec::new(),
+            league: Some(SaveLeague {
+                competition_id: Some(11),
+                name: "Liga Portugal".into(),
+                source: LeagueSource::SaveTable,
+                objective: Some("challenge_for_league_title".into()),
+                clubs: vec![SaveLeagueClub {
+                    club_uid: "2".into(),
+                    club_name: "Club".into(),
+                    position: Some(1),
+                    played: 10,
+                    points: 27,
+                    goals_for: 22,
+                    goals_against: 5,
+                }],
+            }),
             club_budget: Some(ClubBudget {
                 club_uid: Some(7),
                 month: "2027-01-01".into(),
@@ -192,6 +207,7 @@ use std::collections::HashMap;
         assert_eq!(decoded.players, db.players);
         assert_eq!(decoded.nations, db.nations);
         assert_eq!(decoded.club_budget, db.club_budget);
+        assert_eq!(decoded.league, db.league);
         assert_eq!(decoded.save, db.save);
 
         let json = serde_json::to_string(&sp).expect("json serialize ScoutPlayer");

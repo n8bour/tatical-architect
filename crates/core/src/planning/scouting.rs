@@ -718,6 +718,7 @@ pub fn parse_scout_db(
         players,
         club_budget: None,
         offers: Vec::new(),
+        league: None,
         nations: HashMap::new(),
         date: None,
         date_guess: false,

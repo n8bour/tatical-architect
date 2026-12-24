@@ -1503,3 +1503,183 @@
         assert!(rep.oi_notes.iter().any(|n| n.contains("Build-up OI trap")));
         assert!(rep.oi_notes.iter().any(|n| n.contains("Back-2 transition risk")));
     }
+
+    #[test]
+    fn generator_adapts_complexity_tis_and_pis_to_league_and_strength() {
+        use crate::data::ti_val;
+        use crate::engine::audit::complexity_cap;
+        use crate::types::{LeagueContext, LeagueSource, RelativeStrength};
+
+        let lower_dom = LeagueContext {
+            name: "Liga 3".into(),
+            source: LeagueSource::SaveTable,
+            club_count: 16,
+            strength_rank: 1,
+            table_position: Some(1),
+            table_played: 10,
+            our_ca: 100.0,
+            league_avg_ca: 85.0,
+            strength_pct: 100,
+            strength: RelativeStrength::Dominant,
+            board_expect: Some(Expectation::Title),
+            league_pace: 10.0,
+            league_fw_pace: 10.2,
+            league_cb_pace: 9.8,
+            league_cb_air: 10.5,
+            league_st_air: 10.5,
+            league_tech: 9.5,
+            league_energy: 10.0,
+            league_dri: 9.8,
+            league_iq: 9.2,
+            league_stamina: 10.0,
+            league_gk_shot: 10.0,
+            league_def: 9.8,
+        };
+        let top_und = LeagueContext {
+            name: "Premier League".into(),
+            source: LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: 19,
+            table_position: Some(18),
+            table_played: 10,
+            our_ca: 138.0,
+            league_avg_ca: 152.0,
+            strength_pct: 5,
+            strength: RelativeStrength::Underdog,
+            board_expect: Some(Expectation::Low),
+            league_pace: 14.0,
+            league_fw_pace: 14.5,
+            league_cb_pace: 13.8,
+            league_cb_air: 14.2,
+            league_st_air: 14.2,
+            league_tech: 14.0,
+            league_energy: 14.2,
+            league_dri: 14.0,
+            league_iq: 13.8,
+            league_stamina: 14.0,
+            league_gk_shot: 14.0,
+            league_def: 13.8,
+        };
+        let top_dom = LeagueContext {
+            name: "Premier League".into(),
+            source: LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: 1,
+            table_position: Some(1),
+            table_played: 10,
+            our_ca: 168.0,
+            league_avg_ca: 152.0,
+            strength_pct: 100,
+            strength: RelativeStrength::Dominant,
+            board_expect: Some(Expectation::Title),
+            ..top_und.clone()
+        };
+
+        // 4-quadrant complexity cap scaling
+        assert!(complexity_cap(Some(11.5), Some(&lower_dom)) <= 10.0);
+        assert!(complexity_cap(Some(11.5), Some(&top_und)) < complexity_cap(Some(11.5), Some(&lower_dom)));
+        assert!(complexity_cap(Some(15.0), Some(&top_dom)) >= 15.0);
+        let lower_und = LeagueContext {
+            strength_rank: 15,
+            our_ca: 76.0,
+            strength_pct: 7,
+            strength: RelativeStrength::Underdog,
+            ..lower_dom.clone()
+        };
+        assert!(complexity_cap(Some(9.5), Some(&lower_und)) <= 6.0);
+
+        // Same ~11.5-level squad tested in Lower-League Dominant vs Top-Flight Underdog
+        let mut squad = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        for p in &mut squad {
+            for &attr in &Attr::ALL {
+                p.a.insert(attr, 11.5);
+            }
+            if p.has_pos_group(PosGroup::St) || p.has_pos_group(PosGroup::AmLr) {
+                p.a.insert(Attr::Pac, 12.5);
+                p.a.insert(Attr::Acc, 12.5);
+                p.a.insert(Attr::Otb, 12.0);
+            }
+            if p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pac, 11.5);
+                p.a.insert(Attr::Acc, 11.5);
+                p.a.insert(Attr::Pas, 11.0);
+                p.a.insert(Attr::Cmp, 11.0);
+            }
+        }
+
+        let dom_res = generate_tactic(
+            &squad,
+            &GeneratorConfig {
+                expect: Expectation::Mid,
+                league: Some(lower_dom.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .expect("lower dominant");
+        assert_eq!(dom_res.main.tactic.ment, Mentality::Positive);
+        assert!(dom_res.main.audit.cap <= 10.0);
+        assert!(
+            dom_res.main.audit.complexity.cx <= dom_res.main.audit.cap,
+            "lower-league dominant tactic must stay within complexity cap ({} <= {})",
+            dom_res.main.audit.complexity.cx,
+            dom_res.main.audit.cap
+        );
+        assert_eq!(ti_val(&dom_res.main.tactic, "trigger"), 3, "press more with energy edge");
+        assert!(dom_res.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
+        assert!(crate::data::pi_rules::pi_violations(&dom_res.main.tactic).is_empty());
+        assert!(dom_res.main.plan_summary.contains("Liga 3"));
+        assert!(!dom_res.main.pi_reasons.is_empty());
+
+        // High-tier dominant squad (high complexity cap) retains Pass into Space (reception = 0).
+        let mut elite_squad = squad.clone();
+        for p in &mut elite_squad {
+            for &attr in &Attr::ALL {
+                p.a.insert(attr, 15.5);
+            }
+        }
+        let elite_dom = generate_tactic(
+            &elite_squad,
+            &GeneratorConfig {
+                expect: Expectation::Title,
+                league: Some(top_dom),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .expect("top dominant");
+        assert!(elite_dom.main.audit.cap >= 15.0);
+        assert_eq!(ti_val(&elite_dom.main.tactic, "reception"), 0, "pass into space when pace beats league CBs and cap allows");
+        assert!(elite_dom.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
+
+        let und_res = generate_tactic(
+            &squad,
+            &GeneratorConfig {
+                expect: Expectation::Low,
+                league: Some(top_und.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .expect("top underdog");
+        assert!(und_res.main.audit.cap <= 10.0);
+        assert!(ti_val(&und_res.main.tactic, "dline") <= 1, "lower line vs fast top-flight forwards");
+        assert!(ti_val(&und_res.main.tactic, "trigger") <= 2, "restrained trigger press as underdog");
+        assert!(und_res.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
+        assert!(crate::data::pi_rules::pi_violations(&und_res.main.tactic).is_empty());
+        assert!(und_res.main.plan_summary.contains("Premier League"));
+        let all_pis: Vec<&str> = und_res
+            .main
+            .tactic
+            .slots
+            .iter()
+            .flat_map(|s| s.pis.iter().map(String::as_str))
+            .collect();
+        assert!(
+            all_pis.contains(&"Take fewer risks") || all_pis.contains(&"Hold position"),
+            "expected protective PIs for underdog, got {all_pis:?}"
+        );
+    }

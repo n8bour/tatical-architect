@@ -198,6 +198,7 @@ pub(crate) fn replace_squad(
     if let Some(club) = club.filter(|c| !c.is_empty()) {
         app.state.my_club = club;
     }
+    crate::views::scouting::refresh_league_context(app);
     for s in &mut app.state.tactic.slots {
         if s.pid.as_ref().is_some_and(|pid| !ids.contains(pid)) {
             s.pid = None;

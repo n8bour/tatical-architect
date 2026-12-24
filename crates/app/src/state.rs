@@ -17,8 +17,9 @@ use ta_core::engine::{new_tactic, FitMode};
 use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
-    BridgeTransport, Lang, MatchPlan, OptimizedTrainingPlan, PersistedState, Player, ScoutDb, SellOnWatch,
-    SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic, TrainingScheduleTemplate,
+    BridgeTransport, Lang, LeagueContext, MatchPlan, OptimizedTrainingPlan, PersistedState, Player,
+    ScoutDb, SellOnWatch, SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic,
+    TrainingScheduleTemplate,
 };
 
 /// `FmbClient` transport over the backend's TCP bridge (`127.0.0.1:27029`).
@@ -345,6 +346,8 @@ pub struct AppState {
 
     // Scouting DB & shortlist
     pub scout_db: Option<ScoutDb>,
+    /// Derived domestic league benchmarks & relative squad strength (runtime only).
+    pub league_ctx: Option<LeagueContext>,
     pub shortlist: HashSet<i64>,
     pub shortlist_entries: Vec<ShortlistEntry>,
 
@@ -418,6 +421,7 @@ impl AppState {
             my_club: String::new(),
             sheet_names_pt: false,
             scout_db: None,
+            league_ctx: None,
             shortlist: HashSet::new(),
             shortlist_entries: Vec::new(),
             auto_save_poll: false,

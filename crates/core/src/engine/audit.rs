@@ -8,8 +8,8 @@ use crate::engine::scoring::{
     avg_attr, best_roles_for_player, complexity_of, pos_factor, role_score, slot_score, FitMode,
 };
 use crate::types::{
-    Attr, AttrLookup, AuditCat, AuditFinding, AuditReport, Lang, Phase, Player, PosGroup, Role,
-    RoleTag, Severity, Side, SlotAssignment, SlotMeta, Tactic,
+    Attr, AttrLookup, AuditCat, AuditFinding, AuditReport, Lang, LeagueContext, Phase, Player,
+    PosGroup, RelativeStrength, Role, RoleTag, Severity, Side, SlotAssignment, SlotMeta, Tactic,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -44,8 +44,61 @@ pub fn shape_gap(t: &Tactic) -> f64 {
     }
 }
 
-/// Run the full 12-rule tactical audit on `t` with optional `squad` players.
+/// Maximum tactical complexity score the XI can absorb cleanly.
+///
+/// With `league == None`, preserves the baseline absolute IQ brackets. With `Some(lg)`, adjusts
+/// for relative IQ / squad strength inside the league while keeping lower-tier discipline ceilings.
+pub fn complexity_cap(xi_iq: Option<f32>, league: Option<&LeagueContext>) -> f32 {
+    let base = match xi_iq {
+        Some(v) if v < 10.0 => 6.0_f32,
+        Some(v) if v < 12.0 => 9.0,
+        Some(v) if v < 14.0 => 12.0,
+        Some(_) => 16.0,
+        None => 6.0,
+    };
+    let Some(lg) = league else {
+        return base;
+    };
+    let iq_val = xi_iq.unwrap_or(lg.league_iq);
+    let iq_delta = iq_val - lg.league_iq;
+    let adj = if lg.strength == RelativeStrength::Dominant || iq_delta >= 1.2 {
+        1.5
+    } else if lg.strength == RelativeStrength::Underdog || iq_delta <= -1.0 {
+        -2.0
+    } else if lg.strength == RelativeStrength::Strong || iq_delta >= 0.5 {
+        0.5
+    } else {
+        0.0
+    };
+    let mut cap = base + adj;
+    if lg.league_avg_ca > 0.0 && lg.league_avg_ca < 105.0 {
+        cap = cap.min(10.0);
+    } else if lg.league_avg_ca > 0.0 && lg.league_avg_ca < 125.0 {
+        cap = cap.min(13.0);
+    }
+    ((cap.clamp(5.0, 16.0)) * 2.0).round() / 2.0
+}
+
+/// Pace/Acceleration floor below which centre-backs are too slow for a high defensive line.
+pub fn slow_cb_threshold(league: Option<&LeagueContext>) -> f32 {
+    league
+        .map(|lg| (lg.league_fw_pace - 0.8).clamp(9.5, 13.5))
+        .unwrap_or(12.0)
+}
+
+/// Run the full 12-rule tactical audit on `t` with optional `squad` players (uncalibrated).
 pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> AuditReport {
+    audit_tactic_with_league(t, squad, mode, None, lang)
+}
+
+/// Run the full 12-rule tactical audit calibrated against an optional `league` benchmark.
+pub fn audit_tactic_with_league(
+    t: &Tactic,
+    squad: &[Player],
+    mode: FitMode,
+    league: Option<&LeagueContext>,
+    lang: Lang,
+) -> AuditReport {
     let mut findings: Vec<AuditFinding> = Vec::new();
     let mut add = |cat: AuditCat, sev: Severity, title: String, text: String, fix: Option<String>| {
         findings.push(AuditFinding {
@@ -1180,7 +1233,10 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
         let xi_tmp: Vec<&Player> = slots.iter().filter_map(|x| x.p).collect();
         if xi_tmp.len() >= 8 {
             if let Some(tech) = avg_attr(&xi_tmp, &[Attr::Fir, Attr::Pas, Attr::Dec]) {
-                if tech < 13.0 {
+                let tech_lim = league
+                    .map(|lg| (lg.league_tech + 0.3).clamp(10.0, 13.5))
+                    .unwrap_or(13.0);
+                if tech < tech_lim {
                     add(
                         AuditCat::Coherence,
                         Severity::Info,
@@ -1189,11 +1245,19 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                             "High tempo with short passing risks rushed turnovers",
                         )
                         .to_string(),
-                        match lang {
-                            Lang::Pt => format!(
+                        match (lang, league) {
+                            (Lang::Pt, Some(lg)) => format!(
+                                "Primeiro toque/Passe/Decisões médios ≈ {tech:.1} (limiar liga {:.1}, média {:.1}): pedir passe curto em ritmo muito rápido aumenta erros.",
+                                tech_lim, lg.league_tech
+                            ),
+                            (Lang::En, Some(lg)) => format!(
+                                "Average First Touch/Passing/Decisions ≈ {tech:.1} (league threshold {:.1}, avg {:.1}): short passing at high tempo invites rushed errors.",
+                                tech_lim, lg.league_tech
+                            ),
+                            (Lang::Pt, None) => format!(
                                 "Primeiro toque/Passe/Decisões médios ≈ {tech:.1}: pedir passe curto em ritmo muito rápido aumenta erros."
                             ),
-                            Lang::En => format!(
+                            (Lang::En, None) => format!(
                                 "Average First Touch/Passing/Decisions ≈ {tech:.1}: short passing at high tempo invites rushed errors."
                             ),
                         },
@@ -1357,13 +1421,7 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                 Attr::Cnt,
             ],
         );
-        cap = match iq {
-            Some(v) if v < 10.0 => 6.0,
-            Some(v) if v < 12.0 => 9.0,
-            Some(v) if v < 14.0 => 12.0,
-            Some(_) => 16.0,
-            None => 6.0,
-        };
+        cap = complexity_cap(iq, league);
         if let Some(iq_val) = iq.filter(|_| c.cx > cap) {
             add(
                 AuditCat::Complexity,
@@ -1374,11 +1432,21 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                     }
                     Lang::En => format!("Tactic too complex for this squad ({} > {cap})", c.cx),
                 },
-                match lang {
-                    Lang::Pt => format!(
+                match (lang, league) {
+                    (Lang::Pt, Some(lg)) => format!(
+                        "Média tática do XI (Decisões/Antecipação/Trabalho de Equipa/…) ≈ {iq_val:.1} vs liga {:.1} ({}). No FM27 isto alonga a adaptação.",
+                        lg.league_iq,
+                        lg.strength.label(lang)
+                    ),
+                    (Lang::En, Some(lg)) => format!(
+                        "The XI’s tactical average (Decisions/Anticipation/Teamwork/…) ≈ {iq_val:.1} vs league {:.1} ({}). In FM27 this lengthens adaptation.",
+                        lg.league_iq,
+                        lg.strength.label(lang)
+                    ),
+                    (Lang::Pt, None) => format!(
                         "Média tática do XI (Decisões/Antecipação/Trabalho de Equipa/…) ≈ {iq_val:.1}. No FM27 isto alonga a adaptação."
                     ),
-                    Lang::En => format!(
+                    (Lang::En, None) => format!(
                         "The XI’s tactical average (Decisions/Anticipation/Teamwork/…) ≈ {iq_val:.1}. In FM27 this lengthens adaptation."
                     ),
                 },
@@ -1398,11 +1466,22 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                     Lang::Pt => format!("Complexidade adequada ({} ≤ {cap})", c.cx),
                     Lang::En => format!("Suitable complexity ({} ≤ {cap})", c.cx),
                 },
-                lang.pick(
-                    "O plantel deve conseguir absorver a tática.",
-                    "The squad should be able to absorb the tactic.",
-                )
-                .to_string(),
+                match (lang, league) {
+                    (Lang::Pt, Some(lg)) => format!(
+                        "O plantel deve conseguir absorver a tática (limite calibrado à liga {}: {cap}).",
+                        lg.name
+                    ),
+                    (Lang::En, Some(lg)) => format!(
+                        "The squad should be able to absorb the tactic (league-calibrated cap for {}: {cap}).",
+                        lg.name
+                    ),
+                    (_, None) => lang
+                        .pick(
+                            "O plantel deve conseguir absorver a tática.",
+                            "The squad should be able to absorb the tactic.",
+                        )
+                        .to_string(),
+                },
                 None,
             );
         }
@@ -1520,7 +1599,8 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
             .filter_map(|x| x.p)
             .collect();
         if let Some(sp) = avg_attr(&dcs, &[Attr::Pac, Attr::Acc]) {
-            if dl >= 3 && sp < 12.0 {
+            let cb_lim = slow_cb_threshold(league);
+            if dl >= 3 && sp < cb_lim {
                 add(
                     AuditCat::Squad,
                     Severity::Crit,
@@ -1529,9 +1609,17 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                         "High line with slow centre-backs",
                     )
                     .to_string(),
-                    match lang {
-                        Lang::Pt => format!("Velocidade/Aceleração média dos centrais ≈ {sp:.1}."),
-                        Lang::En => format!("Centre-backs’ average Pace/Acceleration ≈ {sp:.1}."),
+                    match (lang, league) {
+                        (Lang::Pt, Some(lg)) => format!(
+                            "Velocidade/Aceleração média dos centrais ≈ {sp:.1} vs avançados da liga {:.1} (limiar {cb_lim:.1}).",
+                            lg.league_fw_pace
+                        ),
+                        (Lang::En, Some(lg)) => format!(
+                            "Centre-backs’ average Pace/Acceleration ≈ {sp:.1} vs league forwards {:.1} (threshold {cb_lim:.1}).",
+                            lg.league_fw_pace
+                        ),
+                        (Lang::Pt, None) => format!("Velocidade/Aceleração média dos centrais ≈ {sp:.1}."),
+                        (Lang::En, None) => format!("Centre-backs’ average Pace/Acceleration ≈ {sp:.1}."),
                     },
                     Some(
                         lang.pick(
@@ -1546,7 +1634,10 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
 
         if trig >= 3 || loe >= 3 || dtr == 2 {
             if let Some(ws) = avg_attr(&xi_players, &[Attr::Wor, Attr::Sta]) {
-                if ws < 12.0 {
+                let ws_lim = league
+                    .map(|lg| (lg.league_energy - 0.6).clamp(9.0, 13.0))
+                    .unwrap_or(12.0);
+                if ws < ws_lim {
                     add(
                         AuditCat::Squad,
                         Severity::Warn,
@@ -1555,11 +1646,19 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                             "Pressing too demanding for the XI’s physique",
                         )
                         .to_string(),
-                        match lang {
-                            Lang::Pt => {
-                                format!("Índice de Trabalho/Resistência médio ≈ {ws:.1}.")
-                            }
-                            Lang::En => format!("Average Work Rate/Stamina ≈ {ws:.1}."),
+                        match (lang, league) {
+                            (Lang::Pt, Some(lg)) => format!(
+                                "Índice de Trabalho/Resistência médio ≈ {ws:.1} vs energia da liga {:.1} (limiar {ws_lim:.1}).",
+                                lg.league_energy
+                            ),
+                            (Lang::En, Some(lg)) => format!(
+                                "Average Work Rate/Stamina ≈ {ws:.1} vs league energy {:.1} (threshold {ws_lim:.1}).",
+                                lg.league_energy
+                            ),
+                            (Lang::Pt, None) => format!(
+                                "Índice de Trabalho/Resistência médio ≈ {ws:.1}."
+                            ),
+                            (Lang::En, None) => format!("Average Work Rate/Stamina ≈ {ws:.1}."),
                         },
                         Some(
                             lang.pick(
@@ -1576,7 +1675,10 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
         if bu == 0 {
             if let Some(gk_p) = gk.and_then(|g| g.p) {
                 if let Some(g) = avg_attr(&[gk_p], &[Attr::Pas, Attr::Fir, Attr::Cmp, Attr::Kic]) {
-                    if g < 11.0 {
+                    let gk_lim = league
+                        .map(|lg| (lg.league_tech - 0.8).clamp(8.5, 12.0))
+                        .unwrap_or(11.0);
+                    if g < gk_lim {
                         add(
                             AuditCat::Squad,
                             Severity::Warn,
@@ -1585,13 +1687,21 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                                 "Keeper weak with his feet for a short build-up",
                             )
                             .to_string(),
-                            match lang {
-                                Lang::Pt => {
-                                    format!("Passe/Primeiro Toque/Compostura/Pontapé ≈ {g:.1}.")
-                                }
-                                Lang::En => {
-                                    format!("Passing/First Touch/Composure/Kicking ≈ {g:.1}.")
-                                }
+                            match (lang, league) {
+                                (Lang::Pt, Some(lg)) => format!(
+                                    "Passe/Primeiro Toque/Compostura/Pontapé ≈ {g:.1} vs técnica da liga {:.1} (limiar {gk_lim:.1}).",
+                                    lg.league_tech
+                                ),
+                                (Lang::En, Some(lg)) => format!(
+                                    "Passing/First Touch/Composure/Kicking ≈ {g:.1} vs league tech {:.1} (threshold {gk_lim:.1}).",
+                                    lg.league_tech
+                                ),
+                                (Lang::Pt, None) => format!(
+                                    "Passe/Primeiro Toque/Compostura/Pontapé ≈ {g:.1}."
+                                ),
+                                (Lang::En, None) => format!(
+                                    "Passing/First Touch/Composure/Kicking ≈ {g:.1}."
+                                ),
                             },
                             Some(
                                 lang.pick(
@@ -1608,7 +1718,10 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
 
         if ti_val(t, "cross_eng") == 0 {
             if let Some(h) = avg_attr(&dcs, &[Attr::Hea, Attr::Jum, Attr::Str]) {
-                if h < 13.0 {
+                let air_lim = league
+                    .map(|lg| (lg.league_st_air + 0.5).clamp(10.0, 14.0))
+                    .unwrap_or(13.0);
+                if h < air_lim {
                     add(
                         AuditCat::Squad,
                         Severity::Warn,
@@ -1617,13 +1730,21 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                             "Inviting crosses without centre-backs strong in the air",
                         )
                         .to_string(),
-                        match lang {
-                            Lang::Pt => {
-                                format!("Cabeceamento/Impulsão/Força dos centrais ≈ {h:.1}.")
-                            }
-                            Lang::En => {
-                                format!("Centre-backs’ Heading/Jumping Reach/Strength ≈ {h:.1}.")
-                            }
+                        match (lang, league) {
+                            (Lang::Pt, Some(lg)) => format!(
+                                "Cabeceamento/Impulsão/Força dos centrais ≈ {h:.1} vs jogo aéreo dos pontas-de-lança da liga {:.1}.",
+                                lg.league_st_air
+                            ),
+                            (Lang::En, Some(lg)) => format!(
+                                "Centre-backs’ Heading/Jumping Reach/Strength ≈ {h:.1} vs league strikers’ aerial {:.1}.",
+                                lg.league_st_air
+                            ),
+                            (Lang::Pt, None) => format!(
+                                "Cabeceamento/Impulsão/Força dos centrais ≈ {h:.1}."
+                            ),
+                            (Lang::En, None) => format!(
+                                "Centre-backs’ Heading/Jumping Reach/Strength ≈ {h:.1}."
+                            ),
                         },
                         Some(
                             lang.pick("Balanced ou Stop Crosses.", "Balanced or Stop Crosses.")
@@ -1635,11 +1756,14 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
         }
 
         if atr == 2 {
+            let pace_lim = league
+                .map(|lg| (lg.league_cb_pace + 1.2).clamp(11.0, 15.0))
+                .unwrap_or(14.0);
             let fast = xi_players
                 .iter()
                 .filter(|p| {
-                    p.attr(Attr::Pac).unwrap_or(0.0) >= 14.0
-                        || p.attr(Attr::Acc).unwrap_or(0.0) >= 14.0
+                    p.attr(Attr::Pac).unwrap_or(0.0) >= pace_lim
+                        || p.attr(Attr::Acc).unwrap_or(0.0) >= pace_lim
                 })
                 .count();
             if fast < 2 {
@@ -1649,9 +1773,9 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                     lang.pick("Contra-ataque sem velocidade", "Counter-attack without pace")
                         .to_string(),
                     match lang {
-                        Lang::Pt => format!("Só {fast} jogador(es) com Velocidade/Aceleração ≥ 14."),
+                        Lang::Pt => format!("Só {fast} jogador(es) com Velocidade/Aceleração ≥ {pace_lim:.1}."),
                         Lang::En => {
-                            format!("Only {fast} player(s) with Pace/Acceleration ≥ 14.")
+                            format!("Only {fast} player(s) with Pace/Acceleration ≥ {pace_lim:.1}.")
                         }
                     },
                     Some(
@@ -1702,18 +1826,22 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
             } else {
                 &[Attr::Acc, Attr::Sta, Attr::Wor, Attr::Cnt, Attr::Ant]
             };
+            let meta_lim = league
+                .map(|lg| (lg.league_pace.min(lg.league_energy) - 1.2).clamp(8.5, 12.0))
+                .unwrap_or(11.0);
             let weak_meta: Vec<(&str, f32)> = outfield
                 .iter()
                 .filter_map(|x| {
                     let p = x.p?;
                     let avg = avg_attr(&[p], meta_keys)?;
-                    (avg < 11.0).then_some((p.name.as_str(), avg))
+                    (avg < meta_lim).then_some((p.name.as_str(), avg))
                 })
                 .collect();
             if weak_meta.len() >= 3 {
+                let severe_lim = meta_lim - 0.5;
                 let severe = (dl >= 3 || dtr == 2)
                     && weak_meta.len() >= 4
-                    && weak_meta.iter().filter(|&&(_, v)| v < 10.5).count() >= 4;
+                    && weak_meta.iter().filter(|&&(_, v)| v < severe_lim).count() >= 4;
                 let sample: Vec<String> = weak_meta
                     .iter()
                     .take(3)
@@ -1728,11 +1856,11 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
                     },
                     match lang {
                         Lang::Pt => format!(
-                            "Abaixo de 11 em Aceleração/Resistência/Trabalho/Concentração/Antecipação: {}.",
+                            "Abaixo de {meta_lim:.1} em Aceleração/Resistência/Trabalho/Concentração/Antecipação: {}.",
                             sample.join(", ")
                         ),
                         Lang::En => format!(
-                            "Below 11 across Acceleration/Stamina/Work Rate/Concentration/Anticipation: {}.",
+                            "Below {meta_lim:.1} across Acceleration/Stamina/Work Rate/Concentration/Anticipation: {}.",
                             sample.join(", ")
                         ),
                     },

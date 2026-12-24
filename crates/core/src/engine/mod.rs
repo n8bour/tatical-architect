@@ -12,7 +12,7 @@ pub mod scoring;
 pub mod synergy;
 pub mod traits;
 
-pub use audit::audit_tactic;
+pub use audit::{audit_tactic, audit_tactic_with_league, complexity_cap, slow_cb_threshold};
 pub use coverage::{
     classify_zone, compute_zone_coverage, resolve_positions, zone_label, BandGrades,
     CoveragePhase, ResolvedPlayer, ZoneBand, ZoneCell, ZoneCoverageReport, ZoneRoleSwap,

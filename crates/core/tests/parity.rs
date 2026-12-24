@@ -1555,6 +1555,68 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
         check(&format!("gen_cp:ti:{k}"), why);
     }
 
+    // League-calibrated generator + audit (Dominant & Underdog)
+    for (tag, strength, rank, our_ca, avg_ca) in [
+        ("dom", ta_core::types::RelativeStrength::Dominant, 1, 155.0_f32, 140.0_f32),
+        ("und", ta_core::types::RelativeStrength::Underdog, 19, 128.0_f32, 145.0_f32),
+    ] {
+        let lg = ta_core::types::LeagueContext {
+            name: "Premier League".into(),
+            source: ta_core::types::LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: rank,
+            table_position: Some(rank as u16),
+            table_played: 10,
+            our_ca,
+            league_avg_ca: avg_ca,
+            strength_pct: if rank == 1 { 100 } else { 5 },
+            strength,
+            board_expect: Some(strength.suggested_expectation()),
+            league_pace: 13.0,
+            league_fw_pace: 13.2,
+            league_cb_pace: 12.2,
+            league_cb_air: 12.8,
+            league_st_air: 12.8,
+            league_tech: 12.5,
+            league_energy: 12.8,
+            league_dri: 12.5,
+            league_iq: 12.2,
+            league_stamina: 12.8,
+            league_gk_shot: 12.5,
+            league_def: 12.5,
+        };
+        check(&format!("lg:{tag}:src"), lg.source.label(Lang::En));
+        check(&format!("lg:{tag}:str"), lg.strength.label(Lang::En));
+        let lres = generate_tactic(
+            &me,
+            &GeneratorConfig {
+                expect: lg.suggested_expectation(),
+                league: Some(lg.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .unwrap();
+        check(&format!("gen_lg_{tag}:ment_why"), &lres.main.ment_why);
+        check(&format!("gen_lg_{tag}:plan_summary"), &lres.main.plan_summary);
+        for (k, why) in &lres.main.reasons {
+            check(&format!("gen_lg_{tag}:ti:{k}"), why);
+        }
+        for (code, entries) in &lres.main.pi_reasons {
+            for (pi, why) in entries {
+                check(&format!("gen_lg_{tag}:pi:{code}:{pi}"), why);
+            }
+        }
+        for f in &lres.main.audit.findings {
+            check(&format!("gen_lg_{tag}:audit:title"), &f.title);
+            check(&format!("gen_lg_{tag}:audit:text"), &f.text);
+            if let Some(fix) = &f.fix {
+                check(&format!("gen_lg_{tag}:audit:fix"), fix);
+            }
+        }
+    }
+
     // Moneyball profile labels & badges
     let mb = ta_core::planning::moneyball_profile(&me[0], None, Lang::En);
     for s in &mb.slices {
