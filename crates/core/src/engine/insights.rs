@@ -553,13 +553,26 @@ pub fn recommend_ois_for_danger(
     let agi = p.attr(Attr::Agi).unwrap_or(12.0);
     let dri = p.attr(Attr::Dri).unwrap_or(12.0);
     let elite_press_resistant = cmp >= 16.0 && dri >= 15.0 && agi >= 15.0;
+    let physical_freak = group == PosGroup::St
+        && p.attr(Attr::Pac).unwrap_or(0.0).max(p.attr(Attr::Acc).unwrap_or(0.0)) >= 15.0
+        && p.attr(Attr::Str).unwrap_or(0.0) >= 14.0;
     let wide = matches!(group, PosGroup::AmLr | PosGroup::MLr);
     let one_footed = matches!((p.lf, p.rf), (Some(l), Some(r)) if (l - r).abs() >= 5.0);
 
     let mut ois: Vec<&'static str> = Vec::new();
     let mut why: Vec<&'static str> = Vec::new();
 
-    if elite_press_resistant {
+    if physical_freak {
+        ois.push("Show onto weaker foot");
+        if dri >= 13.0 || agi >= 13.0 {
+            ois.push("Ease off tackles");
+        }
+        why.push(l(
+            lang,
+            "avançado rápido e forte: evitar marcação apertada e entradas duras para não deixar espaço nas costas",
+            "fast, powerful striker: avoid tight marking or diving in so he cannot spin into space behind",
+        ));
+    } else if elite_press_resistant {
         ois.push("Tight marking");
         ois.push("Show onto weaker foot");
         why.push(l(
@@ -906,6 +919,50 @@ pub fn opponent_report(
         .filter(|x| own.can_do(x.ti, x.value) && seen_ti.insert(x.ti))
         .collect();
 
+    let mut oi_notes = Vec::new();
+    if trap_ti == 0 || ti_val(t, "loe") == 2 {
+        oi_notes.push(
+            l(
+                lang,
+                "Armadilha na saída (Maddux): pressione e marque de perto os centrais e laterais adversários empurrando-os para o pé de fora (fecha o meio), e force os extremos para dentro onde os seus DMs/CBs recuperam.",
+                "Build-up OI trap (Maddux): press and tight-mark opponent CBs/FBs onto their outside foot to shut central lanes, then show wingers inside into your DM/CB trap.",
+            )
+            .to_string(),
+        );
+    }
+    let dc_count = t
+        .slots
+        .iter()
+        .filter(|s| slot_info(&t.ip_form, &s.ip_code).is_some_and(|m| m.group == PosGroup::Dc))
+        .count();
+    let has_back_holder = t.slots.iter().any(|s| {
+        matches!(s.ip.as_str(), "ifb" | "hb")
+            || slot_info(&t.ip_form, &s.ip_code).is_some_and(|m| {
+                m.group == PosGroup::DLr && s.pis.iter().any(|pi| pi == "Hold position")
+            })
+    });
+    let fast_opp_attackers = them
+        .iter()
+        .filter(|x| {
+            matches!(x.group, PosGroup::St | PosGroup::AmLr | PosGroup::Amc)
+                && x.p.attr(Attr::Pac).unwrap_or(0.0).max(x.p.attr(Attr::Acc).unwrap_or(0.0)) >= 14.0
+        })
+        .count();
+    if dc_count <= 2
+        && !has_back_holder
+        && (by_key.get("fw_pace").and_then(|s| s.them_val).is_some_and(|v| v >= 13.0)
+            || fast_opp_attackers >= 2)
+    {
+        oi_notes.push(
+            l(
+                lang,
+                "Risco 2v2 atrás (Maddux): contra avançados rápidos ou dupla de ataque, recue um lateral como Inside Full-Back ou FB com «Manter posição» para não expor os dois centrais.",
+                "Back-2 transition risk (Maddux): against fast forwards or two strikers, tuck one full-back into Inside Full-Back or a holding FB so your two CBs are never left 2v2.",
+            )
+            .to_string(),
+        );
+    }
+
     OpponentReport {
         them: them.iter().map(XiSlotRef::to_member).collect(),
         us: us.iter().map(XiSlotRef::to_member).collect(),
@@ -914,6 +971,7 @@ pub fn opponent_report(
         strengths,
         weaknesses,
         dangers: dangers_out,
+        oi_notes,
         club: majority_club(opp_players).club,
         own,
     }

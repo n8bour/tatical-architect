@@ -187,10 +187,29 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     let mut style_row = div().h_flex().flex_wrap().gap_1();
     for style in PlanStyle::ALL {
         let active = cfg.style == style;
+        let tip = match style {
+            PlanStyle::Auto => lang.pick(
+                "O gerador escolhe a estrutura OOP que melhor encaixa no plantel.",
+                "The generator picks whichever OOP shape best fits your squad.",
+            ),
+            PlanStyle::HighBlock => lang.pick(
+                "4-2-3-1 / 4-2-4 sem bola: pressão alta, linha subida (limitada se CBs lentos) e contra-pressão quando as formas ficam próximas.",
+                "4-2-3-1 / 4-2-4 OOP: high press, higher line (capped for slow CBs), and counter-press when shapes stay close.",
+            ),
+            PlanStyle::ShiftingBlock => lang.pick(
+                "4-4-2 / 4-1-4-1 / 5-4-1 sem bola: bloco compacto, linha subida (limitada se CBs lentos) e reagrupamento.",
+                "4-4-2 / 4-1-4-1 / 5-4-1 OOP: compact block, higher line (capped for slow CBs), and regroup.",
+            ),
+            PlanStyle::ControlledPossession => lang.pick(
+                "Posse controlada (Maddux @GRMFM): Cautious, passe curto, largura normal, pressão alta + Trap Inside + Stop Crosses e DM especializado sem bola (sdm/pdm).",
+                "Controlled possession (Maddux @GRMFM): Cautious mentality, shorter passing, standard width, high press + Trap Inside + Stop Crosses, and specialized OOP DM (sdm/pdm).",
+            ),
+        };
         style_row = style_row.child(
             Button::new(("gen-style", style as usize))
                 .xsmall()
                 .label(style.label(lang))
+                .tooltip(tip)
                 .when(active, |b| b.primary())
                 .when(!active, |b| b.outline())
                 .on_click(cx.listener(move |this, _, _, cx| {

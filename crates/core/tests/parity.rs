@@ -1487,6 +1487,9 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     for item in &orep.plan {
         check("opp:plan", &item.why);
     }
+    for note in &orep.oi_notes {
+        check("opp:oi_note", note);
+    }
     for tw in ta_core::planning::opponent_tweaks(&tac0, &orep, Lang::En) {
         check("opp:tweak:name", &tw.name);
         check("opp:tweak:why", &tw.why);
@@ -1534,6 +1537,22 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     check("gen:plan_summary", &gen_res.main.plan_summary);
     for (k, why) in &gen_res.main.reasons {
         check(&format!("gen:ti:{k}"), why);
+    }
+    let cp_res = generate_tactic(
+        &me,
+        &GeneratorConfig {
+            expect: Expectation::Mid,
+            style: ta_core::types::PlanStyle::ControlledPossession,
+            ..GeneratorConfig::default()
+        },
+        Lang::En,
+        |_| {},
+    )
+    .unwrap();
+    check("gen_cp:ment_why", &cp_res.main.ment_why);
+    check("gen_cp:plan_summary", &cp_res.main.plan_summary);
+    for (k, why) in &cp_res.main.reasons {
+        check(&format!("gen_cp:ti:{k}"), why);
     }
 
     // Moneyball profile labels & badges

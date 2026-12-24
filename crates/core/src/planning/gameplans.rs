@@ -895,18 +895,43 @@ pub fn game_plan(
                     },
                 );
                 let ct = ti_val(&t, "trigger");
+                let cap_cautious_jump = base.ment <= Mentality::Cautious && t.ment >= Mentality::Positive;
+                let target_trig = if cap_cautious_jump {
+                    ct.min(3)
+                } else {
+                    ct.max(3)
+                };
                 set_ti(
                     &mut t,
                     &mut changes,
                     "trigger",
-                    ct.max(3),
-                    l(
-                        lang,
-                        "Pressionar mais vezes para recuperar mais à frente.",
-                        "Press more often to win the ball higher.",
-                    )
-                    .to_string(),
+                    target_trig,
+                    if cap_cautious_jump {
+                        l(
+                            lang,
+                            "Subiu de Cautious para Positive/Attacking: manter gatilho em Mais vezes/Normal preserva o bloco sem abrir espaços (Maddux).",
+                            "Stepped up from Cautious to Positive/Attacking: capping trigger press preserves shape because mentality already raises pressing intensity (Maddux).",
+                        )
+                        .to_string()
+                    } else {
+                        l(
+                            lang,
+                            "Pressionar mais vezes para recuperar mais à frente.",
+                            "Press more often to win the ball higher.",
+                        )
+                        .to_string()
+                    },
                 );
+                if cap_cautious_jump {
+                    notes.push(
+                        l(
+                            lang,
+                            "A mentalidade também sobe a linha e a pressão sem bola: ao passar de Cautious para Positive/Attacking, recue linha/gatilho se notar espaços nas costas.",
+                            "Mentality shifts OOP pressing too: jumping from Cautious to Positive/Attacking raises real line/press aggression, so keep line and trigger near Standard/More.",
+                        )
+                        .to_string(),
+                    );
+                }
             }
             let cd = ti_val(&t, "dline");
             set_ti(

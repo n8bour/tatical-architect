@@ -91,12 +91,12 @@ pub fn generate_tis(t: &Tactic, players: &[Player], exp: Expectation, lang: Lang
         ment,
         ment_why: match lang {
             Lang::Pt => format!(
-                "{}: {}. Em testes, Balanced, Positive e Attacking ficaram quase iguais.",
+                "{}: {}. A mentalidade altera tanto o risco/largura/ritmo com bola como a altura base da linha e pressão sem bola.",
                 exp.label(lang),
                 ment.as_str()
             ),
             Lang::En => format!(
-                "{}: {}. In tests, Balanced, Positive and Attacking were almost level.",
+                "{}: {}. Mentality shifts both in-possession risk/width/tempo and out-of-possession line/press baseline.",
                 exp.label(lang),
                 ment.as_str()
             ),
@@ -139,6 +139,15 @@ fn adapt_passing_and_width(out: &mut GeneratedTis, xi: &[Starter<'_>], lang: Lan
                 lang,
                 "XI mais técnico do que rápido: passe equilibrado em vez de directo.",
                 "XI is more technical than quick: balanced passing instead of direct.",
+            ),
+        );
+        out.set(
+            "tempo",
+            3,
+            l(
+                lang,
+                "Equipa técnica: ritmo alto em vez de muito alto preserva a precisão no passe curto.",
+                "Technical side: higher tempo rather than much higher keeps short passes accurate.",
             ),
         );
     } else {

@@ -722,6 +722,24 @@ mod tests {
         let tf = audit_player_traits(&tr_tac, &squad, Lang::En);
         assert!(tf.iter().any(|f| f.title.contains("Trait conflict") && f.text.contains("rest-defence")));
         assert!(tf.iter().any(|f| f.title.contains("Trait conflict") && f.text.contains("slows possession")));
+
+        // Plain OOP DM edge-of-box warning (absent when sdm is used) and Cautious high-press note
+        let dm_au = audit_tactic(&base, &[], FitMode::Pure, Lang::En);
+        assert!(dm_au.findings.iter().any(|f| f.title.contains("Plain OOP DM") && f.sev == Severity::Info));
+
+        let mut sdm_tac = base.clone();
+        for s in &mut sdm_tac.slots {
+            if s.oop == "dm_oop" {
+                s.oop = "sdm".into();
+            }
+        }
+        sdm_tac.ment = crate::types::Mentality::Cautious;
+        sdm_tac.ti.insert("loe".into(), 2);
+        sdm_tac.ti.insert("dline".into(), 3);
+        sdm_tac.ti.insert("trigger".into(), 3);
+        let sdm_au = audit_tactic(&sdm_tac, &[], FitMode::Pure, Lang::En);
+        assert!(!sdm_au.findings.iter().any(|f| f.title.contains("Plain OOP DM")));
+        assert!(sdm_au.findings.iter().any(|f| f.title.contains("Cautious high-press balance")));
     }
 
     #[test]

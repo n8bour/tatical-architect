@@ -422,6 +422,13 @@
                     assert_eq!(r.main.tactic.ti.get("def_trans"), Some(&0));
                     assert!(r.main.tactic.ti.get("loe").is_some_and(|&v| v <= 1));
                 }
+                PlanStyle::ControlledPossession => {
+                    assert_eq!(r.main.tactic.ment, Mentality::Cautious);
+                    assert_eq!(r.main.tactic.ti.get("loe"), Some(&2));
+                    assert_eq!(r.main.tactic.ti.get("trigger"), Some(&3));
+                    assert_eq!(r.main.tactic.ti.get("press_trap"), Some(&0));
+                    assert_eq!(r.main.tactic.ti.get("cross_eng"), Some(&2));
+                }
                 PlanStyle::Auto => {}
             }
         }
@@ -1425,4 +1432,74 @@
         assert!(presets.iter().any(|p| p.key == "syc_zero_cost_youth"));
         let phys = presets.iter().find(|p| p.key == "engine_physical").unwrap();
         assert_eq!(phys.filter.attrs[0].min, Some(11));
+    }
+
+    #[test]
+    fn generator_controlled_possession_sets_cautious_traps_and_specialized_oop_dm() {
+        use crate::types::PlanStyle;
+        let ps = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        let cfg = GeneratorConfig {
+            expect: Expectation::Title,
+            style: PlanStyle::ControlledPossession,
+            ..GeneratorConfig::default()
+        };
+        let res = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap();
+        let t = &res.main.tactic;
+        assert_eq!(t.ment, Mentality::Cautious);
+        assert_eq!(t.ti.get("passing"), Some(&1));
+        assert_eq!(t.ti.get("loe"), Some(&2));
+        assert_eq!(t.ti.get("trigger"), Some(&3));
+        assert_eq!(t.ti.get("press_trap"), Some(&0));
+        assert_eq!(t.ti.get("cross_eng"), Some(&2));
+        assert_eq!(t.ti.get("att_trans"), Some(&0));
+        assert_eq!(t.ti.get("dline"), Some(&3));
+        let dms: Vec<&str> = t
+            .slots
+            .iter()
+            .filter(|s| slot_info(&t.oop_form, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm))
+            .map(|s| s.oop.as_str())
+            .collect();
+        assert!(!dms.is_empty());
+        assert!(dms.iter().all(|r| matches!(*r, "sdm" | "pdm")), "got {dms:?}");
+
+        // Slow CBs still cap dline at Standard (2)
+        let mut slow = ps;
+        for p in &mut slow {
+            if p.has_pos_group(PosGroup::Dc) {
+                p.a.insert(Attr::Pac, 9.0);
+                p.a.insert(Attr::Acc, 9.0);
+            }
+        }
+        let sres = generate_tactic(&slow, &cfg, Lang::En, |_| {}).unwrap();
+        assert_eq!(sres.main.tactic.ti.get("dline"), Some(&2));
+    }
+
+    #[test]
+    fn physical_freak_striker_oi_and_opponent_oi_notes() {
+        use crate::types::Player;
+        let mut freak = Player { id: "h".into(), name: "Freak".into(), ..Player::default() };
+        freak.a.insert(Attr::Pac, 17.0);
+        freak.a.insert(Attr::Acc, 16.0);
+        freak.a.insert(Attr::Str, 16.0);
+        freak.a.insert(Attr::Dri, 14.0);
+        let (ois, why) = crate::engine::insights::recommend_ois_for_danger(&freak, PosGroup::St, 0, Lang::En);
+        assert!(!ois.contains(&"Tight marking"));
+        assert!(!ois.contains(&"Tackle harder"));
+        assert!(ois.contains(&"Show onto weaker foot"));
+        assert!(ois.contains(&"Ease off tackles"));
+        assert!(why.contains("fast, powerful striker"));
+
+        let me = parse_squad(&fixture("squad_en.csv"), Lang::En).players;
+        let mut opp = parse_squad(&fixture("squad_de.csv"), Lang::En).players;
+        for p in &mut opp {
+            p.a.insert(Attr::Pac, 15.0);
+            p.a.insert(Attr::Acc, 15.0);
+        }
+        let mut t = crate::engine::new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        t.ti.insert("loe".into(), 2);
+        t.ti.insert("press_trap".into(), 0);
+        crate::engine::hungarian::auto_pick_xi(&mut t, &me, FitMode::Pure);
+        let rep = crate::engine::insights::opponent_report(&t, &me, &opp, FitMode::Pure, Lang::En);
+        assert!(rep.oi_notes.iter().any(|n| n.contains("Build-up OI trap")));
+        assert!(rep.oi_notes.iter().any(|n| n.contains("Back-2 transition risk")));
     }

@@ -1108,6 +1108,46 @@ pub fn audit_tactic(t: &Tactic, squad: &[Player], mode: FitMode, lang: Lang) -> 
             ),
         );
     }
+    if mi == 2 && loe >= 3 && dl >= 3 && trig == 3 {
+        add(
+            AuditCat::Coherence,
+            Severity::Good,
+            lang.pick(
+                "Equilíbrio Cautious com pressão alta",
+                "Cautious high-press balance",
+            )
+            .to_string(),
+            lang.pick(
+                "Em Cautious a linha e a pressão base descem: subir as linhas e usar gatilho «Mais vezes» resulta numa pressão compacta e disciplinada.",
+                "Cautious lowers the press baseline, so higher lines with More Often trigger press net out to a compact, shape-holding press.",
+            )
+            .to_string(),
+            None,
+        );
+    }
+    if slots.iter().any(|x| x.s.oop == "dm_oop") {
+        add(
+            AuditCat::Oop,
+            Severity::Info,
+            lang.pick(
+                "DM simples sem bola pode afundar na área",
+                "Plain OOP DM may drop inside the box",
+            )
+            .to_string(),
+            lang.pick(
+                "No FM27, o papel DM genérico sem bola tende a recuar para dentro da área quando pressionado, abrindo remates à entrada da área (Maddux @GRMFM).",
+                "In FM27, the plain OOP DM role tends to drop into the penalty box when pinned back, leaving the edge of the box open for long shots (Maddux @GRMFM).",
+            )
+            .to_string(),
+            Some(
+                lang.pick(
+                    "Use Screening DM (sdm) como âncora única ou Pressing DM (pdm) num duplo pivô.",
+                    "Consider Screening DM (sdm) as a solo anchor or Pressing DM (pdm) in a double pivot.",
+                )
+                .to_string(),
+            ),
+        );
+    }
 
     // 9b. TI harmony checks (DLP / BustTheNet)
     let patience = ti_val(t, "patience");

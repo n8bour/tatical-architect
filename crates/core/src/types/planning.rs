@@ -61,10 +61,17 @@ pub enum PlanStyle {
     HighBlock,
     /// Hold the line / shifting block: higher line, deeper compact block, regroup.
     ShiftingBlock,
+    /// Maddux (@GRMFM) cautious possession: Cautious mentality, shorter passing, high press + Trap Inside + Stop Crosses, specialized OOP DM.
+    ControlledPossession,
 }
 
 impl PlanStyle {
-    pub const ALL: [PlanStyle; 3] = [Self::Auto, Self::HighBlock, Self::ShiftingBlock];
+    pub const ALL: [PlanStyle; 4] = [
+        Self::Auto,
+        Self::HighBlock,
+        Self::ShiftingBlock,
+        Self::ControlledPossession,
+    ];
 
     /// Out-of-possession shapes allowed for this plan (`None` = any).
     pub const fn oop_shapes(self) -> Option<&'static [&'static str]> {
@@ -72,6 +79,9 @@ impl PlanStyle {
             Self::Auto => None,
             Self::HighBlock => Some(&["4-2-3-1 Wide", "4-2-3-1 DM Wide", "4-2-4 DM Wide"]),
             Self::ShiftingBlock => Some(&["4-4-2", "4-4-2 DM Wide", "4-1-4-1 DM Wide", "5-4-1"]),
+            Self::ControlledPossession => {
+                Some(&["4-3-3 DM Wide", "4-1-4-1 DM Wide", "4-2-3-1 DM Wide"])
+            }
         }
     }
 
@@ -83,6 +93,8 @@ impl PlanStyle {
             (Self::HighBlock, Lang::En) => "High block (camping)",
             (Self::ShiftingBlock, Lang::Pt) => "Segurar a linha (bloco compacto)",
             (Self::ShiftingBlock, Lang::En) => "Hold the line (shifting block)",
+            (Self::ControlledPossession, Lang::Pt) => "Posse controlada (Cautious)",
+            (Self::ControlledPossession, Lang::En) => "Controlled possession (Cautious)",
         }
     }
 }

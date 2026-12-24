@@ -326,6 +326,7 @@ pub struct OpponentReport {
     pub strengths: Vec<OpponentSector>,
     pub weaknesses: Vec<OpponentSector>,
     pub dangers: Vec<OpponentDanger>,
+    pub oi_notes: Vec<String>,
     pub club: Option<String>,
     pub own: OwnTeam,
 }

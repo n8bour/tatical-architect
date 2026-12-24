@@ -42,6 +42,7 @@ pub const SOURCES: &[Source] = &[
     Source { id: "syc-scouting", title: "Market-Inefficiency Scouting & Full-Detail Data Hygiene", publisher: "Second Yellow Card", url: "https://www.youtube.com/@SecondYellowCard" },
     Source { id: "ebfm-training-growth", title: "Empirical Training, Professionalism & Youth Growth Curves", publisher: "Evidence Based Football Manager", url: "https://www.youtube.com/@EvidenceBasedFootballManager" },
     Source { id: "cleon-touchline", title: "Youth Development Pipelines & Game Model Stability", publisher: "Cleon (View From The Touchline)", url: "https://viewfromthetouchline.com/" },
+    Source { id: "maddux-cautious-possession", title: "The Second Coming of Jesus (Arribas): Cautious Possession & FM27 OOP/OI Mechanics", publisher: "Maddux (@GRMFM)", url: "https://madduxfm.substack.com/p/the-second-coming-of-jesus-arribas" },
 ];
 
 /// Source ids backing the confirmed role attribute lists (`AttrSrc::Conf`).

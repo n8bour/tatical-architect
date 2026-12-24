@@ -17,7 +17,7 @@ use crate::engine::scoring::{foot_factor, role_score, slot_pos_factor, slot_scor
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
-    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Phase, PlanStyle,
+    GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, Mentality, Phase, PlanStyle,
     Player, PosGroup, Role, RoleTag, Severity, SlotMeta, SynergyLink, SynergyLinkType,
     SynergyReport, Tactic, WeakSpot,
 };
@@ -103,12 +103,30 @@ fn ip_candidates(slot: &SlotMeta) -> Vec<&'static Role> {
     roles
 }
 
-/// Out-of-possession role for a position. The same tests defend with a Sweeper Keeper and each
-/// outfield position's plain role.
+/// Out-of-possession role for a position. Default/HighBlock/ShiftingBlock defend with Sweeper
+/// Keeper and each outfield position's plain role. `ControlledPossession` specializes DM(s) to
+/// `sdm` (solo anchor) or `pdm` (double pivot) so they stay at the edge of the box instead of
+/// dropping inside it (Maddux @GRMFM).
 pub(super) const fn oop_role(group: PosGroup) -> &'static str {
     match group {
         PosGroup::Gk => "swk",
         _ => default_role(group, Phase::Oop),
+    }
+}
+
+pub(super) const fn oop_role_for_style(
+    group: PosGroup,
+    style: PlanStyle,
+    oop_dm_count: usize,
+) -> &'static str {
+    if matches!(style, PlanStyle::ControlledPossession) && matches!(group, PosGroup::Dm) {
+        if oop_dm_count <= 1 {
+            "sdm"
+        } else {
+            "pdm"
+        }
+    } else {
+        oop_role(group)
     }
 }
 
@@ -488,6 +506,40 @@ fn apply_style(
             set("loe", v, why);
             set("def_trans", 0, l(lang, "Plano segurar a linha: reagrupa primeiro.", "Hold-the-line plan: regroup first."));
         }
+        PlanStyle::ControlledPossession => {
+            g.ment = Mentality::Cautious;
+            g.ment_why = l(
+                lang,
+                "Posse controlada (Maddux): Cautious reduz risco com bola e estreita conexões, permitindo subir a linha e a pressão sem descompactar o bloco.",
+                "Controlled possession (Maddux): Cautious cuts on-ball risk and tightens connections while letting you push lines and press higher in shape.",
+            )
+            .to_string();
+            set("passing", 1, l(lang, "Posse controlada: passe curto entre apoios próximos.", "Controlled possession: shorter passing between close links."));
+            set("tempo", 2, l(lang, "Posse controlada: ritmo equilibrado evita perdas desnecessárias.", "Controlled possession: balanced tempo avoids careless turnovers."));
+            set("width", 2, l(lang, "Cautious já estreita o bloco: largura normal mantém linhas de passe limpas.", "Cautious already narrows the shape: standard width keeps passing lanes open."));
+            set("att_trans", 0, l(lang, "Ao recuperar, reorganiza a posse com calma.", "After recovery, hold shape and secure possession."));
+            set("buildup", 0, l(lang, "Sair a jogar pela pressão com apoios curtos.", "Play through the press with close build-up links."));
+            set("goal_kicks", 0, l(lang, "Pontapés de baliza curtos para manter a bola.", "Short goal kicks to retain possession."));
+            set("gk_speed", 0, l(lang, "Reposicionar a equipa com calma.", "Slow keeper pace to let the team set up."));
+            set("long_shots", 0, l(lang, "Evita remates de longe de baixo valor.", "Discourage low-value long shots."));
+            set("loe", 2, l(lang, "Cautious baixa a linha base: pressão alta para recuperar em bloco.", "Cautious drops the baseline: high press to win the ball back upfield."));
+            if let Some(sp) = slow_cbs {
+                set("dline", 2, &match lang {
+                    Lang::Pt => format!("Centrais lentos ({sp:.1}): linha mantida em Normal para proteger as costas."),
+                    Lang::En => format!("Slow centre-backs ({sp:.1}): defensive line held at Standard to protect space in behind."),
+                });
+            } else {
+                set("dline", 3, l(lang, "Linha subida compensa o Cautious e comprime o meio-campo.", "Higher line offsets Cautious and compresses midfield."));
+            }
+            set("trigger", 3, l(lang, "Em Cautious, Pressionar Mais equivale a pressão neutra e disciplinada.", "Under Cautious, More Often nets out to a disciplined, shape-holding press."));
+            set("press_trap", 0, l(lang, "Canaliza o adversário para dentro onde os DMs recuperam.", "Trap opponents inside toward the DM recovery zone."));
+            set("cross_eng", 2, l(lang, "Impede cruzamentos nas alas.", "Stop crosses out wide."));
+            if gap <= SHAPE_GAP_COUNTER_PRESS_MAX {
+                set("def_trans", 2, l(lang, "Formas próximas: counter-press imediato após a perda.", "Close shapes: counter-press straight after losing the ball."));
+            } else {
+                set("def_trans", 1, l(lang, "Formas IP/OOP distantes: transição equilibrada evita contra-pressão fora de forma.", "Wide IP/OOP shape gap: balanced transition avoids out-of-shape counter-pressing."));
+            }
+        }
     }
 }
 
@@ -609,9 +661,13 @@ pub fn generate_tactic(
         let m = players.len().max(n);
         let mut cost = vec![vec![1000.0f64; m]; n];
         let mut best_table = vec![vec![0.0f64; players.len()]; n];
+        let oop_dm_count = metas
+            .iter()
+            .filter(|(_, b)| b.group == PosGroup::Dm)
+            .count();
         for (si, (a, b)) in metas.iter().enumerate() {
             let ip_roles = ip_candidates(a);
-            let op_role = role_by_id(oop_role(b.group));
+            let op_role = role_by_id(oop_role_for_style(b.group, cfg.style, oop_dm_count));
             for (pi, p) in players.iter().enumerate() {
                 let bi = ip_roles
                     .iter()
@@ -753,8 +809,15 @@ pub fn generate_tactic(
             ) else {
                 continue;
             };
+            let oop_dm_count = t
+                .slots
+                .iter()
+                .filter(|s| {
+                    slot_info(&t.oop_form, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm)
+                })
+                .count();
             let ip_roles = ip_candidates(&a);
-            let op_role = role_by_id(oop_role(b.group));
+            let op_role = role_by_id(oop_role_for_style(b.group, cfg.style, oop_dm_count));
             let cands: Vec<usize> = {
                 let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
                 let mut c: Vec<(f64, usize)> = (0..players.len())
@@ -886,9 +949,14 @@ pub fn generate_tactic(
             ),
         });
         let mut t = new_tactic(pr.ip, pr.oop, lang);
+        let oop_dm_count = t
+            .slots
+            .iter()
+            .filter(|s| slot_info(pr.oop, &s.oop_code).is_some_and(|m| m.group == PosGroup::Dm))
+            .count();
         for s in &mut t.slots {
             if let Some(b) = slot_info(pr.oop, &s.oop_code) {
-                s.oop = oop_role(b.group).to_string();
+                s.oop = oop_role_for_style(b.group, cfg.style, oop_dm_count).to_string();
             }
         }
         t.ment = exp.mentality();
@@ -995,6 +1063,8 @@ pub fn generate_tactic(
         let mut g = generate_tis(&r.tactic, players, exp, lang);
         apply_style(&mut g, cfg.style, exp, shape_gap(&r.tactic), xi_cb_pace(&r.tactic, players), lang);
         r.tactic.ti = g.ti;
+        r.tactic.ment = g.ment;
+        r.ment_why = g.ment_why;
         r.reasons = g.reasons;
 
         let e = objective(&r.tactic, &mut scorer);
