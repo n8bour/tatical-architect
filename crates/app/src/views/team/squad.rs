@@ -929,6 +929,7 @@ pub(super) fn profile_pos_ratings(p: &Player) -> [u8; ScoutPosKey::COUNT] {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_player_profile(
     p: &Player,
     tactic: &Tactic,

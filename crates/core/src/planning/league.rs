@@ -286,24 +286,33 @@ pub fn compute_league_context(
         )
     } else {
         // Fallback: same-nation peer band around our club's reputation & top-12 CA quality.
-        let mut by_club: HashMap<&str, (Option<i32>, Vec<i32>, Vec<f32>)> = HashMap::new();
+        struct ClubPeerStats {
+            nat: Option<i32>,
+            reps: Vec<i32>,
+            qualities: Vec<f32>,
+        }
+        let mut by_club: HashMap<&str, ClubPeerStats> = HashMap::new();
         for p in &db.players {
             if p.club_uid.is_empty() {
                 continue;
             }
-            let e = by_club.entry(p.club_uid.as_str()).or_insert((None, Vec::new(), Vec::new()));
-            if e.0.is_none() {
-                e.0 = p.club_nat;
+            let e = by_club.entry(p.club_uid.as_str()).or_insert(ClubPeerStats {
+                nat: None,
+                reps: Vec::new(),
+                qualities: Vec::new(),
+            });
+            if e.nat.is_none() {
+                e.nat = p.club_nat;
             }
             if let Some(r) = p.club_rep {
-                e.1.push(r);
+                e.reps.push(r);
             }
-            e.2.push(player_quality_key(p));
+            e.qualities.push(player_quality_key(p));
         }
         let our_entry = by_club.get(our_uid.as_str())?;
-        let our_nat = our_entry.0?;
-        let our_rep = median_i32(our_entry.1.clone()).unwrap_or(5000);
-        let mut our_qs = our_entry.2.clone();
+        let our_nat = our_entry.nat?;
+        let our_rep = median_i32(our_entry.reps.clone()).unwrap_or(5000);
+        let mut our_qs = our_entry.qualities.clone();
         our_qs.sort_by(|a, b| b.total_cmp(a));
         our_qs.truncate(QUALITY_PLAYERS);
         if our_qs.is_empty() {
@@ -312,16 +321,16 @@ pub fn compute_league_context(
         let our_q = our_qs.iter().sum::<f32>() / our_qs.len() as f32;
 
         let mut peers: Vec<(f32, &str)> = Vec::new();
-        for (&uid, (nat, reps, qs)) in &by_club {
+        for (&uid, stats) in &by_club {
             if uid == our_uid.as_str() {
                 peers.push((0.0, uid));
                 continue;
             }
-            if *nat != Some(our_nat) || qs.len() < MIN_PEER_PLAYERS {
+            if stats.nat != Some(our_nat) || stats.qualities.len() < MIN_PEER_PLAYERS {
                 continue;
             }
-            let rep = median_i32(reps.clone()).unwrap_or(our_rep);
-            let mut qcopy = qs.clone();
+            let rep = median_i32(stats.reps.clone()).unwrap_or(our_rep);
+            let mut qcopy = stats.qualities.clone();
             qcopy.sort_by(|a, b| b.total_cmp(a));
             qcopy.truncate(QUALITY_PLAYERS);
             let q = qcopy.iter().sum::<f32>() / qcopy.len() as f32;

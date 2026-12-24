@@ -330,7 +330,7 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                 ta_core::types::RelativeStrength::Underdog => BadgeTone::Warn,
             };
             let table_line = (lg.table_played > 0)
-                .then(|| lg.table_position)
+                .then_some(lg.table_position)
                 .flatten()
                 .map(|pos| match lang {
                     Lang::Pt => format!(" · Tabela: {pos}º ({} J)", lg.table_played),

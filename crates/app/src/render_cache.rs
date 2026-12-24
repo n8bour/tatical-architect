@@ -121,6 +121,7 @@ impl RenderCache {
         report
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn training(
         &self,
         tactic: &Tactic,
