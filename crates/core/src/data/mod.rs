@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn i18n_en_dict_and_pt_terms_coverage() {
         assert_eq!(TEAM_INSTRUCTIONS.len(), 27);
-        assert_eq!(PLAYER_INSTRUCTIONS.len(), 24);
+        assert_eq!(PLAYER_INSTRUCTIONS.len(), 25);
         assert_eq!(TACTICAL_TWEAKS.len(), 21);
         assert_eq!(TRAINING_AREAS.len(), 8);
         assert_eq!(STYLE_PROFILES.len(), 7);
@@ -147,7 +147,7 @@ mod tests {
             "Could not run fmsave. uvx: not found"
         );
 
-        // PT terms translate all 77 roles, 27 TIs, 24 PIs, 7 mentalities
+        // PT terms translate all 77 roles, 27 TIs, 25 PIs, 7 mentalities
         for r in &ROLES {
             let pt = role_name(r, Lang::Pt);
             assert!(!pt.is_empty());

@@ -51,8 +51,8 @@ const FORWARD_RUNNERS: &[PosGroup] = &[
     PosGroup::St,
 ];
 
-/// Rule table for the 24 PIs, in the same order as `PLAYER_INSTRUCTIONS`.
-pub const PI_RULES: [PiRule; 24] = [
+/// Rule table for the 25 PIs, in the same order as `PLAYER_INSTRUCTIONS`.
+pub const PI_RULES: [PiRule; 25] = [
     PiRule {
         name: "Shoot more",
         groups: OUTFIELD,
@@ -100,6 +100,18 @@ pub const PI_RULES: [PiRule; 24] = [
         groups: WIDE,
         need: &[Attr::Cro, Attr::Vis, Attr::Tec, Attr::Dec],
         conflicts: &["Cross from byline"],
+    },
+    PiRule {
+        name: "Cross to far post",
+        groups: &[
+            PosGroup::DLr,
+            PosGroup::WbLr,
+            PosGroup::MLr,
+            PosGroup::Amc,
+            PosGroup::AmLr,
+        ],
+        need: &[Attr::Cro, Attr::Vis, Attr::Tec],
+        conflicts: &[],
     },
     PiRule {
         name: "Roam from position",
