@@ -116,7 +116,8 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         None
     };
 
-    let opp_rep = if !opp.is_empty() {
+    let has_tactic = app.state.has_tactic();
+    let opp_rep = if has_tactic && !opp.is_empty() {
         Some(opponent_report(tactic, squad, opp, fit_mode, lang))
     } else {
         None
@@ -272,36 +273,48 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     // ------------------------------------------------------------------------
     // Step 2: Tactic
     // ------------------------------------------------------------------------
-    let tactic_body = div()
-        .h_flex()
-        .items_center()
-        .gap_3()
-        .child(score_ring(audit.overall, 60.0, cx))
-        .child(
-            div()
-                .v_flex()
-                .gap(px(2.0))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .truncate()
-                        .child(t_name(tactic, lang)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} → {} · {}",
-                            tactic.ip_form,
-                            tactic.oop_form,
-                            mentality_name(tactic.ment, lang)
-                        )),
-                ),
-        );
+    let no_tactic_text = l(
+        lang,
+        "Ainda não há tática: gera uma ou escolhe um modelo.",
+        "No tactic yet: generate one or choose a template.",
+    );
+    let tactic_body = if !has_tactic {
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(no_tactic_text)
+    } else {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_3()
+            .child(score_ring(audit.overall, 60.0, cx))
+            .child(
+                div()
+                    .v_flex()
+                    .gap(px(2.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(t_name(tactic, lang)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} → {} · {}",
+                                tactic.ip_form,
+                                tactic.oop_form,
+                                mentality_name(tactic.ment, lang)
+                            )),
+                    ),
+            )
+    };
 
     let has_xi_squad = squad.len() >= 11;
     let tactic_actions = div()
@@ -325,33 +338,39 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
             Button::new("home-step2-analyse")
                 .small()
                 .toggle_style(!has_xi_squad)
-                .label(l(lang, "Analisar", "Analyse"))
+                .label(if has_tactic {
+                    l(lang, "Analisar", "Analyse")
+                } else {
+                    l(lang, "Escolher tática", "Choose tactic")
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.section = NavSection::Tactic;
                     this.tactic_tab = TacticTab::Analyse;
                     cx.notify();
                 })),
         )
-        .child(
-            Button::new("home-step2-sim")
-                .outline()
-                .small()
-                .label(l(lang, "▶ Ver em campo", "▶ Animated pitch"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.section = NavSection::Tactic;
-                    this.tactic_tab = TacticTab::AnimatedPitch;
-                    cx.notify();
-                })),
-        );
+        .when(has_tactic, |d| {
+            d.child(
+                Button::new("home-step2-sim")
+                    .outline()
+                    .small()
+                    .label(l(lang, "▶ Ver em campo", "▶ Animated pitch"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.section = NavSection::Tactic;
+                        this.tactic_tab = TacticTab::AnimatedPitch;
+                        cx.notify();
+                    })),
+            )
+        });
 
     // ------------------------------------------------------------------------
     // Step 3: Opponent
     // ------------------------------------------------------------------------
     let opp_done = !opp.is_empty();
-    let opp_body = if let Some(rep) = &opp_rep {
-        let club_name = rep
-            .club
-            .clone()
+    let opp_body = if opp_done {
+        let club_name = opp_rep
+            .as_ref()
+            .and_then(|rep| rep.club.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| app.state.opponent_source.clone());
         div()
@@ -432,7 +451,7 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         ))
         .child(step_card(
             2,
-            true,
+            has_tactic,
             l(lang, "Tática", "Tactic"),
             tactic_body,
             tactic_actions,
@@ -451,7 +470,14 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     // Left column: What to fix first
     // ------------------------------------------------------------------------
     let mut fix_list = div().v_flex().gap_2();
-    if top_findings.is_empty() {
+    if !has_tactic {
+        fix_list = fix_list.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(no_tactic_text),
+        );
+    } else if top_findings.is_empty() {
         fix_list = fix_list.child(
             div()
                 .text_xs()
@@ -504,30 +530,32 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
             fix_list = fix_list.child(item);
         }
     }
-    fix_list = fix_list.child(
-        div().pt_1().child(
-            Button::new("home-full-diagnosis")
-                .outline()
-                .small()
-                .label(l(lang, "Ver diagnóstico completo", "View full diagnosis"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.section = NavSection::Tactic;
-                    this.tactic_tab = TacticTab::Analyse;
-                    cx.notify();
-                })),
-        ),
-    );
+    if has_tactic {
+        fix_list = fix_list.child(
+            div().pt_1().child(
+                Button::new("home-full-diagnosis")
+                    .outline()
+                    .small()
+                    .label(l(lang, "Ver diagnóstico completo", "View full diagnosis"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.section = NavSection::Tactic;
+                        this.tactic_tab = TacticTab::Analyse;
+                        cx.notify();
+                    })),
+            ),
+        );
+    }
 
     let fix_card = collapsible_card(
         "home-card-fix",
         l(lang, "O que corrigir primeiro", "What to fix first"),
-        Some(
+        has_tactic.then(|| {
             match lang {
                 Lang::Pt => format!("Pontuação global: {}/100", audit.overall),
                 Lang::En => format!("Overall score: {}/100", audit.overall),
             }
-            .into(),
-        ),
+            .into()
+        }),
         app.state.is_panel_collapsed("home-fix"),
         cx.listener(|this, _, _, cx| {
             this.state.toggle_panel("home-fix");

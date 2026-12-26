@@ -308,9 +308,9 @@ pub struct StoredAppData {
     pub season_schedule_rules: SeasonScheduleRules,
 }
 
-/// The browser build's starting tactic (`newTactic()`): 4-3-3 DM Wide → 4-1-4-1 DM Wide,
-/// Balanced, default roles per slot.
-pub fn default_tactic(lang: Lang) -> Tactic {
+/// A blank board for users who build a tactic by hand: 4-3-3 DM Wide → 4-1-4-1 DM Wide,
+/// Balanced, default roles per slot, no instructions.
+pub fn blank_tactic(lang: Lang) -> Tactic {
     new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", lang)
 }
 
@@ -328,6 +328,7 @@ pub struct AppState {
     pub setpiece_guide_seen: bool,
 
     // Domain data
+    /// Has no slots until the user generates, picks or opens one (see `has_tactic`).
     pub tactic: Tactic,
     pub saved_tactics: Vec<Tactic>,
     pub squad: Vec<Player>,
@@ -385,8 +386,8 @@ impl AppState {
     }
 
     /// Loads preferences & saved tactics from a specific `StateStore` while starting every
-    /// app launch on a clean session state (empty squad, opponent, club, shortlist, and default
-    /// tactic). Full session data can still be restored explicitly via `import_backup_path`.
+    /// app launch on a clean session state (no squad, tactic, opponent, club or shortlist).
+    /// Full session data can still be restored explicitly via `import_backup_path`.
     pub fn load_from(store: StateStore) -> Self {
         let mut state = Self::fresh(store);
         if let Ok(Some(stored)) = state.store.load::<StoredAppData>() {
@@ -409,7 +410,7 @@ impl AppState {
             collapsed_panels: HashSet::new(),
             fit_mode: FitMode::default(),
             setpiece_guide_seen: false,
-            tactic: default_tactic(Lang::En),
+            tactic: Tactic::default(),
             saved_tactics: Vec::new(),
             squad: Vec::new(),
             squad_source: String::new(),
@@ -452,6 +453,10 @@ impl AppState {
         }
     }
 
+    pub fn has_tactic(&self) -> bool {
+        !self.tactic.slots.is_empty()
+    }
+
     /// Restores user preferences, paths, and saved tactic library on app launch while leaving
     /// save-specific session state (squad, active tactic, opponent, club, shortlist) clean.
     fn apply_stored_prefs(&mut self, stored: StoredAppData) {
@@ -470,7 +475,6 @@ impl AppState {
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
-        self.tactic = default_tactic(self.lang);
         self.saved_tactics = p.saved;
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.auto_save_poll = p.auto.save;
@@ -495,9 +499,7 @@ impl AppState {
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
 
-        if !p.tactic.slots.is_empty() {
-            self.tactic = p.tactic;
-        }
+        self.tactic = p.tactic;
         self.saved_tactics = p.saved;
         self.squad = p.squad.players;
         self.squad_source = p.squad.source;
@@ -772,7 +774,7 @@ impl AppState {
                     ..
                 }) = serde_json::from_value::<AppBackup>(val.clone())
                 {
-                    if let Some(t) = tactic.filter(|t| !t.slots.is_empty()) {
+                    if let Some(t) = tactic {
                         self.tactic = t;
                     }
                     if let Some(s) = squad {
@@ -970,8 +972,9 @@ mod tests {
     fn state_persists_and_imports_legacy_backup() {
         let store = temp_store("persist");
         let mut st = AppState::load_from(store.clone());
-        assert_eq!(st.tactic.slots.len(), 11);
+        assert!(!st.has_tactic());
 
+        st.tactic = super::blank_tactic(Lang::En);
         st.lang = Lang::En;
         st.dark_mode = false;
         st.my_club = "SL Benfica".into();
@@ -987,6 +990,7 @@ mod tests {
         assert!(!reloaded.dark_mode);
         assert!(reloaded.my_club.is_empty());
         assert!(reloaded.squad.is_empty());
+        assert!(!reloaded.has_tactic());
         assert!(reloaded.squad_source.is_empty());
         assert!(reloaded.opponent.is_empty());
         assert!(reloaded.shortlist.is_empty());
@@ -1003,6 +1007,7 @@ mod tests {
         let msg = st2.import_backup_path(&backup_path).unwrap();
         assert!(!msg.is_empty());
         assert_eq!(st2.my_club, "SL Benfica");
+        assert_eq!(st2.tactic, st.tactic);
 
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }

@@ -5,6 +5,7 @@
 use crate::state::{NavSection, TacticTab, ToastKind};
 use crate::views::fm_bridge_ui::{fm_button, spawn_bridge_tactic};
 use crate::views::tactic_sheet::spawn_print_sheet;
+use crate::views::tactic_start::{start_from_template, template_items};
 use crate::views::team::{apply_tactic_to_app, sync_animated_pitch};
 use crate::widgets::common::{
     attr_color, badge_pill, page_title, pal, panel, panel_title, score_color,
@@ -28,12 +29,10 @@ use ta_core::data::{
     attr_name, group_name, group_of, l, mentality_info, mentality_name, pair_synergy,
     pi_block_reason, pi_name, role_by_id, role_name, roles_for, slot_info, t as tr, t_name,
     ti_by_key, ti_name, ti_opt_name, ti_val, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS,
-    TEMPLATES,
 };
 use ta_core::engine::{
     auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
     role_score, slot_score, synergy_part_name, synergy_phase_name,
-    tactic_from_template,
 };
 use ta_core::engine::coverage::{compute_zone_coverage, CoveragePhase, ZoneCoverageReport};
 use ta_core::types::{
@@ -585,15 +584,6 @@ pub fn render_tactic_analyse(
         .iter()
         .map(|&m| (SharedString::from(mentality_name(m, lang)), m == t.ment))
         .collect();
-    let tpl_items: Vec<(SharedString, bool)> = TEMPLATES
-        .iter()
-        .map(|tp| {
-            (
-                SharedString::from(format!("{} · {}", tr(lang, tp.name_pt), tp.ip)),
-                false,
-            )
-        })
-        .collect();
 
     let mut form_panel = panel(cx).w_full().gap_3().child(field(
         l(lang, "Nome", "Name"),
@@ -657,19 +647,9 @@ pub fn render_tactic_analyse(
                     select_menu(
                         "an-template",
                         l(lang, "Escolher modelo…", "Choose template…"),
-                        tpl_items,
+                        template_items(lang),
                         &entity,
-                        |ix, this, cx| {
-                            let tp = &TEMPLATES[ix];
-                            let lang = this.state.lang;
-                            let mut nt = tactic_from_template(tp);
-                            nt.name = tr(lang, tp.name_pt);
-                            if this.state.squad.len() >= 11 {
-                                auto_pick_xi(&mut nt, &this.state.squad, this.state.fit_mode);
-                            }
-                            apply_tactic_to_app(this, nt, false, cx);
-                            this.selected_slot = None;
-                        },
+                        |ix, this, cx| start_from_template(this, ix, cx),
                     ),
                     &theme,
                 )),

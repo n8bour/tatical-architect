@@ -35,6 +35,7 @@ use crate::views::tactic_analyse::{render_tactic_analyse, AnalyseViewState};
 use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewState};
 use crate::views::tactic_setpieces::render_setpieces;
 use crate::views::tactic_sheet::render_sheet;
+use crate::views::tactic_start::render_no_tactic;
 use crate::views::training::{render_training, TrainingViewState};
 use crate::views::scouting::{
     is_full_save_export, spawn_ingest_scout_path, spawn_load_scout_db,
@@ -97,12 +98,12 @@ impl ArchitectApp {
             cx,
         );
         let lang = state.lang;
-        let initial_sim = sim_model(&state.match_tactic(), lang);
+        let initial_sim = state.has_tactic().then(|| sim_model(&state.match_tactic(), lang));
         let initial_squad = state.squad.clone();
         let animated_pitch = cx.new(|_| {
             let mut v = AnimatedPitchView::new(lang);
             v.sync_squad(&initial_squad);
-            v.set_model(Some(initial_sim));
+            v.set_model(initial_sim);
             v
         });
         let focus_handle = cx.focus_handle();
@@ -141,10 +142,11 @@ impl ArchitectApp {
             self.state.lang = lang;
             self.state.persist();
             self.scout_ui.club_changed();
-            let updated_sim = sim_model(&self.state.match_tactic(), lang);
+            let updated_sim =
+                self.state.has_tactic().then(|| sim_model(&self.state.match_tactic(), lang));
             self.animated_pitch.update(cx, |v, cx| {
                 v.lang = lang;
-                v.set_model(Some(updated_sim));
+                v.set_model(updated_sim);
                 cx.notify();
             });
             cx.notify();
@@ -890,7 +892,26 @@ impl ArchitectApp {
         }
     }
 
+    /// Whether the current screen has nothing to show until a tactic is loaded. Best XI and
+    /// Opponent ask for their players first.
+    fn lacks_tactic(&self) -> bool {
+        let needs_tactic = match self.section {
+            NavSection::Tactic => self.tactic_tab != TacticTab::Import,
+            NavSection::Training => true,
+            NavSection::Team => match self.team_tab {
+                TeamTab::BestXi => self.state.squad.len() >= 11,
+                TeamTab::Opponent => !self.state.opponent.is_empty(),
+                TeamTab::Squad | TeamTab::Generator | TeamTab::Sell => false,
+            },
+            NavSection::Home | NavSection::Scouting | NavSection::Settings => false,
+        };
+        needs_tactic && !self.state.has_tactic()
+    }
+
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.lacks_tactic() {
+            return render_no_tactic(self, cx);
+        }
         match self.section {
             NavSection::Home => render_home(self, cx).into_any_element(),
             NavSection::Team => render_team_tab(self, window, cx),
@@ -913,7 +934,9 @@ impl Render for ArchitectApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         let content = self.render_content(window, cx);
-        let setpiece_guide = (self.section == NavSection::Tactic && self.tactic_tab == TacticTab::SetPieces)
+        let on_set_pieces =
+            self.section == NavSection::Tactic && self.tactic_tab == TacticTab::SetPieces;
+        let setpiece_guide = (on_set_pieces && !self.lacks_tactic())
             .then(|| render_setpiece_guide(self, cx))
             .flatten();
         let topbar = self.render_topbar(width, cx).into_any_element();
@@ -1007,7 +1030,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::state::{AppState, NavSection, TacticTab, TeamTab};
+    use super::state::{blank_tactic, AppState, NavSection, TacticTab, TeamTab};
+    use super::views::tactic_start::start_tactic;
     use super::views::team::load_sample_squad;
     use super::ArchitectApp;
     use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions};
@@ -1106,12 +1130,23 @@ mod tests {
             screens.push((NavSection::Training, None, None));
             screens.push((NavSection::Settings, None, None));
             assert_eq!(screens.len(), 15);
-            for squad in [false, true] {
+            for (squad, tactic) in [(false, false), (true, false), (true, true)] {
                 for &(section, team_tab, tactic_tab) in &screens {
                     cx.update_window(handle, |_, window, cx| {
                         app.update(cx, |app, cx| {
                             if squad && app.state.squad.is_empty() {
                                 load_sample_squad(app, cx);
+                            }
+                            assert!(tactic || !app.state.has_tactic(), "nothing may preload a tactic");
+                            // An opponent without a tactic must not reach the match report.
+                            let opponent = if squad && !tactic {
+                                app.state.squad.clone()
+                            } else {
+                                Vec::new()
+                            };
+                            app.state.set_opponent(opponent, "Sample FC".into());
+                            if tactic && !app.state.has_tactic() {
+                                start_tactic(app, blank_tactic(lang), cx);
                             }
                             app.section = section;
                             if let Some(t) = team_tab {
@@ -1560,6 +1595,7 @@ mod tests {
                         app.update(cx, |app, cx| {
                             if app.state.squad.is_empty() {
                                 load_sample_squad(app, cx);
+                                start_tactic(app, blank_tactic(lang), cx);
                             }
                             app.state.toast = None;
                             app.section = section;

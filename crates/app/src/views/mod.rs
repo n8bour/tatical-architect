@@ -17,6 +17,7 @@ pub mod tactic_analyse;
 pub mod tactic_gameplans;
 pub mod tactic_import;
 pub mod tactic_setpieces;
+pub mod tactic_start;
 pub mod tactic_sheet;
 pub mod team;
 pub mod training;
