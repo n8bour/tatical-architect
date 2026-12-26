@@ -15,8 +15,8 @@ use ta_core::data::{attr_name, l, role_by_id, role_name};
 use ta_core::engine::hungarian::auto_pick_xi;
 use ta_core::planning::training_session;
 use ta_core::types::{
-    BridgeTrainingApplySummary, IndividualTrainingRec, Lang, OptimizedTrainingPlan,
-    ScheduleMode,
+    BridgeTrainingApplySummary, IndividualTrainingRec, Lang, LivePlayerTraining,
+    OptimizedTrainingPlan, ScheduleMode,
 };
 
 
@@ -746,7 +746,7 @@ pub(super) fn render_coaches_card(
 /// The recommended focus against FM's current one, the attributes to watch, and why.
 fn render_focus_cell(
     rec: &IndividualTrainingRec,
-    live_focus: &HashMap<String, i32>,
+    live_training: &HashMap<String, LivePlayerTraining>,
     lang: Lang,
     cx: &App,
 ) -> impl IntoElement {
@@ -765,7 +765,7 @@ fn render_focus_cell(
                 .font_semibold()
                 .text_color(cx.theme().foreground)
                 .truncate()
-                .child(focus_label(rec, live_focus, lang)),
+                .child(focus_label(rec, live_training, lang)),
         )
         .child(chips)
         .child(
@@ -774,6 +774,14 @@ fn render_focus_cell(
                 .text_color(cx.theme().muted_foreground)
                 .child(rec.reason.clone()),
         )
+        .when_some(rec.feedback_note.as_ref(), |d, note| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(note.clone()),
+            )
+        })
         .when_some(rec.dev_advice.as_ref(), |d, adv| {
             d.child(
                 div()
@@ -792,11 +800,11 @@ pub(super) fn render_indiv_card(
 ) -> AnyElement {
     let squad = &app.state.squad;
     let full_squad = app.training_ui.full_squad;
-    let live_focus = &app.training_ui.live_focus;
-    let has_live = !live_focus.is_empty();
+    let live_training = &app.training_ui.live_training;
+    let has_live = !live_training.is_empty();
     let changes_only = has_live && app.training_ui.focus_changes_only;
     let IndividualScope { visible, to_change, unread, is_empty } =
-        individual_scope(plan, full_squad, changes_only, live_focus);
+        individual_scope(plan, full_squad, changes_only, live_training);
     let visible_owned: Vec<IndividualTrainingRec> = visible.iter().map(|&r| r.clone()).collect();
     let squad_owned = squad.clone();
 
@@ -820,7 +828,7 @@ pub(super) fn render_indiv_card(
         Button::new("training-focus-changes")
             .xsmall()
             .toggle_style(changes_only)
-            .label(format!("{} ({to_change})", l(lang, "Focos a mudar", "Focus changes")))
+            .label(format!("{} ({to_change})", l(lang, "Treino a mudar", "Training changes")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.training_ui.focus_changes_only = !this.training_ui.focus_changes_only;
                 cx.notify();
@@ -833,8 +841,8 @@ pub(super) fn render_indiv_card(
         l(lang, "Atualizar do FM", "Refresh from FM"),
         l(
             lang,
-            "Lê os atributos e o foco atual de cada jogador no FM27 e recalcula os focos. Basta repetir de poucos em poucos meses.",
-            "Reads each player's attributes and current focus from FM27 and recalculates the focuses. Every few months is enough.",
+            "Lê os atributos, o treino atual e as queixas de cada jogador no FM27 e recalcula o treino. Repete quando um jogador se queixar do treino; as queixas só são lidas com o FM em inglês.",
+            "Reads each player's attributes, current training and complaints from FM27 and recalculates the training. Repeat it when a player complains about training; complaints are only read with FM in English.",
         ),
         any_busy,
         spawn_refresh_squad_from_fm,
@@ -1064,7 +1072,7 @@ pub(super) fn render_indiv_card(
                                     .child(format!("OOP: {oop_lbl}")),
                             ),
                     )
-                    .child(render_focus_cell(rec, live_focus, lang, cx))
+                    .child(render_focus_cell(rec, live_training, lang, cx))
                     .child(
                         div()
                             .w(px(90.0))

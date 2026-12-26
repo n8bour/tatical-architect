@@ -194,7 +194,7 @@ pub(crate) fn replace_squad(
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
     app.state.squad = players;
     app.training_ui.live_te = None;
-    app.training_ui.live_focus.clear();
+    app.training_ui.live_training.clear();
     app.team_ui.sell_only = false;
     app.scout_ui.club_changed();
     app.scout_ui.invalidate_cache();

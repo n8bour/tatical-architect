@@ -211,6 +211,23 @@ pub struct IndividualTrainingRec {
     pub reason: String,
     /// Age-gated youth development guidance (EBFM / Cleon: 15–17 training vs 18+ 90-min starts).
     pub dev_advice: Option<String>,
+    /// What the player complained about in FM and what changed because of it.
+    pub feedback_note: Option<String>,
+}
+
+impl IndividualTrainingRec {
+    pub fn set_focus(
+        &mut self,
+        spec: &'static AdditionalFocusSpec,
+        attrs: Vec<(Attr, u8)>,
+        reason: String,
+    ) {
+        self.focus_id = spec.id;
+        self.focus_en = spec.en;
+        self.focus_pt = spec.pt;
+        self.focus_attrs = attrs;
+        self.reason = reason;
+    }
 }
 
 /// FM27 Rest/Condition intensity tier rule (`tier` 0..=4 from Very Low to Peak).

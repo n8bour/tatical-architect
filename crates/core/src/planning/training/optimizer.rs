@@ -6,7 +6,7 @@ use crate::types::{
     LiveTacticalEffectiveness, MentoringGroupRec, MentoringMember, OptimizedTrainingPlan, Player,
     PosGroup, RestConditionRule, Role, ScheduleMode, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity, WeeklyDayPlan,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Build the complete FM27 training optimization plan for a tactic, squad, and audit report.
 pub fn optimize_training(
@@ -315,8 +315,13 @@ fn focus_spec(id: i32) -> &'static AdditionalFocusSpec {
     additional_focus(id).expect("focus id exists in ADDITIONAL_FOCUSES")
 }
 
-/// The first development step whose goals the player has not reached yet.
-fn current_stage(player: &Player, ip_role: &Role, is_gk: bool) -> Option<&'static FocusStage> {
+/// The first development step whose goals the player has not reached yet and that he accepts.
+fn current_stage(
+    player: &Player,
+    ip_role: &Role,
+    is_gk: bool,
+    rejected: &BTreeSet<i32>,
+) -> Option<&'static FocusStage> {
     let in_group = |g: PosGroup| ip_role.groups.contains(&g);
     let is_key = |a: Attr| ip_role.key.contains(&a);
     let growing = !is_gk && player.age.unwrap_or(PHYSICAL_GROWTH_MAX_AGE) <= PHYSICAL_GROWTH_MAX_AGE;
@@ -333,7 +338,7 @@ fn current_stage(player: &Player, ip_role: &Role, is_gk: bool) -> Option<&'stati
     ];
     ladder
         .into_iter()
-        .filter(|&(applies, _)| applies)
+        .filter(|&(applies, stage)| applies && !rejected.contains(&stage.focus_id))
         .map(|(_, stage)| stage)
         .find(|stage| stage.goals.iter().any(|&(a, goal)| shown_attr(player, a) < goal))
 }
@@ -366,7 +371,12 @@ fn role_need(attr: Attr, ip_role: &Role) -> u8 {
 /// Only the in-possession role counts: the out-of-possession one matters far less in FM27 and
 /// would send strikers to defensive focuses. Aerial (28) is left out: it only trains Heading and
 /// Bravery.
-fn role_gap_pick(player: &Player, ip_role: &Role, lang: Lang) -> Option<FocusPick> {
+fn role_gap_pick(
+    player: &Player,
+    ip_role: &Role,
+    rejected: &BTreeSet<i32>,
+    lang: Lang,
+) -> Option<FocusPick> {
     let gap = |spec: &AdditionalFocusSpec| {
         let total: u32 = spec
             .attrs
@@ -380,7 +390,7 @@ fn role_gap_pick(player: &Player, ip_role: &Role, lang: Lang) -> Option<FocusPic
     };
     let (spec, _) = ADDITIONAL_FOCUSES
         .iter()
-        .filter(|f| (13..=27).contains(&f.id))
+        .filter(|f| (13..=27).contains(&f.id) && !rejected.contains(&f.id))
         .map(|f| (f, gap(f)))
         .filter(|&(_, g)| g > 0.0)
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -401,43 +411,53 @@ fn role_gap_pick(player: &Player, ip_role: &Role, lang: Lang) -> Option<FocusPic
     })
 }
 
-/// The focus in `ids` whose attributes are lowest on average.
-fn weakest_pick(player: &Player, ids: &[i32], reason: &str) -> FocusPick {
+/// The accepted focus in `ids` whose attributes are lowest on average.
+fn weakest_pick(
+    player: &Player,
+    ids: &[i32],
+    rejected: &BTreeSet<i32>,
+    reason: &str,
+) -> Option<FocusPick> {
     let mean = |spec: &AdditionalFocusSpec| {
         let total: u32 = spec.attrs.iter().map(|&a| u32::from(shown_attr(player, a))).sum();
         total as f32 / spec.attrs.len() as f32
     };
     let spec = ids
         .iter()
+        .filter(|id| !rejected.contains(id))
         .map(|&id| focus_spec(id))
-        .min_by(|a, b| mean(a).total_cmp(&mean(b)))
-        .expect("at least one focus id");
-    FocusPick {
+        .min_by(|a, b| mean(a).total_cmp(&mean(b)))?;
+    Some(FocusPick {
         spec,
         attrs: spec.attrs.iter().map(|&a| (a, shown_attr(player, a))).collect(),
         reason: reason.to_string(),
-    }
+    })
 }
 
 /// Picks the focus for the player's current development stage, so the advice moves on as
-/// attributes and age change. Never "None": in the FM27 tests, players without a focus lost
-/// Jumping Reach and Work Rate.
-pub(super) fn pick_additional_focus(player: &Player, ip_role: &Role, lang: Lang) -> FocusPick {
+/// attributes and age change. `None` only when the player rejected every fitting focus: in the
+/// FM27 tests, players without a focus lost Jumping Reach and Work Rate.
+pub(super) fn pick_additional_focus(
+    player: &Player,
+    ip_role: &Role,
+    rejected: &BTreeSet<i32>,
+    lang: Lang,
+) -> Option<FocusPick> {
     let is_gk = ip_role.groups.contains(&PosGroup::Gk) || player.is_only_gk();
-    if let Some(stage) = current_stage(player, ip_role, is_gk) {
-        return stage_pick(player, stage, lang);
+    if let Some(stage) = current_stage(player, ip_role, is_gk, rejected) {
+        return Some(stage_pick(player, stage, lang));
     }
     if is_gk {
         let why = l(lang, "Área de guarda-redes mais fraca agora.", "Weakest goalkeeping area now.");
-        return weakest_pick(player, &[30, 31, 32], why);
+        return weakest_pick(player, &[30, 31, 32], rejected, why);
     }
-    role_gap_pick(player, ip_role, lang).unwrap_or_else(|| {
+    role_gap_pick(player, ip_role, rejected, lang).or_else(|| {
         let why = l(
             lang,
             "Sem lacunas no papel: mantém os atributos físicos.",
             "No role gaps: keeps physical attributes up.",
         );
-        weakest_pick(player, &[11, 12], why)
+        weakest_pick(player, &[11, 12], rejected, why)
     })
 }
 
@@ -522,7 +542,8 @@ pub(super) fn build_individual_rec(
         .expect("fallback OOP role exists");
 
     let (oop_training_id, oop_training_label) = oop_role_to_training_id(oop_role.id);
-    let focus = pick_additional_focus(player, ip_role, lang);
+    let focus = pick_additional_focus(player, ip_role, &BTreeSet::new(), lang)
+        .expect("a player who rejected nothing always gets a focus");
     let dev_advice = youth_dev_advice(player, is_starter, lang);
 
     IndividualTrainingRec {
@@ -541,6 +562,7 @@ pub(super) fn build_individual_rec(
         intensity: pick_intensity(player),
         reason: focus.reason,
         dev_advice,
+        feedback_note: None,
     }
 }
 

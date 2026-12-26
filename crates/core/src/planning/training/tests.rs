@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         }
     }
 
-    fn test_squad_and_tactic() -> (Tactic, Vec<Player>) {
+    pub(super) fn test_squad_and_tactic() -> (Tactic, Vec<Player>) {
         let mut squad = vec![
             make_player("gk1", "Keeper One", &["GK"], 28.0, 140.0, 142.0),
             make_player("dl1", "Left Back", &["D_LR", "D_LR:L"], 26.0, 138.0, 140.0),
@@ -112,7 +112,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         }
         p.a.extend(attrs.iter().copied());
         let ip = crate::data::role_by_id(role).unwrap();
-        pick_additional_focus(&p, ip, Lang::En).spec.id
+        pick_additional_focus(&p, ip, &Default::default(), Lang::En).unwrap().spec.id
     }
 
     #[test]

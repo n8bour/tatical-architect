@@ -602,6 +602,10 @@ impl FmbIds {
     pub const PT_PROP_WORKLOAD: i64 = 1_413_966_689;
     pub const PT_PROP_RATING: i64 = 1_920_103_540;
 
+    /// Training happiness on `PersonReference`, with FM's reasons as text in the game's language.
+    pub const PROP_TRAINING_HAPPINESS: i64 = 1_680_959_284;
+    pub const KEY_HAPPINESS_NEGATIVES: i64 = 911_109_461;
+
     pub const PT_KEY_FOCUS_CUR: i64 = 1_916_366_157;
     pub const PT_KEY_POS_CUR: i64 = 1_484_020_313;
     pub const PT_KEY_POS_PLAYING: i64 = 1_869_506_638;

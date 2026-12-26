@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use ta_core::engine::audit::audit_tactic_with_league;
 use ta_core::engine::synergy::synergy_report;
+use ta_core::planning::training::{heed_feedback, TrainingFeedback};
 use ta_core::planning::{best_roles, opponent_formations, optimize_training, OpponentFormation};
 use ta_core::types::{
     AuditReport, FitMode, Lang, LeagueContext, LiveTacticalEffectiveness, OpponentReport,
@@ -38,6 +39,7 @@ struct TrainingEntry {
     fit_mode: FitMode,
     league: Option<LeagueContext>,
     live_te: Option<LiveTacticalEffectiveness>,
+    feedback: TrainingFeedback,
     lang: Lang,
     audit: Rc<AuditReport>,
     plan: Rc<OptimizedTrainingPlan>,
@@ -130,6 +132,7 @@ impl RenderCache {
         fit_mode: FitMode,
         league: Option<&LeagueContext>,
         live_te: Option<&LiveTacticalEffectiveness>,
+        feedback: &TrainingFeedback,
         lang: Lang,
     ) -> (Rc<AuditReport>, Rc<OptimizedTrainingPlan>) {
         {
@@ -140,6 +143,7 @@ impl RenderCache {
                     && e.lang == lang
                     && e.league.as_ref() == league
                     && e.live_te.as_ref() == live_te
+                    && e.feedback == *feedback
                     && e.tactic == *tactic
                     && e.squad.as_slice() == squad
                 {
@@ -148,15 +152,9 @@ impl RenderCache {
             }
         }
         let audit = self.audit(tactic, squad, fit_mode, league, lang);
-        let plan = Rc::new(optimize_training(
-            tactic,
-            squad,
-            &audit,
-            mode,
-            fit_mode,
-            live_te,
-            lang,
-        ));
+        let mut plan = optimize_training(tactic, squad, &audit, mode, fit_mode, live_te, lang);
+        heed_feedback(&mut plan.individual, squad, feedback, lang);
+        let plan = Rc::new(plan);
         *self.training.borrow_mut() = Some(TrainingEntry {
             tactic: tactic.clone(),
             squad: squad.to_vec(),
@@ -164,6 +162,7 @@ impl RenderCache {
             fit_mode,
             league: league.cloned(),
             live_te: live_te.cloned(),
+            feedback: feedback.clone(),
             lang,
             audit: Rc::clone(&audit),
             plan: Rc::clone(&plan),

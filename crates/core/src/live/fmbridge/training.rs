@@ -4,9 +4,9 @@ use crate::types::{
     BridgeCoachCategory, BridgeCoachEntry, BridgeContext, BridgeError, BridgeFmSchedule,
     BridgeFmfImportSummary, LiveTacticalEffectiveness, TrainingTeam, BridgeSeasonApplySummary,
     BridgeSeasonFixture, BridgeSeasonScan, BridgeTrainingApplySummary,
-    BridgeTrainingWeek, BridgeTransport, CalendarSlotEdit, CoachAssignmentPlan, IndividualTrainingRec, Lang, MentoringGroupRec, Player,
-    RestConditionRule, SeasonWeekPlan,
-    TrainingIntensity, TrainingScheduleTemplate,
+    BridgeTrainingWeek, BridgeTransport, CalendarSlotEdit, CoachAssignmentPlan, IndividualTrainingRec, Lang,
+    LivePlayerTraining, LiveTraining, MentoringGroupRec, Player, RestConditionRule, SeasonWeekPlan,
+    TrainingComplaint, TrainingIntensity, TrainingScheduleTemplate,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -914,17 +914,18 @@ impl<T: BridgeTransport> FmbClient<T> {
     ) -> Result<Option<i64>, BridgeError> {
         let focus = self.player_rec(focus, Self::FOCUS_UNAVAILABLE)?;
         let (_, staff_id) = self.write_focus(pairs, focus, rec.focus_id, rec.focus_en)?;
-        if rec.oop_training_id != 50 {
+        let base_code = slot_base_code(&rec.slot_code);
+        let is_gk = base_code.eq_ignore_ascii_case("GK");
+        if !is_gk {
             let oop = self.player_rec(oop, Self::OOP_UNAVAILABLE)?;
             self.write_oop(pairs, oop, rec.oop_training_id, rec.oop_training_label)?;
         }
-        let base_code = slot_base_code(&rec.slot_code);
         let Some((pos_bits, role_spec)) =
             FmbIds::ip_bits(base_code).zip(FmbIds::tactic_role(rec.ip_role_id))
         else {
             return Ok(staff_id);
         };
-        if pos_bits != 1 && !base_code.eq_ignore_ascii_case("GK") {
+        if pos_bits != 1 && !is_gk {
             let pos = self.player_rec(pos, Self::POS_UNAVAILABLE)?;
             self.write_position(pairs, pos, pos_bits, role_spec.bits, role_spec.en_name)?;
         }
@@ -1054,13 +1055,13 @@ impl<T: BridgeTransport> FmbClient<T> {
             .collect())
     }
 
-    /// Reads the Additional Focus FM currently holds for each player in `squad`, by player id
-    /// (`-1` = None). Players FM can't match or can't train here (FM reports `-2` for players
-    /// loaned out) are left out.
-    pub fn read_player_focuses(
+    /// Reads the individual training and training complaints FM currently holds for each player in
+    /// `squad`, by player id. Players FM can't match or can't train here (FM reports focus `-2` for
+    /// players loaned out) are left out.
+    pub fn read_player_training(
         &mut self,
         squad: &[Player],
-    ) -> Result<HashMap<String, i32>, BridgeError> {
+    ) -> Result<LiveTraining, BridgeError> {
         let c = self.context()?;
         let uid_map = self.persons_of(c)?;
         let targets: Vec<(&Player, i64)> = squad
@@ -1070,23 +1071,68 @@ impl<T: BridgeTransport> FmbClient<T> {
         for &(_, pid) in &targets {
             self.validate_player_training_ctx(c, pid)?;
         }
-        let pairs: Vec<String> = targets
+        let pairs: Vec<(String, String)> = targets
             .iter()
-            .map(|&(_, pid)| FmbIds::player_training_pairs(c, pid))
+            .map(|&(_, pid)| (FmbIds::player_training_pairs(c, pid), FmbIds::person_pairs(pid)))
             .collect();
         let reqs: Vec<(&str, &str, i64)> = pairs
             .iter()
-            .map(|p| ("PlayerTrainingReference", p.as_str(), FmbIds::PT_PROP_FOCUS))
+            .flat_map(|(training, person)| {
+                [
+                    ("PlayerTrainingReference", training.as_str(), FmbIds::PT_PROP_FOCUS),
+                    ("PlayerTrainingReference", training.as_str(), FmbIds::PT_PROP_OOP),
+                    ("PersonReference", person.as_str(), FmbIds::PROP_TRAINING_HAPPINESS),
+                ]
+            })
             .collect();
         let recs = self.read(&reqs)?;
-        Ok(targets
+        let players = targets
             .iter()
-            .zip(recs)
-            .filter_map(|(&(p, _), rec)| {
-                let id = Self::cur_id_of(&rec?, FmbIds::PT_KEY_FOCUS_CUR)?;
-                (id >= -1).then(|| (p.id.clone(), id))
-            })
-            .collect())
+            .zip(recs.as_chunks::<3>().0)
+            .filter_map(|(&(p, _), rec)| Some((p.id.clone(), Self::live_training_of(rec)?)))
+            .collect();
+        let day = self.read_week_start(c)?;
+        Ok(LiveTraining { day, players })
+    }
+
+    /// Start of the current game week, from the calendar overview FM keeps without its screen open.
+    fn read_week_start(&mut self, c: BridgeContext) -> Result<Option<i64>, BridgeError> {
+        let pairs = FmbIds::calendar_training_pairs(c);
+        let weeks = self.read(&[(
+            "CalendarReference",
+            &pairs,
+            FmbIds::CAL_PROP_WEEKS_OVERVIEW,
+        )])?;
+        let first = Self::items(weeks.first().and_then(|v| v.as_ref())).into_iter().next();
+        let (y, m, d) = match Self::field(first, FmbIds::CAL_WEEK_KEY_START_DATE)
+            .and_then(Value::as_str)
+            .and_then(crate::planning::training::parse_ymd)
+        {
+            Some(date) => date,
+            None => return Ok(None),
+        };
+        Ok(Some(crate::planning::training::ymd_to_days(y, m, d)))
+    }
+
+    /// Focus, out-of-possession and happiness records of one player, in that order.
+    fn live_training_of(rec: &[Option<Value>; 3]) -> Option<LivePlayerTraining> {
+        let focus_id = Self::cur_id_of(rec[0].as_ref()?, FmbIds::PT_KEY_FOCUS_CUR)?;
+        (focus_id >= -1).then(|| LivePlayerTraining {
+            focus_id,
+            oop_id: rec[1].as_ref().and_then(|r| Self::cur_id_of(r, FmbIds::PT_KEY_OOP_CUR)),
+            complaints: Self::complaints_of(rec[2].as_ref()),
+        })
+    }
+
+    fn complaints_of(happiness: Option<&Value>) -> Option<BTreeSet<TrainingComplaint>> {
+        let texts = Self::field(happiness, FmbIds::KEY_HAPPINESS_NEGATIVES)?.as_array()?;
+        Some(
+            texts
+                .iter()
+                .filter_map(|typed| typed.get(1)?.as_str())
+                .filter_map(TrainingComplaint::from_fm_text)
+                .collect(),
+        )
     }
 
     /// Apply individual training recommendations (focus, OOP role, IP position/role, intensity)

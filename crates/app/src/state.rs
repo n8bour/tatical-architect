@@ -14,7 +14,9 @@ use ta_backend::{
 };
 use ta_core::data::t;
 use ta_core::engine::{new_tactic, FitMode};
-use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
+use ta_core::planning::training::{
+    builtin_app_schedule_templates, fm_schedule_to_template, TrainingFeedback,
+};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
     BridgeTransport, Lang, LeagueContext, MatchPlan, OptimizedTrainingPlan, PersistedState, Player,
@@ -306,6 +308,8 @@ pub struct StoredAppData {
     pub imported_schedules: Vec<TrainingScheduleTemplate>,
     #[serde(default)]
     pub season_schedule_rules: SeasonScheduleRules,
+    /// What players rejected in their individual training.
+    pub training_feedback: TrainingFeedback,
 }
 
 /// A blank board for users who build a tactic by hand: 4-3-3 DM Wide → 4-1-4-1 DM Wide,
@@ -368,6 +372,7 @@ pub struct AppState {
     // Training schedule library & season planner (persisted + live session)
     pub imported_schedules: Vec<TrainingScheduleTemplate>,
     pub season_schedule_rules: SeasonScheduleRules,
+    pub training_feedback: TrainingFeedback,
     pub training_fm_schedules: Vec<BridgeFmSchedule>,
     pub training_season_scan: Option<BridgeSeasonScan>,
     pub training_season_status: Option<String>,
@@ -443,6 +448,7 @@ impl AppState {
             bridge_person_ids: HashMap::new(),
             imported_schedules: Vec::new(),
             season_schedule_rules: SeasonScheduleRules::default(),
+            training_feedback: TrainingFeedback::default(),
             training_fm_schedules: Vec::new(),
             training_season_scan: None,
             training_season_status: None,
@@ -475,6 +481,7 @@ impl AppState {
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
+        self.training_feedback = stored.training_feedback;
         self.saved_tactics = p.saved;
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.auto_save_poll = p.auto.save;
@@ -498,6 +505,7 @@ impl AppState {
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
+        self.training_feedback = stored.training_feedback;
 
         self.tactic = p.tactic;
         self.saved_tactics = p.saved;
@@ -579,6 +587,7 @@ impl AppState {
             setpiece_guide_seen: self.setpiece_guide_seen,
             imported_schedules: self.imported_schedules.clone(),
             season_schedule_rules: self.season_schedule_rules.clone(),
+            training_feedback: self.training_feedback.clone(),
         }
     }
 
@@ -822,6 +831,7 @@ impl AppState {
                     setpiece_guide_seen: self.setpiece_guide_seen,
                     imported_schedules: self.imported_schedules.clone(),
                     season_schedule_rules: self.season_schedule_rules.clone(),
+                    training_feedback: self.training_feedback.clone(),
                 });
                 self.persist();
                 Ok(self

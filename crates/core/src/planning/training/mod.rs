@@ -4,11 +4,13 @@
 
 mod calendar;
 mod constants;
+mod feedback;
 mod optimizer;
 mod season;
 
 pub use calendar::*;
 pub use constants::*;
+pub use feedback::*;
 pub use optimizer::*;
 pub use season::*;
 

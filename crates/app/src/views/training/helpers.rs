@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use ta_core::data::{l, pt_terms, training_area};
 use ta_core::planning::training::additional_focus;
 use ta_core::types::{
-    BridgeCalendarDay, BridgeSeasonScan, IndividualTrainingRec, Lang, OptimizedTrainingPlan,
+    BridgeCalendarDay, BridgeSeasonScan, IndividualTrainingRec, Lang, LivePlayerTraining,
+    OptimizedTrainingPlan,
     ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
     TrainingIntensity, TrainingScheduleTemplate,
 };
@@ -258,34 +259,30 @@ pub(super) fn next_editable_week(days: &[BridgeCalendarDay]) -> &[BridgeCalendar
     &days[start..end]
 }
 
-/// Focus id FM holds for the player when it differs from the recommended one.
-pub(super) fn outdated_focus(
-    rec: &IndividualTrainingRec,
-    live_focus: &HashMap<String, i32>,
-) -> Option<i32> {
-    live_focus
-        .get(&rec.player_id)
-        .copied()
-        .filter(|&current| current != rec.focus_id)
+/// Whether FM holds another focus or out-of-possession role than the recommended one.
+fn is_outdated(rec: &IndividualTrainingRec, live: &LivePlayerTraining) -> bool {
+    // Goalkeepers' out-of-possession roles are never written.
+    let oop_differs = rec.slot_code != "GK" && live.oop_id.is_some_and(|id| id != rec.oop_training_id);
+    live.focus_id != rec.focus_id || oop_differs
 }
 
 /// The recommendations the individual card shows and applies.
 pub(super) struct IndividualScope<'a> {
     pub visible: Vec<&'a IndividualTrainingRec>,
-    /// Players in scope whose focus in FM is outdated.
+    /// Players in scope whose training in FM is outdated.
     pub to_change: usize,
-    /// Players in scope whose focus in FM is unknown.
+    /// Players in scope whose training in FM is unknown.
     pub unread: usize,
     /// No recommendation in scope at all, before the changes filter.
     pub is_empty: bool,
 }
 
-/// XI or full squad, optionally only the players whose focus in FM is outdated.
+/// XI or full squad, optionally only the players whose training in FM is outdated.
 pub(super) fn individual_scope<'a>(
     plan: &'a OptimizedTrainingPlan,
     full_squad: bool,
     changes_only: bool,
-    live_focus: &HashMap<String, i32>,
+    live_training: &HashMap<String, LivePlayerTraining>,
 ) -> IndividualScope<'a> {
     let mut visible: Vec<_> = plan
         .individual
@@ -295,9 +292,11 @@ pub(super) fn individual_scope<'a>(
     let is_empty = visible.is_empty();
     let unread = visible
         .iter()
-        .filter(|r| !live_focus.contains_key(&r.player_id))
+        .filter(|r| !live_training.contains_key(&r.player_id))
         .count();
-    let outdated = |r: &&IndividualTrainingRec| outdated_focus(r, live_focus).is_some();
+    let outdated = |r: &&IndividualTrainingRec| {
+        live_training.get(&r.player_id).is_some_and(|live| is_outdated(r, live))
+    };
     let to_change = visible.iter().filter(|r| outdated(r)).count();
     if changes_only {
         visible.retain(outdated);
@@ -308,24 +307,24 @@ pub(super) fn individual_scope<'a>(
 /// Message shown when the changes filter leaves no player.
 pub(super) fn no_changes_text(unread: usize, lang: Lang) -> String {
     match (unread, lang) {
-        (0, Lang::Pt) => "Todos os focos no FM já seguem a recomendação.".into(),
-        (0, Lang::En) => "Every focus in FM already follows the recommendation.".into(),
-        (n, Lang::Pt) => format!("Sem mudanças nos focos lidos; {n} por ler no FM."),
-        (n, Lang::En) => format!("No changes among the focuses read; {n} not read from FM."),
+        (0, Lang::Pt) => "O treino de todos no FM já segue a recomendação.".into(),
+        (0, Lang::En) => "Everyone's training in FM already follows the recommendation.".into(),
+        (n, Lang::Pt) => format!("Sem mudanças nos jogadores lidos; {n} por ler no FM."),
+        (n, Lang::En) => format!("No changes among the players read; {n} not read from FM."),
     }
 }
 
 /// `current → recommended` when outdated, `✓` when followed, the plain name when unknown.
 pub(super) fn focus_label(
     rec: &IndividualTrainingRec,
-    live_focus: &HashMap<String, i32>,
+    live_training: &HashMap<String, LivePlayerTraining>,
     lang: Lang,
 ) -> String {
     let name = lang.pick(rec.focus_pt, rec.focus_en);
-    match live_focus.get(&rec.player_id) {
+    match live_training.get(&rec.player_id).map(|live| live.focus_id) {
         None => name.to_string(),
-        Some(&current) if current == rec.focus_id => format!("✓ {name}"),
-        Some(&current) => {
+        Some(current) if current == rec.focus_id => format!("✓ {name}"),
+        Some(current) => {
             let current = additional_focus(current).map_or("?", |f| lang.pick(f.pt, f.en));
             format!("{current} → {name}")
         }
