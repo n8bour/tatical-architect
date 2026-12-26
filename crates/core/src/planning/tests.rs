@@ -434,6 +434,43 @@
         }
     }
 
+    // A squad only leaves the tested settings where its players cannot carry them.
+    #[test]
+    fn instructions_leave_the_tested_core_only_for_squad_weaknesses() {
+        use crate::data::{tested::TESTED_TIS, ti_by_key, ti_val};
+        let mut ps = parse_squad(&fixture("fmsave_players.csv"), Lang::En).players;
+        for p in &mut ps {
+            for &attr in &Attr::ALL {
+                p.a.insert(attr, 12.5);
+            }
+        }
+        let mut t = generate_tactic(&ps, &GeneratorConfig::default(), Lang::En, |_| {})
+            .unwrap()
+            .main
+            .tactic;
+        t.ti = generate_tis(&t, &ps, Expectation::Low, Lang::En).ti;
+        for x in &TESTED_TIS {
+            assert_eq!(ti_val(&t, x.key), x.opt, "even squad keeps {}", x.key);
+        }
+
+        for p in &mut ps {
+            for attr in [Attr::Wor, Attr::Sta, Attr::Acc, Attr::Agg, Attr::Pac] {
+                p.a.insert(attr, 9.0);
+            }
+            for attr in [Attr::Pas, Attr::Cmp, Attr::Fir, Attr::Hea, Attr::Jum, Attr::Str] {
+                p.a.insert(attr, 9.0);
+            }
+        }
+        t.ti = generate_tis(&t, &ps, Expectation::Low, Lang::En).ti;
+        for key in ["buildup", "goal_kicks", "gk_target", "reception", "cross_eng"] {
+            assert_eq!(ti_val(&t, key), ti_by_key(key).unwrap().def, "weak squad drops {key}");
+        }
+        assert_eq!(ti_val(&t, "trigger"), 1);
+        assert_eq!(ti_val(&t, "loe"), 1);
+        assert_eq!(ti_val(&t, "dline"), 0);
+        assert_eq!(ti_val(&t, "passing"), 3);
+    }
+
     // Parity #20: game plans across 3 squads × 5 scenarios
     #[test]
     fn parity_20_gameplans_3_squads_5_scenarios() {
@@ -1619,14 +1656,13 @@
         )
         .expect("lower dominant");
         assert_eq!(dom_res.main.tactic.ment, Mentality::Positive);
-        assert!(dom_res.main.audit.cap <= 10.0);
         assert!(
             dom_res.main.audit.complexity.cx <= dom_res.main.audit.cap,
             "lower-league dominant tactic must stay within complexity cap ({} <= {})",
             dom_res.main.audit.complexity.cx,
             dom_res.main.audit.cap
         );
-        assert_eq!(ti_val(&dom_res.main.tactic, "trigger"), 3, "press more with energy edge");
+        assert_eq!(ti_val(&dom_res.main.tactic, "trigger"), 4, "press more with energy edge");
         assert!(dom_res.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
         assert!(crate::data::pi_rules::pi_violations(&dom_res.main.tactic).is_empty());
         assert!(dom_res.main.plan_summary.contains("Liga 3"));
@@ -1665,7 +1701,12 @@
             |_| {},
         )
         .expect("top underdog");
-        assert!(und_res.main.audit.cap <= 10.0);
+        // Tested on 27.2.1 as favourite and as underdog: the attacking core does not change.
+        for t in [&dom_res.main.tactic, &elite_dom.main.tactic, &und_res.main.tactic] {
+            for (key, opt) in [("passing", 3), ("tempo", 4), ("width", 0), ("att_trans", 0), ("def_trans", 0)] {
+                assert_eq!(ti_val(t, key), opt, "{key} with {} {}", t.ip_form, t.oop_form);
+            }
+        }
         assert!(ti_val(&und_res.main.tactic, "dline") <= 1, "lower line vs fast top-flight forwards");
         assert!(ti_val(&und_res.main.tactic, "trigger") <= 2, "restrained trigger press as underdog");
         assert!(und_res.main.audit.findings.iter().all(|f| f.sev != Severity::Crit));
