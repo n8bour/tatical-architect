@@ -3,6 +3,7 @@
 use crate::data::pi_rules::{pi_violations, PiViolationKind};
 use crate::data::roles::{role_by_id, valid_role};
 use crate::data::tactics_data::{slot_info, ti_label, ti_val};
+use crate::data::tested::tested_complexity;
 use crate::engine::coverage::{compute_zone_coverage, zone_label, CoveragePhase, ZoneStatus};
 use crate::engine::scoring::{
     avg_attr, best_roles_for_player, complexity_of, pos_factor, role_score, slot_score, FitMode,
@@ -44,7 +45,8 @@ pub fn shape_gap(t: &Tactic) -> f64 {
     }
 }
 
-/// Maximum tactical complexity score the XI can absorb cleanly.
+/// Maximum tactical complexity score the XI can absorb cleanly, on top of the tested settings
+/// ([`tested_complexity`]).
 ///
 /// With `league == None`, preserves the baseline absolute IQ brackets. With `Some(lg)`, adjusts
 /// for relative IQ / squad strength inside the league while keeping lower-tier discipline ceilings.
@@ -1408,7 +1410,8 @@ pub fn audit_tactic_with_league(
     // 11. Complexity
     let c = complexity_of(t, lang);
     let xi_players: Vec<&Player> = slots.iter().filter_map(|x| x.p).collect();
-    let mut cap = 12.0_f32;
+    let tested = tested_complexity(&t.ti);
+    let mut cap = 12.0 + tested;
     if xi_players.len() >= 8 {
         let iq = avg_attr(
             &xi_players,
@@ -1421,7 +1424,7 @@ pub fn audit_tactic_with_league(
                 Attr::Cnt,
             ],
         );
-        cap = complexity_cap(iq, league);
+        cap = complexity_cap(iq, league) + tested;
         if let Some(iq_val) = iq.filter(|_| c.cx > cap) {
             add(
                 AuditCat::Complexity,
@@ -1485,7 +1488,7 @@ pub fn audit_tactic_with_league(
                 None,
             );
         }
-    } else if c.cx > 12.0 {
+    } else if c.cx > cap {
         add(
             AuditCat::Complexity,
             Severity::Warn,

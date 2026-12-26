@@ -549,6 +549,9 @@ fn apply_style(
                 (1, l(lang, "Plano segurar a linha: bloco médio.", "Hold-the-line plan: mid block."))
             };
             set("loe", v, why);
+            if trigger > 2 {
+                set("trigger", 2, l(lang, "Plano segurar a linha: não sai do bloco para pressionar.", "Hold-the-line plan: the block does not break to press."));
+            }
             set("def_trans", 0, l(lang, "Plano segurar a linha: reagrupa primeiro.", "Hold-the-line plan: regroup first."));
         }
         PlanStyle::ControlledPossession => {
