@@ -2,7 +2,7 @@
         derive_season_end_date, next_editable_week, parse_season_month_end_ymd,
         step_template_for_mode, individual_scope, TacticKey, TrainingViewState,
     };
-    use crate::state::{AppState, NavSection};
+    use crate::state::{blank_tactic, AppState, NavSection};
     use crate::ArchitectApp;
     use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions};
     use ta_backend::StateStore;
@@ -173,6 +173,7 @@
             let mut state = AppState::load_from(StateStore::new(dir.join("state.json")));
             state.lang = lang;
             state.squad = squad.clone();
+            state.tactic = blank_tactic(lang);
             auto_pick_xi(&mut state.tactic, &state.squad, ta_core::types::FitMode::Pure);
 
             let (handle, app) = cx.update(|cx| {

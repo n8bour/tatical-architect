@@ -148,12 +148,15 @@ impl TeamViewState {
 /// Syncs `animated_pitch` with the current `state.tactic`, `state.squad`, and `state.lang`.
 pub(crate) fn sync_animated_pitch(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
-    let model = sim_model(&app.state.match_tactic(), lang);
+    let model = app
+        .state
+        .has_tactic()
+        .then(|| sim_model(&app.state.match_tactic(), lang));
     let squad = app.state.squad.clone();
     app.animated_pitch.update(cx, |v, cx| {
         v.lang = lang;
         v.sync_squad(&squad);
-        v.set_model(Some(model));
+        v.set_model(model);
         cx.notify();
     });
 }
@@ -179,7 +182,8 @@ pub(crate) fn apply_tactic_to_app(
 }
 
 /// Replaces `state.squad` (and `my_club` when `club` is non-empty), drops XI picks of players
-/// no longer in the squad, and auto-picks the XI when it ends up empty. Callers persist.
+/// no longer in the squad, and auto-picks the XI of a loaded tactic when it ends up empty.
+/// Callers persist.
 pub(crate) fn replace_squad(
     app: &mut ArchitectApp,
     players: Vec<Player>,
