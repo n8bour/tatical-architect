@@ -524,5 +524,5 @@ fn apply_pi_sets_player_instructions_and_reports_unmapped_ones() {
     // six slots get instructions: each is reverted for IP and OOP first
     assert_eq!(with_event(FmbIds::TACTIC_PI_REVERT), 12);
     assert!(with_event(FmbIds::TACTIC_PI_PREV) > 0);
-    assert!(r.stdout.contains("no FM equivalent: Hold position"), "{}", r.stdout);
+    assert!(r.stdout.contains("not sent, set by hand if FM offers them: Hold position"), "{}", r.stdout);
 }

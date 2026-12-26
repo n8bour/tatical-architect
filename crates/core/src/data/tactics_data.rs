@@ -690,8 +690,8 @@ pub fn ti_label(key: &str, val: usize) -> Option<&'static str> {
     ti_by_key(key)?.opts.get(val).copied()
 }
 
-/// All 24 Player Instructions.
-pub const PLAYER_INSTRUCTIONS: [PlayerInstructionDef; 24] = [
+/// All 25 Player Instructions.
+pub const PLAYER_INSTRUCTIONS: [PlayerInstructionDef; 25] = [
     PlayerInstructionDef { name: "Shoot more", group_pt: "Remate", desc_pt: "Remata mais vezes, incluindo de fora da área.", tip_pt: "Remates de Longe ≥ 15 e Técnica alta.", fm27: false },
     PlayerInstructionDef { name: "Shoot less", group_pt: "Remate", desc_pt: "Procura o passe em vez do remate.", tip_pt: "Quem desperdiça posses a rematar.", fm27: false },
     PlayerInstructionDef { name: "Dribble more", group_pt: "Drible", desc_pt: "Conduz e procura o um-para-um.", tip_pt: "Drible + Agilidade altos.", fm27: false },
@@ -700,6 +700,7 @@ pub const PLAYER_INSTRUCTIONS: [PlayerInstructionDef; 24] = [
     PlayerInstructionDef { name: "Take fewer risks", group_pt: "Passe", desc_pt: "Passes seguros.", tip_pt: "Centrais/médios com Passe fraco.", fm27: false },
     PlayerInstructionDef { name: "Cross from byline", group_pt: "Cruzamento", desc_pt: "Vai à linha antes de cruzar.", tip_pt: "Wingers rápidos.", fm27: false },
     PlayerInstructionDef { name: "Cross from deep", group_pt: "Cruzamento", desc_pt: "Cruza mais cedo, de trás.", tip_pt: "Alas e extremos interiores com bom Cruzamento.", fm27: false },
+    PlayerInstructionDef { name: "Cross to far post", group_pt: "Cruzamento", desc_pt: "Cruza para o segundo poste.", tip_pt: "Extremo de pé trocado, com bons cabeceadores do outro lado.", fm27: false },
     PlayerInstructionDef { name: "Roam from position", group_pt: "Movimento", desc_pt: "Liberdade para sair da posição.", tip_pt: "Só para jogadores com Decisões/Sem Bola altos; aumenta a complexidade.", fm27: false },
     PlayerInstructionDef { name: "Stay wider", group_pt: "Movimento", desc_pt: "Fica mais aberto.", tip_pt: "Equilibra flancos assimétricos.", fm27: false },
     PlayerInstructionDef { name: "Sit narrower", group_pt: "Movimento", desc_pt: "Fecha para dentro.", tip_pt: "Ajuda a superioridade central.", fm27: false },
