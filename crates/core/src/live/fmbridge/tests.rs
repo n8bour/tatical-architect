@@ -133,7 +133,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     fn ids_tables_are_complete_and_unique() {
         assert_eq!(FmbIds::TACTIC_ROLES.len(), 69);
         assert_eq!(FmbIds::TACTIC_TIS.len(), 27);
-        assert_eq!(FmbIds::TACTIC_PIS.len(), 20);
+        assert_eq!(FmbIds::TACTIC_PIS.len(), 18);
         assert_eq!(FmbIds::PERSON_ATTR_KEYS.len(), 47);
 
         let role_ids: HashSet<&str> = FmbIds::TACTIC_ROLES.iter().map(|r| r.id).collect();
@@ -143,7 +143,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert_eq!(ti_keys.len(), 27);
 
         let pi_names: HashSet<&str> = FmbIds::TACTIC_PIS.iter().map(|p| p.name).collect();
-        assert_eq!(pi_names.len(), 20);
+        assert_eq!(pi_names.len(), 18);
 
         let attrs: HashSet<Attr> = FmbIds::PERSON_ATTR_KEYS.iter().copied().collect();
         assert_eq!(attrs.len(), 47);

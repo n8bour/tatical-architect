@@ -23,6 +23,7 @@ pub use generator::{
     changed_familiarity_areas, depth_chart, filter_generator_squad, form_depth, formation_pairs,
     generate_tactic, pair_cost, tactic_change_note, weak_spots, FormationPair,
 };
+mod far_post;
 pub use instructions::{generate_tis, generate_tis_with_league, GeneratedTis};
 pub use league::{compute_league_context, parse_save_league};
 pub use moneyball::{moneyball_profile, ArchetypeBadge, MoneyballProfile, MoneyballSlice, MIN_SAMPLE_MINS};

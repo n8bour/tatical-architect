@@ -823,7 +823,10 @@ impl<T: BridgeTransport> FmbClient<T> {
                 )
                 .to_string();
             if !no_pi.is_empty() {
-                pi_line.push_str(self.l(" · sem equivalente no FM: ", " · no FM equivalent: "));
+                pi_line.push_str(self.l(
+                    " · não enviadas, define à mão no FM se as tiver: ",
+                    " · not sent, set by hand if FM offers them: ",
+                ));
                 let list: Vec<&str> = no_pi.iter().map(String::as_str).collect();
                 pi_line.push_str(&list.join(", "));
             }

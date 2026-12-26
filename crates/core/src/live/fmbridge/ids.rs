@@ -265,7 +265,9 @@ impl FmbIds {
         256, 512, 32, 64, 2048, 4096, 8192, 16384, 1024, 128,
     ];
 
-    /// All 20 mapped FM27 player instructions (`‹` presses from Standard after Revert).
+    /// All 18 mapped FM27 player instructions (`‹` presses from Standard after Revert). Category 9 is
+    /// Crossing Strategy: where the player crosses to. The Target Near Post/Centre/Far Post ones are
+    /// Attack Box Side in FM, whose id is unknown, so they are left for the user to set.
     pub const TACTIC_PIS: &'static [TacticPiSpec] = &[
         TacticPiSpec { name: "Sit narrower", in_possession: true, category: 0, prev_presses: 1 },
         TacticPiSpec { name: "Stay wider", in_possession: true, category: 0, prev_presses: 2 },
@@ -277,9 +279,7 @@ impl FmbIds {
         TacticPiSpec { name: "Shoot more", in_possession: true, category: 6, prev_presses: 2 },
         TacticPiSpec { name: "Take fewer risks", in_possession: true, category: 8, prev_presses: 1 },
         TacticPiSpec { name: "Take more risks", in_possession: true, category: 8, prev_presses: 2 },
-        TacticPiSpec { name: "Target Near Post", in_possession: true, category: 9, prev_presses: 2 },
-        TacticPiSpec { name: "Target Centre", in_possession: true, category: 9, prev_presses: 3 },
-        TacticPiSpec { name: "Target Far Post", in_possession: true, category: 9, prev_presses: 4 },
+        TacticPiSpec { name: "Cross to far post", in_possession: true, category: 9, prev_presses: 4 },
         TacticPiSpec { name: "Cross from byline", in_possession: true, category: 10, prev_presses: 1 },
         TacticPiSpec { name: "Cross from deep", in_possession: true, category: 10, prev_presses: 2 },
         TacticPiSpec { name: "Press less", in_possession: false, category: 11, prev_presses: 1 },

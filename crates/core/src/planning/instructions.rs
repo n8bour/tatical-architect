@@ -2,6 +2,7 @@
 //! (`data::tested`), exceptions for what this squad cannot carry (measured against its league when
 //! a [`LeagueContext`] is available), and focused player instructions.
 
+use super::far_post;
 use crate::data::pi_rules::{pi_allowed, pi_conflicts};
 use crate::data::tested::TESTED_TIS;
 use crate::data::{l, role_by_id, slot_info, ti_by_key, ti_val, TEAM_INSTRUCTIONS};
@@ -33,10 +34,10 @@ impl GeneratedTis {
 }
 
 /// A starter with his slot and roles.
-struct Starter<'a> {
-    idx: usize,
-    p: &'a Player,
-    slot: SlotMeta,
+pub(super) struct Starter<'a> {
+    pub(super) idx: usize,
+    pub(super) p: &'a Player,
+    pub(super) slot: SlotMeta,
     ip: &'static Role,
     oop: &'static Role,
 }
@@ -196,6 +197,7 @@ pub fn generate_tis_with_league(
     adapt_final_third(&mut out, &xi, league, lang);
     adapt_buildup(&mut out, &xi, league, lang);
     adapt_flanks_and_set_pieces(&mut out, &xi, league, lang);
+    support_far_post_crosses(&mut out, t, &xi, lang);
     adapt_pressing(&mut out, &xi, exp, league, lang);
     adapt_back_line(&mut out, t, &xi, league, lang);
     out
@@ -287,6 +289,40 @@ fn adapt_buildup(
         if let Some(d) = ti_by_key(key) {
             out.set(key, d.def, why.clone());
         }
+    }
+}
+
+/// Brings play to the player told to cross to the far post (see [`far_post`]).
+fn support_far_post_crosses(out: &mut GeneratedTis, t: &Tactic, xi: &[Starter<'_>], lang: Lang) {
+    let Some(crosser) = xi
+        .iter()
+        .find(|x| t.slots[x.idx].pis.iter().any(|p| p == CROSS_FAR_POST))
+    else {
+        return;
+    };
+    let side = crosser.slot.side;
+    let why = match lang {
+        Lang::Pt => format!(
+            "Leva a bola até {}, que cruza para o segundo poste.",
+            crosser.p.name
+        ),
+        Lang::En => format!(
+            "Brings the ball to {}, who crosses to the far post.",
+            crosser.p.name
+        ),
+    };
+    out.set("progress", if side == Side::L { 0 } else { 3 }, why);
+    // With wing-backs the inside run would leave the flank empty.
+    let has_full_back = xi
+        .iter()
+        .any(|x| x.slot.group == PosGroup::DLr && x.slot.side == side);
+    if has_full_back {
+        let why = l(
+            lang,
+            "O lateral sobe por dentro e abre espaço para o cruzamento.",
+            "The full-back runs inside and frees space for the cross.",
+        );
+        out.set("support_runs", 0, why);
     }
 }
 
@@ -445,6 +481,8 @@ fn adapt_back_line(
 /// Most player instructions change nothing measurable in FM27 tests, so only a few are given.
 const MAX_PIS: usize = 8;
 const MAX_PIS_PER_PLAYER: usize = 2;
+const CROSS_FAR_POST: &str = "Cross to far post";
+const ATTACK_FAR_POST: &str = "Target Far Post";
 
 struct PiPlan<'t> {
     slots: &'t mut [SlotAssignment],
@@ -454,16 +492,19 @@ struct PiPlan<'t> {
 }
 
 impl PiPlan<'_> {
-    fn add(&mut self, x: &Starter<'_>, pi: &str, why: String) {
-        let pis = &mut self.slots[x.idx].pis;
+    fn can_add(&self, x: &Starter<'_>, pi: &str) -> bool {
+        let pis = &self.slots[x.idx].pis;
         let clashes = pi_conflicts(pi);
         let blocked = pis.iter().any(|e| e == pi || clashes.contains(&e.as_str()));
-        if self.total < self.max_total
+        self.total < self.max_total
             && pis.len() < MAX_PIS_PER_PLAYER
             && !blocked
             && pi_allowed(pi, x.slot.group)
-        {
-            pis.push(pi.to_string());
+    }
+
+    fn add(&mut self, x: &Starter<'_>, pi: &str, why: String) {
+        if self.can_add(x, pi) {
+            self.slots[x.idx].pis.push(pi.to_string());
             self.total += 1;
             self.reasons
                 .entry(x.slot.code.clone())
@@ -529,6 +570,7 @@ pub(super) fn assign_pis(
             }
         }
     }
+    cross_to_far_post(&mut plan, &xi, league, lang);
 
     // 2. Proactive league-outlier PIs when a LeagueContext is loaded and complexity headroom allows.
     if let Some(lg) = league {
@@ -680,6 +722,40 @@ pub(super) fn assign_pis(
     }
 
     plan.reasons
+}
+
+/// Gives the crosser and the far-post target their instructions when the XI suits the pattern and
+/// there is room for both.
+fn cross_to_far_post(
+    plan: &mut PiPlan<'_>,
+    xi: &[Starter<'_>],
+    league: Option<&LeagueContext>,
+    lang: Lang,
+) {
+    if plan.max_total - plan.total < 2 {
+        return;
+    }
+    let can_cross = |x: &Starter<'_>| plan.can_add(x, CROSS_FAR_POST);
+    let can_attack = |x: &Starter<'_>| plan.can_add(x, ATTACK_FAR_POST);
+    let Some(fp) = far_post::find(xi, league, can_cross, can_attack) else {
+        return;
+    };
+    let (target, support) = (&fp.target.p.name, &fp.support.p.name);
+    let why = match lang {
+        Lang::Pt => format!(
+            "Pé forte por dentro: o cruzamento curva para a baliza, onde aparecem {target} e {support}."
+        ),
+        Lang::En => format!(
+            "Stronger foot inside: his cross curls towards goal, where {target} and {support} arrive."
+        ),
+    };
+    plan.add(fp.crosser, CROSS_FAR_POST, why);
+    let crosser = &fp.crosser.p.name;
+    let why = match lang {
+        Lang::Pt => format!("Forte no ar: ataca os cruzamentos de {crosser}."),
+        Lang::En => format!("Strong in the air: attacks the crosses from {crosser}."),
+    };
+    plan.add(fp.target, ATTACK_FAR_POST, why);
 }
 
 /// Keeps someone back: the deepest midfielder or full-back when fewer than `min_cover` players stay
