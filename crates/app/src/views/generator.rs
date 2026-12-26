@@ -1,6 +1,6 @@
 //! My Team › Generate Tactic view wired to `ta_core::planning::generator`.
 
-use crate::state::{default_tactic, non_empty, NavSection, TacticTab, ToastKind};
+use crate::state::{non_empty, NavSection, TacticTab, ToastKind};
 use crate::widgets::common::{
     badge_pill, empty_state_card, page_title, panel, panel_title, score_color, score_ring,
     suitability_bar, BadgeTone,
@@ -24,7 +24,7 @@ use ta_core::planning::{
     depth_chart, filter_generator_squad, generate_tactic, tactic_change_note, weak_spots,
 };
 use ta_core::types::{
-    Expectation, GeneratorConfig, GeneratorResult, Lang, Mentality, PlanStyle, Player,
+    Expectation, GeneratorConfig, GeneratorResult, Lang, PlanStyle, Player,
     SynergyPhase, Tactic,
 };
 
@@ -56,17 +56,6 @@ impl Default for GeneratorViewState {
     }
 }
 
-/// Whether `t` is a tactic the user set up or loaded, not the untouched starting template that
-/// squad loading auto-picks an XI for.
-fn tactic_in_use(t: &Tactic, lang: Lang) -> bool {
-    let start = default_tactic(lang);
-    t.source != start.source
-        || !t.ti.is_empty()
-        || t.ment != Mentality::Balanced
-        || t.ip_form != start.ip_form
-        || t.oop_form != start.oop_form
-}
-
 /// Runs `generate_tactic` off-thread with busy indicator and stores the result.
 pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
@@ -96,7 +85,7 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
     if cfg.star.as_deref().is_some_and(|id| !elig_ids.contains(id)) {
         cfg.star = None;
     }
-    let baseline = tactic_in_use(&app.state.tactic, lang).then(|| app.state.tactic.clone());
+    let baseline = app.state.has_tactic().then(|| app.state.tactic.clone());
     app.state.set_busy(
         lang.pick(
             "A gerar tática ideal para o plantel…",

@@ -450,7 +450,7 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     let squad = &app.state.squad;
     let pm: HashMap<&str, &ta_core::types::Player> =
         squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let xi_cas: Vec<f32> = app
+    let mut xi_cas: Vec<f32> = app
         .state
         .tactic
         .slots
@@ -458,6 +458,12 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
         .filter_map(|s| s.pid.as_deref().and_then(|id| pm.get(id)))
         .filter_map(|p| p.ca)
         .collect();
+    if xi_cas.is_empty() {
+        // No XI picked yet: the 11 best players stand in for it.
+        xi_cas = squad.iter().filter_map(|p| p.ca).collect();
+        xi_cas.sort_by(|a, b| b.total_cmp(a));
+        xi_cas.truncate(11);
+    }
     let xi_ca = if xi_cas.is_empty() {
         120
     } else {
@@ -497,7 +503,7 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     ScoutContext {
         date,
         my_club,
-        tactic: Some(&app.state.tactic),
+        tactic: app.state.has_tactic().then_some(&app.state.tactic),
         squad,
         xi_ca,
         cheap_value,
@@ -1272,7 +1278,9 @@ pub fn render_scouting(
         let key = pre.key.to_string();
         let filt = pre.filter.clone();
         let active = app.scout_ui.preset == pre.key;
-        let disabled = (pre.need_squad && app.state.squad.is_empty())
+        // Presets that need the squad rank by gain over the tactic's current starters.
+        let can_rank_gain = !app.state.squad.is_empty() && app.state.has_tactic();
+        let disabled = (pre.need_squad && !can_rank_gain)
             || (pre.need_my_club && ctx.my_rep.is_none());
         preset_row = preset_row.child(
             Button::new(("scout-preset", i))

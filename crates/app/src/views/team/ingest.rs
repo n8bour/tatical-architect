@@ -302,7 +302,7 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
     .detach();
 }
 
-/// Loads the deterministic 22-player sample squad into `app.state.squad` and auto-picks the XI.
+/// Loads the deterministic 22-player sample squad and auto-picks the XI of a loaded tactic.
 pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
     let ps = make_sample_squad();
