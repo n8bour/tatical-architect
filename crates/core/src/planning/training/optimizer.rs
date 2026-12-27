@@ -60,12 +60,13 @@ pub(super) fn build_week_grid(
     let bond = if cohesion_needed { 400 } else { 300 };
 
     match mode {
-        // Pre-Season: high physical foundation (304/303) paired with Recovery (301),
-        // Tactical Shape (top(0..3)), Ball Work (200..203), Team Bonding (400), and Rest (300).
+        // Pre-Season: two Conditioning sessions (303) and no Heavy Conditioning. In Troodon's youth
+        // study (FM-Arena) physical growth levelled off around two a week. The rest is Tactical
+        // Shape, Ball Work, Team Bonding, Recovery and Rest.
         ScheduleMode::PreSeason => [
-            [304, top(0), 301],
+            [303, top(0), 301],
             [top(1), 203, 300],
-            [303, top(2), 200],
+            [top(2), 200, 300],
             [top(3), 201, 301],
             [303, 202, bond],
             [top(0), 101, 300],

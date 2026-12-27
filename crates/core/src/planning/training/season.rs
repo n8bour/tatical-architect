@@ -10,7 +10,7 @@ use std::collections::HashSet;
 /// One week of Freedom78's season blueprint (FMPortugal, 44 `.fmf` schedules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freedom78Week {
-    /// `Preseason W1..W4`.
+    /// `Preseason W3` or `Preseason W4`.
     Preseason(u8),
     /// `<phase> <theme 1..4> - <theme name> - <variant>`.
     Cycle {
@@ -21,7 +21,10 @@ pub enum Freedom78Week {
 }
 
 /// Pick the Freedom78 schedule for a week.
-/// - Preseason weeks run W1→W4 in order; a preseason longer than 4 weeks stays on W4.
+/// - Preseason: W3 with two or more friendlies, W4 otherwise. W1 and W2 are never picked. W2 is 16
+///   conditioning and 5 recovery sessions (read live on 27.2.1); W1 is physical work only per its
+///   author's guide (FM Scout). FM27's session impact bars show conditioning lowering happiness and
+///   condition and raising injury risk (FMPortugal pre-season guide, 26 Dec 2026).
 /// - Season phase:
 ///   - European-calendar leagues (opener in Jun–Oct, or unknown): Development (Jun–Nov),
 ///     Consolidation (Dec–Feb), Season Run-In (Mar–May).
@@ -33,12 +36,11 @@ pub enum Freedom78Week {
 pub fn freedom78_week(
     week_days: i64,
     preseason: bool,
-    preseason_idx: usize,
     first_comp_monday: Option<i64>,
     fixture_count: usize,
 ) -> Freedom78Week {
     if preseason {
-        return Freedom78Week::Preseason(preseason_idx.min(3) as u8 + 1);
+        return Freedom78Week::Preseason(if fixture_count >= 2 { 3 } else { 4 });
     }
     let phase = match first_comp_monday.map(|d| days_to_ymd(d).1) {
         Some(m @ (1..=5 | 11..=12)) => {
@@ -605,7 +607,6 @@ pub fn plan_season_schedules(
         .map(|&(d, _)| d)
         .min();
     let first_comp_monday = first_comp_days.map(|d| d - weekday_mon0_from_days(d) as i64);
-    let mut preseason_idx = 0_usize;
 
     let mut weeks = Vec::new();
     let mut w_days = start_mon_days;
@@ -650,16 +651,12 @@ pub fn plan_season_schedules(
                 let week = freedom78_week(
                     w_days,
                     is_preseason,
-                    preseason_idx,
                     first_comp_monday,
                     week_fixtures.len(),
                 );
                 find_freedom78_template(templates, week)
             })
             .flatten();
-        if is_preseason {
-            preseason_idx += 1;
-        }
         let (chosen, is_overridden) = match override_tpl.or(blueprint_tpl) {
             Some(tpl) => (Some(tpl), override_tpl.is_some()),
             None => {
