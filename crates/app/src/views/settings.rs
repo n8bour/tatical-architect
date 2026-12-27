@@ -801,8 +801,8 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(lang.pick(
-                            "No motor FM27, Velocidade e Aceleração pesam mais; o modo Motor FM27 aplica esses pesos às pontuações de papel e escolhe a tática gerada e o XI automático por pontos estimados por época.",
-                            "Pace and Acceleration weigh more in FM27's engine; the FM27 match engine mode applies those weights to role scores, and picks the generated tactic and Auto XI by estimated points a season.",
+                            "No motor FM27, Velocidade e Aceleração pesam mais; o modo Motor FM27 aplica esses pesos às pontuações de papel e escolhe o XI das táticas testadas e o XI automático por pontos estimados por época.",
+                            "Pace and Acceleration weigh more in FM27's engine; the FM27 match engine mode applies those weights to role scores, and picks the XI of tested tactics and Auto XI by estimated points a season.",
                         )),
                 )
                 .child(

@@ -249,6 +249,9 @@ pub struct GeneratorConfig {
     /// Optional league benchmark & relative squad strength from the `.fm` save.
     #[serde(default)]
     pub league: Option<LeagueContext>,
+    /// The tactic in use, to count what a switch makes the squad relearn.
+    #[serde(default)]
+    pub current: Option<Tactic>,
 }
 
 impl Default for GeneratorConfig {
@@ -264,6 +267,7 @@ impl Default for GeneratorConfig {
             fit_mode: FitMode::Pure,
             weak_foot_flanks: true,
             league: None,
+            current: None,
         }
     }
 }
@@ -758,6 +762,7 @@ impl ScoutPlayer {
             nat_pos,
             stats: None,
             traits: Vec::new(),
+            sharpness: None,
         }
     }
 }

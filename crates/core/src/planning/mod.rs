@@ -16,6 +16,7 @@ pub mod sell_peak;
 pub mod scouting;
 pub mod signings;
 pub mod snapshots;
+mod tested_xi;
 pub mod training;
 
 pub use gameplans::{game_intent, game_plan, scenario_meta};
@@ -24,6 +25,7 @@ pub use generator::{
     generate_tactic, pair_cost, tactic_change_note, weak_spots, FormationPair,
 };
 mod far_post;
+pub use tested_xi::short_of_sharpness;
 pub use instructions::{generate_tis, generate_tis_with_league, GeneratedTis};
 pub use league::{compute_league_context, parse_save_league};
 pub use moneyball::{moneyball_profile, ArchetypeBadge, MoneyballProfile, MoneyballSlice, MIN_SAMPLE_MINS};

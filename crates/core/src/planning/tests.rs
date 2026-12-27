@@ -366,46 +366,6 @@
         }
     }
 
-    #[test]
-    fn match_engine_mode_keeps_a_weak_star_in_the_xi() {
-        let mut ps = parse_squad(&fixture("squad_en.csv"), Lang::En).players;
-        let star = ps.iter_mut().rfind(|p| !p.is_only_gk()).unwrap();
-        star.a.values_mut().for_each(|v| *v = (*v - 3.0).max(1.0));
-        let star = star.id.clone();
-        let cfg = GeneratorConfig {
-            fit_mode: FitMode::Me,
-            star: Some(star.clone()),
-            ..GeneratorConfig::default()
-        };
-        let t = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap().main.tactic;
-        assert!(t.slots.iter().any(|s| s.pid.as_ref() == Some(&star)));
-    }
-
-    #[test]
-    fn match_engine_mode_fields_close_to_the_best_xi_for_its_shape() {
-        use crate::engine::season_points::slot_points;
-
-        for f in ["squad_en.csv", "squad_de.csv"] {
-            let ps = parse_squad(&fixture(f), Lang::En).players;
-            let cfg = GeneratorConfig { fit_mode: FitMode::Me, ..GeneratorConfig::default() };
-            let mut t = generate_tactic(&ps, &cfg, Lang::En, |_| {}).unwrap().main.tactic;
-            let points = |t: &crate::types::Tactic| -> f32 {
-                let slot = |form: &str, code: &str| crate::data::slot_info(form, code).unwrap();
-                t.slots
-                    .iter()
-                    .map(|s| {
-                        let p = ps.iter().find(|p| Some(&p.id) == s.pid.as_ref()).unwrap();
-                        slot_points(p, &slot(&t.ip_form, &s.ip_code), &slot(&t.oop_form, &s.oop_code))
-                    })
-                    .sum()
-            };
-            let generated = points(&t);
-            crate::engine::auto_pick_xi(&mut t, &ps, FitMode::Me);
-            let auto = points(&t);
-            assert!((generated - auto).abs() < 3.0, "{f}: generated {generated}, Auto XI {auto}");
-        }
-    }
-
     // Team judgement: with no striker in the squad the generator must still field box attackers,
     // not a tactic that only looks good slot by slot.
     #[test]

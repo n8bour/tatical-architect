@@ -8,8 +8,9 @@
 //! Links are in `data::sources`.
 
 use crate::data::ti_by_key;
-use crate::types::PosGroup;
-use std::collections::BTreeMap;
+use crate::data::tested_tactics::matching_tested_tactic;
+use crate::engine::scoring::complexity_of;
+use crate::types::{Lang, PosGroup, Tactic};
 
 /// `(in possession, out of possession)` shapes of the leading tactics. The in-possession shapes are
 /// only used with these partners: on their own they would defend with two or three at the back.
@@ -47,26 +48,6 @@ pub const fn tested_ip_roles(group: PosGroup) -> &'static [&'static str] {
     }
 }
 
-/// In-possession roles of the leading metaFM tactics (role guides, 27 Dec 2026; 129 tactics), used
-/// by the generator in match-engine mode. Deep-Lying Playmaker, False Nine, Deep-Lying Forward,
-/// Poacher and Target Forward appear in none of the top 100. `wide_cb` is an outer centre-back of
-/// a back three.
-pub const fn leading_ip_roles(group: PosGroup, wide_cb: bool) -> &'static [&'static str] {
-    match group {
-        PosGroup::Gk => &["gk_ip", "bpgk"],
-        PosGroup::Dc if wide_cb => &["ocb", "bpcb"],
-        PosGroup::Dc => &["bpcb"],
-        PosGroup::DLr => &["pwb"],
-        PosGroup::WbLr => &["pwb", "awb"],
-        PosGroup::Dm => &["dm_ip"],
-        PosGroup::Mc => &["cm_ip", "chm", "am_ip"],
-        PosGroup::MLr => &["w_ip"],
-        PosGroup::Amc => &["am_ip", "ss", "chm"],
-        PosGroup::AmLr => &["if_ip", "w_ip"],
-        PosGroup::St => &["cf_ip", "chf"],
-    }
-}
-
 /// One team instruction of the leading tactics: option index in `TEAM_INSTRUCTIONS` and why.
 pub struct TestedTi {
     pub key: &'static str,
@@ -86,7 +67,11 @@ pub fn costs_points(key: &str, opt: usize) -> bool {
 /// Complexity spent on tested settings. metaFM's tactic pages show an in-game team complexity of 43
 /// to 59 out of 100 for the leaders, which use nearly all of them. Inference: a squad can absorb
 /// them, so they do not count against its limit.
-pub fn tested_complexity(ti: &BTreeMap<String, usize>) -> f32 {
+pub fn tested_complexity(t: &Tactic) -> f32 {
+    if matching_tested_tactic(t).is_some() {
+        return complexity_of(t, Lang::En).cx;
+    }
+    let ti = &t.ti;
     TESTED_TIS
         .iter()
         .filter(|x| ti.get(x.key) == Some(&x.opt))
@@ -227,8 +212,7 @@ mod tests {
     #[test]
     fn tested_roles_and_instructions_exist() {
         for group in PosGroup::ALL {
-            let leading = [true, false].map(|wide| leading_ip_roles(group, wide)).concat();
-            for id in tested_ip_roles(group).iter().chain(&leading) {
+            for id in tested_ip_roles(group) {
                 let role = role_by_id(id).unwrap_or_else(|| panic!("unknown role {id}"));
                 assert!(
                     role_fits(role, group, Phase::Ip, None, true),
