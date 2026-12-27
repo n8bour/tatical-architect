@@ -397,6 +397,40 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     }
 
     #[test]
+    fn preseason_weeks_hold_two_conditioning_sessions_and_no_heavy_one() {
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
+        let mode = ScheduleMode::PreSeason;
+        let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
+        let free_week: Vec<BridgeCalendarDay> = (9..=15)
+            .map(|d| BridgeCalendarDay {
+                date: format!("2029-07-{d:02}"),
+                day_name: String::new(),
+                is_match_day: false,
+                slots: (0..3)
+                    .map(|slot_idx| BridgeCalendarSlot {
+                        slot_idx,
+                        can_edit: true,
+                        session_id: -5,
+                        session_name: String::new(),
+                        category_id: 0,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let planned: Vec<i32> = plan.week.iter().flat_map(|d| d.sessions).collect();
+        let applied: Vec<i32> = build_calendar_week_edits(&free_week, &plan)
+            .iter()
+            .map(|e| e.new_session_id)
+            .collect();
+        for sessions in [planned, applied] {
+            assert_eq!(sessions.len(), 21);
+            assert_eq!(sessions.iter().filter(|&&s| s == 303).count(), 2);
+            assert!(!sessions.contains(&304));
+        }
+    }
+
+    #[test]
     fn build_calendar_week_edits_respects_match_days_and_non_editable_slots() {
         let (tactic, squad) = test_squad_and_tactic();
         let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
@@ -1036,6 +1070,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         };
         let fixtures = vec![
             fix("2026-07-11", true),
+            fix("2026-07-15", true),
             fix("2026-07-18", true),
             fix("2026-08-08", false), // first competitive match: week of 2026-08-03
             fix("2026-08-12", false),
@@ -1054,9 +1089,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 .unwrap()
         };
 
-        // Five preseason weeks: W1→W4 in order, then W4 again.
-        assert!(name_of("2026-06-29").starts_with("Preseason W1"));
-        assert!(name_of("2026-07-06").starts_with("Preseason W2"));
+        // Preseason: W3 with two friendlies, W4 otherwise, never the fitness-only W1 and W2.
+        assert!(name_of("2026-06-29").starts_with("Preseason W4"));
+        assert!(name_of("2026-07-06").starts_with("Preseason W4"));
         assert!(name_of("2026-07-13").starts_with("Preseason W3"));
         assert!(name_of("2026-07-20").starts_with("Preseason W4"));
         assert!(name_of("2026-07-27").starts_with("Preseason W4"));
@@ -1136,7 +1171,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     fn calendar_year_freedom78_youth_templates_mentoring_and_dev_advice() {
         // Calendar-year league (e.g. Brazil/MLS): opener 2026-02-02
         let opener = ymd_to_days(2026, 2, 2);
-        let phase_of = |w_off: i64| match freedom78_week(opener + w_off * 7, false, 0, Some(opener), 1) {
+        let phase_of = |w_off: i64| match freedom78_week(opener + w_off * 7, false, Some(opener), 1) {
             Freedom78Week::Cycle { phase, .. } => phase,
             _ => panic!("expected cycle week"),
         };
