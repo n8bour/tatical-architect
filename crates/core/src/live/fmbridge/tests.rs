@@ -3021,6 +3021,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 intensity: TrainingIntensity::Double,
                 reason: String::new(),
                 dev_advice: None,
+                feedback_note: None,
             },
             IndividualTrainingRec {
                 player_id: "p2".into(),
@@ -3038,6 +3039,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 intensity: TrainingIntensity::Automatic,
                 reason: String::new(),
                 dev_advice: None,
+                feedback_note: None,
             },
         ];
 
@@ -3068,14 +3070,36 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     }
 
     #[test]
-    fn read_player_focuses_returns_current_ids_and_leaves_out_untrainable_players() {
-        let focus_rec = |id: i32| {
+    fn read_player_training_returns_complaints_and_leaves_out_untrainable_players() {
+        let current = |key: i64, id: i32| {
             dyn_ref(vec![dyn_entry(
-                FmbIds::PT_KEY_FOCUS_CUR,
+                key,
                 "SI.Bindable.DynamicReference",
                 dyn_ref(vec![dyn_num(FmbIds::KEY_NUMBER, id)]),
             )])
         };
+        let happiness = |texts: &[&str]| {
+            let list: Vec<Value> = texts.iter().map(|t| json!(["System.String", t])).collect();
+            json!({"type": "SI.Bindable.DynamicReference",
+                   "entries": [[FmbIds::KEY_HAPPINESS_NEGATIVES, "List", list]]})
+        };
+        let reply = |focus: i32, oop: i32, happy: String| {
+            let (focus, oop) = (
+                current(FmbIds::PT_KEY_FOCUS_CUR, focus),
+                current(FmbIds::PT_KEY_OOP_CUR, oop),
+            );
+            format!("{focus}\x1e{oop}\x1e{happy}")
+        };
+        let week = json!({"type": "SI.Bindable.DynamicReference",
+            "entries": [[FmbIds::CAL_WEEK_KEY_START_DATE, "FM.GamePlugin.GameDate", "2029-04-30"]]});
+        let weeks = json!([["SI.Bindable.DynamicReference", week]]);
+        // Texts as FM27 27.2.1 returns them.
+        let unhappy = happiness(&[
+            "Unhappy with training overall",
+            "Feels the individual Out of Possession training he has been assigned to work on is not going to produce any more results",
+            "Had felt the individual training he had been assigned was not going to produce any more results",
+        ])
+        .to_string();
         let persons = json!([
             ["FM.UI.PersonReference", person_ref(501)],
             ["FM.UI.PersonReference", person_ref(502)],
@@ -3085,8 +3109,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             "OK session=1 FM.UI.TeamTrainingReference=1348620377=10;1416914273=20",
             &format!("OK {persons}"),
             "OK 1001\x1e1002\x1e1003",
-            // 1002 has no focus set; 1003 is out on loan (FM reports -2).
-            &format!("OK {}\x1e{}\x1e{}", focus_rec(29), focus_rec(-1), focus_rec(-2)),
+            // 1002 has no focus set and no readable happiness; 1003 is out on loan (FM reports -2).
+            &format!(
+                "OK {}\x1e{}\x1e{}",
+                reply(9, 4, unhappy),
+                reply(-1, 50, "null".into()),
+                reply(-2, 50, "null".into())
+            ),
+            &format!("OK {weeks}"),
         ]);
         let mut client = FmbClient::new(mock, Lang::En);
         let player = |id: &str, uid: &str| Player {
@@ -3101,8 +3131,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             player("p4", "9999"),
         ];
 
-        let live = client.read_player_focuses(&squad).unwrap();
-        assert_eq!(live, HashMap::from([("p1".to_string(), 29), ("p2".to_string(), -1)]));
+        let live = client.read_player_training(&squad).unwrap();
+        assert_eq!(live.day, Some(crate::planning::training::ymd_to_days(2029, 4, 30)));
+        let training = |focus_id, oop_id, complaints| LivePlayerTraining {
+            focus_id,
+            oop_id: Some(oop_id),
+            complaints,
+        };
+        let oop_only = Some([TrainingComplaint::OopRole].into());
+        assert_eq!(
+            live.players,
+            HashMap::from([
+                ("p1".to_string(), training(9, 4, oop_only)),
+                ("p2".to_string(), training(-1, 50, None)),
+            ])
+        );
     }
 
     #[test]
@@ -3160,6 +3203,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
             intensity: TrainingIntensity::Double,
             reason: String::new(),
             dev_advice: None,
+            feedback_note: None,
         }];
 
         let summary = client

@@ -13,7 +13,7 @@ use ta_core::data::{l, t_name};
 use ta_core::types::{
     BridgeCoachAssignments,
     BridgeTrainingApplySummary, CoachAssignmentPlan,
-    LiveTacticalEffectiveness, Mentality,
+    LivePlayerTraining, LiveTacticalEffectiveness, LiveTraining, Mentality,
     ScheduleMode, Tactic, TrainingTeam,
 };
 
@@ -33,10 +33,10 @@ use season::*;
 pub struct TrainingViewState {
     pub mode: ScheduleMode,
     pub full_squad: bool, // false = XI only, true = Full squad
-    /// Show (and apply) only players whose focus in FM differs from the recommended one.
+    /// Show (and apply) only players whose training in FM differs from the recommended one.
     pub focus_changes_only: bool,
-    /// Additional Focus FM holds per player id, read with the squad. Empty until then.
-    pub live_focus: HashMap<String, i32>,
+    /// Individual training FM holds per player id, read with the squad. Empty until then.
+    pub live_training: HashMap<String, LivePlayerTraining>,
     pub bridge_running: bool,
     pub season_auto_scanned: bool,
     pub season_status_is_err: bool,
@@ -94,6 +94,13 @@ impl Default for FriendlySettings {
 
 
 
+/// Shows a fresh FM read and learns from the complaints in it.
+pub(crate) fn take_live_training(app: &mut ArchitectApp, live: LiveTraining) {
+    app.state.training_feedback.learn(&app.state.squad, &live);
+    app.state.persist();
+    app.training_ui.live_training = live.players;
+}
+
 /// Renders the Training view wired directly to `audit_tactic` & `optimize_training`.
 pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
     if !app.training_ui.season_auto_scanned
@@ -118,6 +125,7 @@ pub fn render_training(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) -
         fit_mode,
         app.state.league_ctx.as_ref(),
         app.training_ui.live_te_for(tactic),
+        &app.state.training_feedback,
         lang,
     );
 

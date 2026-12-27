@@ -11,7 +11,7 @@ use ta_core::planning::{optimize_coach_assignments, suggest_friendly_days};
 use ta_core::types::{
     BridgeSeasonApplySummary, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang,
     RestConditionRule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
-    TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
+    LivePlayerTraining, TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
 };
 
 /// Training commands: read ones need no flag; write commands require `--yes`.
@@ -571,12 +571,23 @@ fn coaches_optimize(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
+fn complaints_text(training: &LivePlayerTraining) -> String {
+    match &training.complaints {
+        Some(c) if c.is_empty() => String::new(),
+        Some(c) => format!("· complains about {c:?}"),
+        None => "· happiness unavailable".to_string(),
+    }
+}
+
 fn focuses(ctx: &mut Ctx) -> Result<()> {
     let squad = ctx.fmb.read_squad(|_| {})?;
-    let live = ctx.fmb.read_player_focuses(&squad.players)?;
+    let live = ctx.fmb.read_player_training(&squad.players)?;
     for p in &squad.players {
-        let current = match live.get(&p.id) {
-            Some(&id) => format!("{id} {}", additional_focus(id).map_or("?", |f| f.en)),
+        let current = match live.players.get(&p.id) {
+            Some(t) => {
+                let focus = additional_focus(t.focus_id).map_or("?", |f| f.en);
+                format!("{} {focus} {}", t.focus_id, complaints_text(t))
+            }
             None => "unavailable".to_string(),
         };
         println!("  {:<28} age {:<3} {current}", p.name, p.age.unwrap_or(0.0));

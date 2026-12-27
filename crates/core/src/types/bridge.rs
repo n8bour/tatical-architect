@@ -1,6 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use thiserror::Error;
 
 // ============================================================================
@@ -288,6 +288,56 @@ pub struct CalendarSlotEdit {
     pub slot_idx: i32,
     pub current_session_id: i32,
     pub new_session_id: i32,
+}
+
+/// A training complaint FM shows under a player's Happiness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrainingComplaint {
+    /// The individual training is "not beneficial" or "not going to produce any more results".
+    Focus,
+    /// The same, for the out-of-possession role.
+    OopRole,
+    /// Too much extra (individual) training.
+    ExtraLoad,
+    /// Too much fitness training in the team schedule.
+    FitnessLoad,
+}
+
+impl TrainingComplaint {
+    /// Recognises FM's English texts (verified on 27.2.1). Past complaints ("Had felt…") and other
+    /// languages give `None`.
+    pub fn from_fm_text(text: &str) -> Option<Self> {
+        const TEXTS: [(&str, TrainingComplaint); 4] = [
+            ("Feels the individual Out of Possession training", TrainingComplaint::OopRole),
+            ("Feels the individual training", TrainingComplaint::Focus),
+            ("Unhappy with the high amount of extra training", TrainingComplaint::ExtraLoad),
+            ("Unhappy with the high volume of fitness training", TrainingComplaint::FitnessLoad),
+        ];
+        TEXTS
+            .into_iter()
+            .find(|(start, _)| text.starts_with(start))
+            .map(|(_, complaint)| complaint)
+    }
+}
+
+/// One player's individual training as FM holds it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LivePlayerTraining {
+    /// Additional Focus id (`-1` = None).
+    pub focus_id: i32,
+    /// Out-of-possession role training id (`50` = None).
+    pub oop_id: Option<i32>,
+    /// `None` when FM did not return the player's training happiness.
+    pub complaints: Option<BTreeSet<TrainingComplaint>>,
+}
+
+/// The squad's individual training as FM holds it now, by player id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveTraining {
+    /// Start of the current game week, in days (`ymd_to_days`); `None` when FM did not return it.
+    pub day: Option<i64>,
+    pub players: HashMap<String, LivePlayerTraining>,
 }
 
 /// Summary of applying one training section through the FM27 bridge.

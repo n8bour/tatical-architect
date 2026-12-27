@@ -245,7 +245,7 @@ pub fn render_team_squad(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.squad.clear();
                                 this.training_ui.live_te = None;
-                                this.training_ui.live_focus.clear();
+                                this.training_ui.live_training.clear();
                                 this.state.squad_source.clear();
                                 this.state.my_club.clear();
                                 for s in &mut this.state.tactic.slots {

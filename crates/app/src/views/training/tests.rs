@@ -76,10 +76,15 @@
         let xi = individual_scope(&plan, false, false, &unread).visible;
         let all = individual_scope(&plan, true, false, &unread).visible;
 
-        // Changes only: a followed focus and an unread player drop out, an outdated one stays.
+        // Changes only: followed training and an unread player drop out, an outdated role stays.
+        let live = |focus_id, oop_id| ta_core::types::LivePlayerTraining {
+            focus_id,
+            oop_id: Some(oop_id),
+            complaints: None,
+        };
         let live = std::collections::HashMap::from([
-            (xi[0].player_id.clone(), xi[0].focus_id),
-            (xi[1].player_id.clone(), -1),
+            (xi[0].player_id.clone(), live(xi[0].focus_id, xi[0].oop_training_id)),
+            (xi[1].player_id.clone(), live(xi[1].focus_id, 50)),
         ]);
         let changed = individual_scope(&plan, true, true, &live);
         assert_eq!(changed.to_change, 1);

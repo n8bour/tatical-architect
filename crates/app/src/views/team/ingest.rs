@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::training::take_live_training;
 use crate::state::{BackendBridgeTransport, ToastKind};
 use crate::ArchitectApp;
 
@@ -93,7 +94,7 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
             .spawn(async move {
                 let mut client = BackendBridgeTransport::client(lang);
                 let squad_res = client.read_squad(|_| {}).map(|r| {
-                    let focuses = client.read_player_focuses(&r.players);
+                    let focuses = client.read_player_training(&r.players);
                     (r, focuses)
                 });
                 let person_ids = client.person_id_cache().clone();
@@ -142,7 +143,7 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                     };
                     let kind = match focuses {
                         Ok(live) => {
-                            this.training_ui.live_focus = live;
+                            take_live_training(this, live);
                             ToastKind::Success
                         }
                         Err(err) => {
@@ -308,7 +309,7 @@ pub(crate) fn load_sample_squad(app: &mut ArchitectApp, cx: &mut Context<Archite
     let ps = make_sample_squad();
     app.state.squad = ps;
     app.training_ui.live_te = None;
-    app.training_ui.live_focus.clear();
+    app.training_ui.live_training.clear();
     app.state.squad_source = l(lang, "exemplo (fictício)", "sample (fictional)").to_string();
     app.state.my_club.clear();
     auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
