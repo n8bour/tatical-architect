@@ -218,6 +218,9 @@ pub struct LeagueContext {
     pub league_stamina: f32,
     pub league_gk_shot: f32,
     pub league_def: f32,
+    /// `engine::season_points::attribute_points` of an average league starter, by `PosGroup` index.
+    #[serde(default)]
+    pub starter_points: Option<[f32; PosGroup::COUNT]>,
 }
 
 impl LeagueContext {
@@ -283,6 +286,10 @@ pub struct GeneratedCandidate {
     pub syn: u8,
     pub total: u8,
     pub score_v: f64,
+    /// Estimated league points a season this XI is worth over an average league XI in the same
+    /// shape. Only in the match-engine role fit.
+    #[serde(default)]
+    pub xi_points: Option<f64>,
     pub reasons: BTreeMap<String, String>,
     /// Localised reasons for each applied player instruction, keyed by `slot.ip_code`.
     #[serde(default)]

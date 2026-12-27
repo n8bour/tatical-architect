@@ -1584,6 +1584,7 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
             league_stamina: 12.8,
             league_gk_shot: 12.5,
             league_def: 12.5,
+            starter_points: None,
         };
         check(&format!("lg:{tag}:src"), lg.source.label(Lang::En));
         check(&format!("lg:{tag}:str"), lg.strength.label(Lang::En));

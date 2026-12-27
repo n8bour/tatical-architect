@@ -661,7 +661,18 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                                     lang.pick("diag.", "diag"),
                                     c.audit.overall
                                 )),
-                        ),
+                        )
+                        .when_some(c.xi_points, |d, pts| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(match lang {
+                                        Lang::Pt => format!("XI: {pts:+.0} pts/época vs. média da liga (estimativa)"),
+                                        Lang::En => format!("XI: {pts:+.0} pts/season vs league average (estimate)"),
+                                    }),
+                            )
+                        }),
                 )
                 .child(score_ring(c.total, 44.0, cx)),
         );

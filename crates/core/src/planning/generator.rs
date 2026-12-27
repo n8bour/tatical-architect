@@ -1,26 +1,30 @@
 //! Tactic generator: evaluates all valid IP×OOP formation pairs, runs 2-pass
 //! coordinate descent alternating Hungarian XI assignment with greedy per-slot
-//! IP role search (cohesion-first 36% fit / 34% synergy / 30% audit balance),
+//! IP role search (cohesion-first 36% fit / 34% synergy / 30% audit balance, or estimated season
+//! points in match-engine mode, see `engine::season_points`),
 //! defends with each position's plain role, favours tested roles and shapes (`data::tested`),
 //! and adds instructions (`instructions`), depth chart and weak-spot report.
 
 use super::instructions::{assign_pis, avg_of_player, generate_tis_with_league, GeneratedTis};
 use crate::data::roles::{role_index, ROLES};
-use crate::data::tested::{is_tested_shape, tested_ip_roles, TESTED_SHAPES};
+use crate::data::tested::{is_tested_shape, leading_ip_roles, tested_ip_roles, TESTED_SHAPES};
 use crate::data::{
-    default_role, l, role_by_id, roles_for, slot_info, ti_val, valid_role, FORMATIONS,
-    TRAINING_AREAS,
+    default_role, formation_slots, l, role_by_id, roles_for, slot_info, ti_val, valid_role,
+    FORMATIONS, TRAINING_AREAS,
 };
 use crate::engine::audit::{
     audit_tactic_with_league, shape_gap, slow_cb_threshold, SHAPE_GAP_COUNTER_PRESS_MAX,
 };
 use crate::engine::hungarian::{hungarian, match_formations, new_tactic};
+use crate::engine::season_points::{
+    attribute_points, combined_loss, position_loss, role_fit_points, typical_points,
+};
 use crate::engine::scoring::{foot_factor, role_score, slot_pos_factor, slot_score, FitMode};
 use crate::engine::synergy::synergy_report;
 use crate::types::{
     Attr, AttrLookup, AuditCat, AuditReport, BenchCandidate, DepthSlot, Expectation, GenProgress,
     GeneratedCandidate, GeneratorConfig, GeneratorResult, Lang, LeagueContext, Mentality, Phase,
-    PlanStyle, Player, PosGroup, RelativeStrength, Role, RoleTag, Severity, SlotMeta,
+    PlanStyle, Player, PosGroup, RelativeStrength, Role, RoleTag, Severity, Side, SlotMeta,
     SynergyLink, SynergyLinkType, SynergyReport, Tactic, WeakSpot,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -138,19 +142,47 @@ const TESTED_ROLE_BONUS: f64 = 2.0;
 /// Final-score tie-breaker for a tested pair of shapes: small enough that squad fit stays first.
 const TESTED_SHAPE_BONUS: f64 = 1.5;
 
-fn role_bonus(role: &Role, group: PosGroup) -> f64 {
-    if tested_ip_roles(group).contains(&role.id) {
-        TESTED_ROLE_BONUS
+/// Match-engine mode counts in league points a season. App estimates, as the tests give no value
+/// for a role or a shape on its own: a role of the leading tactics is worth one point, and a tested
+/// shape three, about a sixth of the gap between tested and conventional shapes on metaFM, whose
+/// tactics differ in more than their shape.
+const LEADING_ROLE_POINTS: f64 = 1.0;
+const TESTED_SHAPE_POINTS: f64 = 3.0;
+/// Same discount on the gap between one striker (1.92 points a game) and three (2.18).
+const LONE_STRIKER_POINTS: f64 = -1.5;
+/// Points a prioritised young player may cost the XI.
+const YOUTH_POINTS: f64 = 3.0;
+/// Season points per point of synergy, balance and team penalty. These are this app's own rules,
+/// not test results, so they can move a tactic by a few points at most.
+const TEAM_RULES_POINTS: f64 = 0.15;
+/// Keeps the player the tactic is built around in the XI, below average or not.
+const STAR_POINTS: f64 = 15.0;
+
+fn role_bonus(role: &Role, slot: &SlotMeta, mode: FitMode) -> f64 {
+    let (roles, bonus) = match mode {
+        FitMode::Pure => (tested_ip_roles(slot.group), TESTED_ROLE_BONUS),
+        FitMode::Me => (leading_ip_roles(slot.group, slot.wide_cb), LEADING_ROLE_POINTS),
+    };
+    if roles.contains(&role.id) {
+        bonus
     } else {
         0.0
     }
 }
 
-fn shape_bonus(ip_form: &str, oop_form: &str) -> f64 {
-    if is_tested_shape(ip_form, oop_form) {
-        TESTED_SHAPE_BONUS
-    } else {
-        0.0
+fn shape_bonus(ip_form: &str, oop_form: &str, mode: FitMode) -> f64 {
+    let strikers = || {
+        let slots = formation_slots(ip_form).into_iter().flatten();
+        slots
+            .filter_map(|s| slot_info(ip_form, s.code))
+            .filter(|m| m.group == PosGroup::St)
+            .count()
+    };
+    match mode {
+        FitMode::Pure if is_tested_shape(ip_form, oop_form) => TESTED_SHAPE_BONUS,
+        FitMode::Me if is_tested_shape(ip_form, oop_form) => TESTED_SHAPE_POINTS,
+        FitMode::Me if strikers() < 2 => LONE_STRIKER_POINTS,
+        _ => 0.0,
     }
 }
 
@@ -162,6 +194,59 @@ struct Eval {
     bal: f64,
     syn: f64,
     pen: f64,
+    /// Match-engine mode only.
+    points: Option<PointsEval>,
+}
+
+/// A candidate in season points, without the user's youth and star preferences.
+#[derive(Clone, Copy)]
+struct PointsEval {
+    /// The XI over an average one.
+    xi: f64,
+    /// `xi` with the role bonuses and the app's team rules.
+    tactic: f64,
+}
+
+impl PointsEval {
+    /// 0-100 score: 50 is an average XI in a sound tactic. Flattens out instead of hitting the ends.
+    fn total(self, shape: f64) -> f64 {
+        const SPREAD: f64 = 60.0;
+        50.0 + 50.0 * ((self.tactic + shape) / SPREAD).tanh()
+    }
+}
+
+/// Every player's season points by position group, and what each position costs him.
+struct PointTable {
+    attributes: Vec<[f32; PosGroup::COUNT]>,
+    losses: Vec<[[f32; 3]; PosGroup::COUNT]>,
+    /// An average league starter by position group.
+    starter: [f32; PosGroup::COUNT],
+}
+
+impl PointTable {
+    fn new(players: &[Player], league: Option<&LeagueContext>) -> Self {
+        let sides = [Side::L, Side::C, Side::R];
+        Self {
+            attributes: players
+                .iter()
+                .map(|p| PosGroup::ALL.map(|g| attribute_points(p, g)))
+                .collect(),
+            losses: players
+                .iter()
+                .map(|p| PosGroup::ALL.map(|g| sides.map(|s| position_loss(p, g, s))))
+                .collect(),
+            starter: league
+                .and_then(|l| l.starter_points)
+                .unwrap_or_else(|| PosGroup::ALL.map(typical_points)),
+        }
+    }
+
+    /// Season points of a player in a slot, over an average league starter there.
+    fn over_average(&self, pi: usize, a: &SlotMeta, b: &SlotMeta) -> f64 {
+        let lost = |s: &SlotMeta| self.losses[pi][s.group as usize][s.side as usize];
+        let g = a.group as usize;
+        (self.attributes[pi][g] - combined_loss(lost(a), lost(b)) - self.starter[g]) as f64
+    }
 }
 
 /// Memoized player × role scorer for fast inner-loop coordinate descent.
@@ -170,15 +255,23 @@ struct Scorer<'a> {
     fit_mode: FitMode,
     foot: bool,
     cache: Vec<f64>,
+    /// Match-engine mode picks by season points.
+    points: Option<PointTable>,
 }
 
 impl<'a> Scorer<'a> {
-    fn new(players: &'a [Player], fit_mode: FitMode, foot: bool) -> Self {
+    fn new(
+        players: &'a [Player],
+        fit_mode: FitMode,
+        foot: bool,
+        league: Option<&LeagueContext>,
+    ) -> Self {
         Self {
             players,
             fit_mode,
             foot,
             cache: vec![f64::NAN; players.len() * ROLES.len() * PosGroup::COUNT],
+            points: (fit_mode == FitMode::Me).then(|| PointTable::new(players, league)),
         }
     }
 
@@ -223,6 +316,45 @@ impl<'a> Scorer<'a> {
         base * pf * self.ff(pi, a, ri)
     }
 
+    /// What the generator maximises for a player in a slot: role fit, or season points in
+    /// match-engine mode.
+    fn value(
+        &mut self,
+        pi: usize,
+        a: &SlotMeta,
+        b: &SlotMeta,
+        ri: &'static Role,
+        ro: &'static Role,
+    ) -> f64 {
+        if self.points.is_none() {
+            return self.fit(pi, a, b, ri, ro);
+        }
+        self.best_value(pi, a, b, &[ri], Some(ro))
+    }
+
+    /// Estimate of `value` in the player's best role for the slot.
+    fn best_value(
+        &mut self,
+        pi: usize,
+        a: &SlotMeta,
+        b: &SlotMeta,
+        ip_roles: &[&'static Role],
+        ro: Option<&'static Role>,
+    ) -> f64 {
+        let ip = ip_roles
+            .iter()
+            .map(|r| self.rs(pi, r, a.group) * self.ff(pi, a, r))
+            .fold(0.0f64, f64::max);
+        let oop = ro.map_or(0.0, |r| self.rs(pi, r, b.group));
+        let role_fit = ip * 0.55 + oop * 0.45;
+        match &self.points {
+            Some(t) => t.over_average(pi, a, b) + role_fit_points(role_fit as f32) as f64,
+            None => {
+                let p = &self.players[pi];
+                role_fit * slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64
+            }
+        }
+    }
 }
 
 /// Whether a player belongs to a different club (loaned out from `my_club`, or owned/playing
@@ -679,12 +811,16 @@ pub fn generate_tactic(
         .to_string(),
     });
 
-    let mut scorer = Scorer::new(players, cfg.fit_mode, cfg.weak_foot_flanks);
+    let mut scorer = Scorer::new(players, cfg.fit_mode, cfg.weak_foot_flanks, league);
     let bonus = |p: &Player| -> f64 {
-        if youth.contains(p.id.as_str()) {
-            6.0
-        } else {
-            0.0
+        let young = youth.contains(p.id.as_str());
+        let is_star = star == Some(p.id.as_str());
+        match cfg.fit_mode {
+            FitMode::Pure if young => 6.0,
+            FitMode::Pure => 0.0,
+            FitMode::Me => {
+                f64::from(young) * YOUTH_POINTS + f64::from(is_star) * STAR_POINTS
+            }
         }
     };
     let weight = |p: &Player| -> f64 {
@@ -728,13 +864,7 @@ pub fn generate_tactic(
             let ip_roles = ip_candidates(a);
             let op_role = role_by_id(oop_role_for_style(b.group, cfg.style, oop_dm_count));
             for (pi, p) in players.iter().enumerate() {
-                let bi = ip_roles
-                    .iter()
-                    .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, a, r))
-                    .fold(0.0f64, f64::max);
-                let bo = op_role.map_or(0.0, |r| scorer.rs(pi, r, b.group));
-                let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
-                let bp = (bi * 0.55 + bo * 0.45) * pf;
+                let bp = scorer.best_value(pi, a, b, &ip_roles, op_role);
                 best_table[si][pi] = bp;
                 let must_pen = if must.contains(p.id.as_str()) {
                     1000.0
@@ -754,8 +884,12 @@ pub fn generate_tactic(
                 wsum += w;
             }
         }
+        let shape = match cfg.fit_mode {
+            FitMode::Pure => 0.0,
+            FitMode::Me => shape_bonus(pr.ip, pr.oop, cfg.fit_mode) / n as f64,
+        };
         let qscore = if wsum > 0.0 { sum / wsum } else { 0.0 };
-        quick.push((pr, qscore));
+        quick.push((pr, qscore + shape));
     }
     quick.sort_by(|a, b| b.1.total_cmp(&a.1));
 
@@ -793,7 +927,8 @@ pub fn generate_tactic(
                 } else {
                     0.0
                 };
-                cost[si][pi] = -(scorer.fit(pi, &a, &b, ri, ro) + bonus(p)) * weight(p) - must_pen;
+                let value = scorer.value(pi, &a, &b, ri, ro);
+                cost[si][pi] = -(value + bonus(p)) * weight(p) - must_pen;
             }
         }
         let asg = hungarian(&cost);
@@ -809,6 +944,8 @@ pub fn generate_tactic(
         let mut sum = 0.0f64;
         let mut role_sum = 0.0f64;
         let mut wsum = 0.0f64;
+        let mut value_sum = 0.0f64;
+        let mut xi_points = 0.0f64;
         let mut slot_fits: Vec<f64> = Vec::with_capacity(t.slots.len());
         for s in &t.slots {
             let Some(pid) = s.pid.as_deref() else {
@@ -830,23 +967,41 @@ pub fn generate_tactic(
             let fit = scorer.fit(pi, &a, &b, ri, ro);
             slot_fits.push(fit);
             sum += (fit + bonus(p)) * w;
-            role_sum += role_bonus(ri, a.group) * w;
+            role_sum += role_bonus(ri, &a, cfg.fit_mode) * w;
             wsum += w;
+            if let Some(table) = &scorer.points {
+                xi_points += table.over_average(pi, &a, &b);
+                value_sum += (scorer.value(pi, &a, &b, ri, ro) + bonus(p)) * w;
+            }
         }
         let fit_avg = if wsum > 0.0 { sum / wsum } else { 0.0 };
         let au = audit_tactic_with_league(t, players, cfg.fit_mode, league, lang);
         let bal = au.overall as f64;
         let sr = synergy_report(t, players, lang);
-        let pen = team_penalty(t, players, &sr, &au, &slot_fits, league);
+        // Season points already judge every slot.
+        let in_points = scorer.points.is_some();
+        let judged_fits: &[f64] = if in_points { &[] } else { &slot_fits };
+        let pen = team_penalty(t, players, &sr, &au, judged_fits, league);
         let syn = if w_syn > 0.0 { sr.score as f64 } else { 0.0 };
         let role_avg = if wsum > 0.0 { role_sum / wsum } else { 0.0 };
-        let v = (fit_avg + role_avg) * w_fit + syn * w_syn + bal * w_bal - pen;
+        let points = in_points.then(|| {
+            let short_of_perfect = (100.0 - syn) * w_syn + (100.0 - bal) * w_bal + pen;
+            PointsEval {
+                xi: xi_points,
+                tactic: xi_points + role_sum - short_of_perfect * TEAM_RULES_POINTS,
+            }
+        });
+        let v = match points {
+            Some(p) => value_sum + p.tactic - p.xi,
+            None => (fit_avg + role_avg) * w_fit + syn * w_syn + bal * w_bal - pen,
+        };
         Eval {
             v,
             fit_avg,
             bal,
             syn,
             pen,
+            points,
         }
     };
 
@@ -881,16 +1036,7 @@ pub fn generate_tactic(
                 let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
                 let mut c: Vec<(f64, usize)> = (0..players.len())
                     .filter(|&pi| !in_xi.contains(players[pi].id.as_str()))
-                    .map(|pi| {
-                        let p = &players[pi];
-                        let bi = ip_roles
-                            .iter()
-                            .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, &a, r))
-                            .fold(0.0f64, f64::max);
-                        let bo = op_role.map_or(0.0, |r| scorer.rs(pi, r, b.group));
-                        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
-                        ((bi * 0.55 + bo * 0.45) * pf, pi)
-                    })
+                    .map(|pi| (scorer.best_value(pi, &a, &b, &ip_roles, op_role), pi))
                     .collect();
                 c.sort_by(|x, y| y.0.total_cmp(&x.0));
                 c.into_iter().take(6).map(|(_, pi)| pi).collect()
@@ -1064,6 +1210,7 @@ pub fn generate_tactic(
             syn: e.syn.round() as u8,
             total: 0,
             score_v: e.v,
+            xi_points: None,
             reasons: BTreeMap::new(),
             pi_reasons: BTreeMap::new(),
             ment_why: String::new(),
@@ -1148,22 +1295,31 @@ pub fn generate_tactic(
             }
             if w > 0.0 { s / w } else { 0.0 }
         };
-        r.score_v = e.v;
+        // Without league data the average is a made-up player, so the number would mean little.
+        r.xi_points = e
+            .points
+            .filter(|_| league.is_some_and(|l| l.starter_points.is_some()))
+            .map(|p| p.xi);
         r.fit_avg = real_fit_avg.round() as u8;
         r.balance = e.bal.round() as u8;
         r.audit = audit_tactic_with_league(&r.tactic, players, cfg.fit_mode, league, lang);
         r.synergy = synergy_report(&r.tactic, players, lang);
         r.syn = r.synergy.score;
         r.plan_summary = build_plan_summary(&r.ip_form, &r.oop_form, &r.tactic, &r.synergy, cfg.style, league, lang);
-        let shape = shape_bonus(&r.tactic.ip_form, &r.tactic.oop_form);
-        r.total = (e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen + shape)
-            .round()
-            .clamp(0.0, 100.0) as u8;
+        let shape = shape_bonus(&r.tactic.ip_form, &r.tactic.oop_form, cfg.fit_mode);
+        let total = match e.points {
+            Some(p) => p.total(shape),
+            None => e.fit_avg * rank_fit + e.syn * rank_syn + e.bal * w_bal - e.pen + shape,
+        };
+        r.total = total.round().clamp(0.0, 100.0) as u8;
+        r.score_v = e.v + if e.points.is_some() { shape } else { 0.0 };
     }
     results.sort_by(|a, b| {
-        b.total
-            .cmp(&a.total)
-            .then_with(|| b.score_v.total_cmp(&a.score_v))
+        let by_value = b.score_v.total_cmp(&a.score_v);
+        match cfg.fit_mode {
+            FitMode::Pure => b.total.cmp(&a.total).then(by_value),
+            FitMode::Me => by_value,
+        }
     });
 
     let mut iter = results.into_iter();

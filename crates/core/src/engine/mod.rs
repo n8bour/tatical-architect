@@ -9,6 +9,7 @@ mod own_team;
 pub mod parsers;
 pub mod routines;
 pub mod scoring;
+pub mod season_points;
 pub mod synergy;
 pub mod traits;
 
