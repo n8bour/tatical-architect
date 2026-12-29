@@ -21,7 +21,8 @@ use ta_core::data::{
 };
 use ta_core::engine::{recommend_pis, set_piece_plan, slot_score, training_plan};
 use ta_core::planning::{
-    depth_chart, filter_generator_squad, generate_tactic, tactic_change_note, weak_spots,
+    depth_chart, filter_generator_squad, generate_tactic, short_of_sharpness, tactic_change_note,
+    weak_spots,
 };
 use ta_core::types::{
     Expectation, GeneratorConfig, GeneratorResult, Lang, PlanStyle, Player,
@@ -86,6 +87,7 @@ pub fn spawn_generate_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectA
         cfg.star = None;
     }
     let baseline = app.state.has_tactic().then(|| app.state.tactic.clone());
+    cfg.current = baseline.clone();
     app.state.set_busy(
         lang.pick(
             "A gerar tática ideal para o plantel…",
@@ -661,7 +663,18 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                                     lang.pick("diag.", "diag"),
                                     c.audit.overall
                                 )),
-                        ),
+                        )
+                        .when_some(c.xi_points, |d, pts| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(match lang {
+                                        Lang::Pt => format!("XI: {pts:+.0} pts/época vs. média da liga (estimativa)"),
+                                        Lang::En => format!("XI: {pts:+.0} pts/season vs league average (estimate)"),
+                                    }),
+                            )
+                        }),
                 )
                 .child(score_ring(c.total, 44.0, cx)),
         );
@@ -775,6 +788,26 @@ pub fn render_generator(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
         .baseline
         .as_ref()
         .and_then(|base| tactic_change_note(base, tac, lang));
+    let unfit: Vec<String> = short_of_sharpness(tac, report_squad)
+        .into_iter()
+        .map(|(name, pct)| format!("{name} {pct}%"))
+        .collect();
+    let sharpness_note = (!unfit.is_empty()).then(|| {
+        let label = lang.pick(
+            "Com pouco ritmo de jogo na última leitura do save:",
+            "Short of match sharpness when the save was last read:",
+        );
+        format!("{label} {}.", unfit.join(", "))
+    });
+    let header = header.when_some(sharpness_note, |h, note| {
+        h.child(
+            div()
+                .w_full()
+                .text_xs()
+                .text_color(theme.warning)
+                .child(note),
+        )
+    });
     let header = header.when_some(change_note, |h, note| {
         h.child(
             div()

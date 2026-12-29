@@ -257,6 +257,7 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
         take(&mut p.rf, &old.rf, Option::is_none, false);
         take(&mut p.stats, &old.stats, Option::is_none, false);
         take(&mut p.traits, &old.traits, Vec::is_empty, false);
+        take(&mut p.sharpness, &old.sharpness, Option::is_none, ow);
     }
     matched
 }

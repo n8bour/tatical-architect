@@ -261,6 +261,9 @@ pub struct Player {
     pub stats: Option<PlayerMatchStats>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traits: Vec<String>,
+    /// Match sharpness in percent, as of the last save read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
 }
 
 /// Shared read-only view over player attributes/positions/foot so scoring formulas work

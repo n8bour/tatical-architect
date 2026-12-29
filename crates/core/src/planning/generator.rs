@@ -5,6 +5,7 @@
 //! and adds instructions (`instructions`), depth chart and weak-spot report.
 
 use super::instructions::{assign_pis, avg_of_player, generate_tis_with_league, GeneratedTis};
+use super::tested_xi::{rank_with_tested, PointTable};
 use crate::data::roles::{role_index, ROLES};
 use crate::data::tested::{is_tested_shape, tested_ip_roles, TESTED_SHAPES};
 use crate::data::{
@@ -170,15 +171,34 @@ struct Scorer<'a> {
     fit_mode: FitMode,
     foot: bool,
     cache: Vec<f64>,
+    /// Match-engine mode judges positions by the player's real ratings.
+    points: Option<PointTable>,
 }
 
 impl<'a> Scorer<'a> {
-    fn new(players: &'a [Player], fit_mode: FitMode, foot: bool) -> Self {
+    fn new(
+        players: &'a [Player],
+        fit_mode: FitMode,
+        foot: bool,
+        league: Option<&LeagueContext>,
+    ) -> Self {
         Self {
             players,
             fit_mode,
             foot,
             cache: vec![f64::NAN; players.len() * ROLES.len() * PosGroup::COUNT],
+            points: (fit_mode == FitMode::Me).then(|| PointTable::new(players, league)),
+        }
+    }
+
+    /// Familiarity multiplier for a slot. With real ratings, a season point lost takes 10%.
+    fn position_factor(&self, pi: usize, a: &SlotMeta, b: &SlotMeta) -> f64 {
+        match &self.points {
+            Some(t) => (1.0 - t.loss(pi, a, b) as f64 * 0.1).max(0.1),
+            None => {
+                let sides = ((a.group, a.side), (b.group, b.side));
+                slot_pos_factor(&self.players[pi], sides.0, sides.1) as f64
+            }
         }
     }
 
@@ -217,10 +237,8 @@ impl<'a> Scorer<'a> {
         ri: &'static Role,
         ro: &'static Role,
     ) -> f64 {
-        let p = &self.players[pi];
         let base = self.rs(pi, ri, a.group) * 0.55 + self.rs(pi, ro, b.group) * 0.45;
-        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
-        base * pf * self.ff(pi, a, ri)
+        base * self.position_factor(pi, a, b) * self.ff(pi, a, ri)
     }
 
 }
@@ -588,7 +606,7 @@ fn apply_style(
     }
 }
 
-fn build_plan_summary(
+pub(super) fn build_plan_summary(
     ip_form: &str,
     oop_form: &str,
     t: &Tactic,
@@ -679,7 +697,9 @@ pub fn generate_tactic(
         .to_string(),
     });
 
-    let mut scorer = Scorer::new(players, cfg.fit_mode, cfg.weak_foot_flanks);
+    let mut scorer = Scorer::new(players, cfg.fit_mode, cfg.weak_foot_flanks, league);
+    // Match-engine mode offers the tested shapes only as the complete tactics they were tested in.
+    let whole_tested = cfg.fit_mode == FitMode::Me && cfg.style == PlanStyle::Auto;
     let bonus = |p: &Player| -> f64 {
         if youth.contains(p.id.as_str()) {
             6.0
@@ -702,7 +722,10 @@ pub fn generate_tactic(
 
     // ---------- 1. Fast pre-selection across all formation pairs
     let pairs_all: Vec<FormationPair> = match cfg.style.oop_shapes() {
-        None => formation_pairs(4),
+        None => formation_pairs(4)
+            .into_iter()
+            .filter(|p| !(whole_tested && is_tested_shape(p.ip, p.oop)))
+            .collect(),
         Some(shapes) => formation_pairs(usize::MAX)
             .into_iter()
             .filter(|p| shapes.contains(&p.oop))
@@ -733,7 +756,7 @@ pub fn generate_tactic(
                     .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, a, r))
                     .fold(0.0f64, f64::max);
                 let bo = op_role.map_or(0.0, |r| scorer.rs(pi, r, b.group));
-                let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
+                let pf = scorer.position_factor(pi, a, b);
                 let bp = (bi * 0.55 + bo * 0.45) * pf;
                 best_table[si][pi] = bp;
                 let must_pen = if must.contains(p.id.as_str()) {
@@ -882,13 +905,12 @@ pub fn generate_tactic(
                 let mut c: Vec<(f64, usize)> = (0..players.len())
                     .filter(|&pi| !in_xi.contains(players[pi].id.as_str()))
                     .map(|pi| {
-                        let p = &players[pi];
                         let bi = ip_roles
                             .iter()
                             .map(|r| scorer.rs(pi, r, a.group) * scorer.ff(pi, &a, r))
                             .fold(0.0f64, f64::max);
                         let bo = op_role.map_or(0.0, |r| scorer.rs(pi, r, b.group));
-                        let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side)) as f64;
+                        let pf = scorer.position_factor(pi, &a, &b);
                         ((bi * 0.55 + bo * 0.45) * pf, pi)
                     })
                     .collect();
@@ -1064,6 +1086,7 @@ pub fn generate_tactic(
             syn: e.syn.round() as u8,
             total: 0,
             score_v: e.v,
+            xi_points: None,
             reasons: BTreeMap::new(),
             pi_reasons: BTreeMap::new(),
             ment_why: String::new(),
@@ -1165,6 +1188,10 @@ pub fn generate_tactic(
             .cmp(&a.total)
             .then_with(|| b.score_v.total_cmp(&a.score_v))
     });
+
+    if let Some(table) = scorer.points.as_ref().filter(|_| whole_tested) {
+        results = rank_with_tested(results, table, players, cfg, lang);
+    }
 
     let mut iter = results.into_iter();
     let main = iter.next()?;

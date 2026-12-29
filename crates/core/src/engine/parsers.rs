@@ -91,6 +91,7 @@ fn finance_alias(n: &str) -> Option<&'static str> {
         "transfer value" | "value" | "valor" => Some("value"),
         "expires" | "contract expiry" | "contract end" | "contrato" => Some("end"),
         "agreed playing time" | "squad status" | "estatuto" => Some("status"),
+        "raw match sharpness" => Some("sharpness"),
         _ => None,
     }
 }
@@ -900,6 +901,8 @@ pub fn parse_squad(text: &str, lang: Lang) -> ParsedSquad {
                     }
                 }
                 HeaderKey::Finance(fk) => match *fk {
+                    // fmsave stores it as 0-10000.
+                    "sharpness" => p.sharpness = parse_stat_value(v).map(|s| s / 100.0),
                     "wage" => p.wage = parse_money_cell(v),
                     "value" => p.value = parse_money_cell(v),
                     "end" => {

@@ -1571,6 +1571,7 @@
             league_stamina: 10.0,
             league_gk_shot: 10.0,
             league_def: 9.8,
+            starter_points: None,
         };
         let top_und = LeagueContext {
             name: "Premier League".into(),
@@ -1596,6 +1597,7 @@
             league_stamina: 14.0,
             league_gk_shot: 14.0,
             league_def: 13.8,
+            starter_points: None,
         };
         let top_dom = LeagueContext {
             name: "Premier League".into(),

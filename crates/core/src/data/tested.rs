@@ -8,8 +8,9 @@
 //! Links are in `data::sources`.
 
 use crate::data::ti_by_key;
-use crate::types::PosGroup;
-use std::collections::BTreeMap;
+use crate::data::tested_tactics::matching_tested_tactic;
+use crate::engine::scoring::complexity_of;
+use crate::types::{Lang, PosGroup, Tactic};
 
 /// `(in possession, out of possession)` shapes of the leading tactics. The in-possession shapes are
 /// only used with these partners: on their own they would defend with two or three at the back.
@@ -66,7 +67,11 @@ pub fn costs_points(key: &str, opt: usize) -> bool {
 /// Complexity spent on tested settings. metaFM's tactic pages show an in-game team complexity of 43
 /// to 59 out of 100 for the leaders, which use nearly all of them. Inference: a squad can absorb
 /// them, so they do not count against its limit.
-pub fn tested_complexity(ti: &BTreeMap<String, usize>) -> f32 {
+pub fn tested_complexity(t: &Tactic) -> f32 {
+    if matching_tested_tactic(t).is_some() {
+        return complexity_of(t, Lang::En).cx;
+    }
+    let ti = &t.ti;
     TESTED_TIS
         .iter()
         .filter(|x| ti.get(x.key) == Some(&x.opt))

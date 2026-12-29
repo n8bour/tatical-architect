@@ -701,11 +701,9 @@ mod fit_mode_tests {
     fn role_score_me_uses_the_group_the_role_is_played_from() {
         let chm = ROLES.iter().find(|r| r.id == "chm").unwrap();
         let mut p = Player::default();
-        for spec in me_weights_for(PosGroup::Mc).chain(me_weights_for(PosGroup::Amc)) {
-            p.a.insert(spec.attr, 1.0);
-        }
-        p.a.insert(Attr::Pac, 20.0);
-        p.a.insert(Attr::Dri, 20.0);
+        // Good only at what counts for an attacking midfielder.
+        p.a.extend(me_weights_for(PosGroup::Amc).map(|w| (w.attr, 20.0)));
+        p.a.extend(me_weights_for(PosGroup::Mc).map(|w| (w.attr, 1.0)));
         let amc = role_score(&p, chm, PosGroup::Amc, FitMode::Me)
             .unwrap()
             .score;

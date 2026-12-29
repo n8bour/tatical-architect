@@ -4,6 +4,7 @@ use crate::data::pi_rules::{pi_violations, PiViolationKind};
 use crate::data::roles::{role_by_id, valid_role};
 use crate::data::tactics_data::{slot_info, ti_label, ti_val};
 use crate::data::tested::tested_complexity;
+use crate::data::tested_tactics::matching_tested_tactic;
 use crate::engine::coverage::{compute_zone_coverage, zone_label, CoveragePhase, ZoneStatus};
 use crate::engine::scoring::{
     avg_attr, best_roles_for_player, complexity_of, pos_factor, role_score, slot_score, FitMode,
@@ -102,7 +103,14 @@ pub fn audit_tactic_with_league(
     lang: Lang,
 ) -> AuditReport {
     let mut findings: Vec<AuditFinding> = Vec::new();
+    // The structure rules below are the app's own; thousands of test matches outrank them.
+    let is_tested = matching_tested_tactic(t).is_some();
     let mut add = |cat: AuditCat, sev: Severity, title: String, text: String, fix: Option<String>| {
+        let judged_by_tests = is_tested && matches!(cat, AuditCat::Ip | AuditCat::Oop);
+        let sev = match sev {
+            Severity::Crit | Severity::Warn if judged_by_tests => Severity::Info,
+            other => other,
+        };
         findings.push(AuditFinding {
             cat,
             sev,
@@ -1410,7 +1418,7 @@ pub fn audit_tactic_with_league(
     // 11. Complexity
     let c = complexity_of(t, lang);
     let xi_players: Vec<&Player> = slots.iter().filter_map(|x| x.p).collect();
-    let tested = tested_complexity(&t.ti);
+    let tested = tested_complexity(t);
     let mut cap = 12.0 + tested;
     if xi_players.len() >= 8 {
         let iq = avg_attr(

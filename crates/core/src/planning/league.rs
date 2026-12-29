@@ -5,6 +5,7 @@
 //! save export has no league membership.
 
 use super::scouting::split_csv_line;
+use crate::engine::season_points::{attribute_points, typical_points};
 use crate::types::{
     Attr, AttrLookup, Expectation, Lang, LeagueContext, LeagueSource, Player, PosGroup,
     RelativeStrength, SaveLeague, SaveLeagueClub, ScoutDb, ScoutPlayer,
@@ -385,6 +386,7 @@ pub fn compute_league_context(
     let mut sta_acc = Accum::default();
     let mut gk_shot_acc = Accum::default();
     let mut def_acc = Accum::default();
+    let mut starter_acc: [Accum; PosGroup::COUNT] = Default::default();
 
     for (uid, mut plist) in buckets {
         if plist.is_empty() {
@@ -435,6 +437,12 @@ pub fn compute_league_context(
             .take(2)
         {
             st_air_acc.push(player_attr_avg(p, &[Attr::Hea, Attr::Jum, Attr::Str]));
+        }
+        for group in PosGroup::ALL {
+            let starters = if group == PosGroup::Gk { 1 } else { 2 };
+            for &p in plist.iter().filter(|p| p.has_pos_group(group)).take(starters) {
+                starter_acc[group as usize].push(Some(attribute_points(p, group)));
+            }
         }
         // Best 1 GK
         if let Some(&gk) = plist.iter().find(|p| p.has_pos_group(PosGroup::Gk)) {
@@ -498,6 +506,9 @@ pub fn compute_league_context(
         league_stamina: sta_acc.mean_or(league_energy),
         league_gk_shot: gk_shot_acc.mean_or(league_tech),
         league_def: def_acc.mean_or(league_tech),
+        starter_points: Some(PosGroup::ALL.map(|g| {
+            starter_acc[g as usize].mean_or(typical_points(g))
+        })),
     })
 }
 

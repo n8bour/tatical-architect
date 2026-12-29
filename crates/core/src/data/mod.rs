@@ -10,6 +10,7 @@ pub mod setpiece_routines;
 pub mod sources;
 pub mod tactics_data;
 pub mod tested;
+pub mod tested_tactics;
 
 pub use me_weights::{me_weights_for, Curve, MeWeight};
 pub use pi_rules::{
