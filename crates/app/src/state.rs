@@ -335,6 +335,11 @@ pub struct AppState {
     /// Has no slots until the user generates, picks or opens one (see `has_tactic`).
     pub tactic: Tactic,
     pub saved_tactics: Vec<Tactic>,
+    /// The first team's tactics in the save read last (runtime only).
+    pub save_tactics: Vec<Tactic>,
+    /// The tactic the app opened from the save by itself, as it opened it (runtime only). While
+    /// `tactic` equals it, the user has not touched it and the next save read may replace it.
+    pub auto_tactic: Option<Tactic>,
     pub squad: Vec<Player>,
     pub squad_source: String,
     pub opponent: Vec<Player>,
@@ -417,6 +422,8 @@ impl AppState {
             setpiece_guide_seen: false,
             tactic: Tactic::default(),
             saved_tactics: Vec::new(),
+            save_tactics: Vec::new(),
+            auto_tactic: None,
             squad: Vec::new(),
             squad_source: String::new(),
             opponent: Vec::new(),
@@ -457,6 +464,10 @@ impl AppState {
             toast: None,
             last_dropped_files: Vec::new(),
         }
+    }
+
+    pub fn is_auto_tactic(&self) -> bool {
+        self.auto_tactic.as_ref() == Some(&self.tactic)
     }
 
     pub fn has_tactic(&self) -> bool {

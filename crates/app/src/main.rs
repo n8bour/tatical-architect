@@ -29,7 +29,7 @@ use crate::views::settings::{render_settings, SettingsInputs};
 use crate::views::tactic_gameplans::{render_gameplans, GamePlansViewState};
 use crate::views::team::{
     apply_tactic_to_app, fill_save_extras, ingest_squad_text, render_team_tab, replace_squad,
-    sync_animated_pitch, TeamViewState,
+    sync_animated_pitch, take_save_tactics, TeamViewState,
 };
 use crate::views::tactic_analyse::{render_tactic_analyse, AnalyseViewState};
 use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewState};
@@ -274,6 +274,9 @@ impl ArchitectApp {
                             }
                         }
                         this.state.persist();
+                        if let Some(raw_db) = &preloaded_db {
+                            take_save_tactics(this, &raw_db.tactics, cx);
+                        }
                         // Parse the already-exported Scouting DB off-thread without re-running fmsave.
                         if let Some(raw_db) = preloaded_db {
                             spawn_parse_exported_scout_db(this, raw_db, db_key, cx);

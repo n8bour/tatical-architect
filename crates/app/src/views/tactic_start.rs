@@ -12,13 +12,13 @@ use ta_core::data::{l, t as tr, t_name, TEMPLATES};
 use ta_core::engine::{auto_pick_xi, tactic_from_template};
 use ta_core::types::{Lang, Tactic};
 
-/// Loads a tactic that has no players yet and picks the XI when the squad allows it.
+/// Loads a tactic and, when it has no players yet, picks the XI if the squad allows it.
 pub(crate) fn start_tactic(
     app: &mut ArchitectApp,
     mut tactic: Tactic,
     cx: &mut Context<ArchitectApp>,
 ) {
-    if app.state.squad.len() >= 11 {
+    if tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
         auto_pick_xi(&mut tactic, &app.state.squad, app.state.fit_mode);
     }
     apply_tactic_to_app(app, tactic, false, cx);
@@ -68,12 +68,11 @@ pub fn render_no_tactic(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> A
 
 fn start_actions(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>) -> Div {
     let entity = cx.entity();
-    let saved: Vec<(SharedString, bool)> = app
-        .state
-        .saved_tactics
-        .iter()
-        .map(|t| (t_name(t, lang).into(), false))
-        .collect();
+    let names = |tactics: &[Tactic]| -> Vec<(SharedString, bool)> {
+        tactics.iter().map(|t| (t_name(t, lang).into(), false)).collect()
+    };
+    let saved = names(&app.state.saved_tactics);
+    let from_save = names(&app.state.save_tactics);
     let button =
         |id: &'static str, label: &'static str| Button::new(id).outline().small().label(label);
 
@@ -102,6 +101,18 @@ fn start_actions(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>)
             &entity,
             |ix, this, cx| start_from_template(this, ix, cx),
         ))
+        .when(!from_save.is_empty(), |d| {
+            d.child(select_menu_on(
+                button("start-from-save", l(lang, "Táticas do save", "Tactics in your save")),
+                from_save,
+                &entity,
+                |ix, this, cx| {
+                    if let Some(tactic) = this.state.save_tactics.get(ix).cloned() {
+                        start_tactic(this, tactic, cx);
+                    }
+                },
+            ))
+        })
         .when(!saved.is_empty(), |d| {
             d.child(select_menu_on(
                 button("start-saved", l(lang, "Táticas guardadas", "Saved tactics")),

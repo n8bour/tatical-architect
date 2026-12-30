@@ -2,6 +2,7 @@
 //! findings to fix first, best system suggestion, opponent summary, and saved tactics.
 
 use crate::state::{NavSection, TacticTab, TeamTab, ToastKind};
+use crate::views::tactic_start::start_tactic;
 use crate::views::team::{
     apply_tactic_to_app, import_squad_from_picker, load_sample_squad, spawn_next_opponent_from_fm,
 };
@@ -19,7 +20,57 @@ use ta_core::data::{
 };
 use ta_core::engine::insights::opponent_report;
 use ta_core::engine::scoring::suggest_tactics;
-use ta_core::types::{Lang, Severity};
+use ta_core::types::{Lang, Severity, Tactic};
+
+/// Buttons that open each tactic of a list; `None` when it is empty.
+fn tactics_card(
+    app: &ArchitectApp,
+    id: &'static str,
+    title: &'static str,
+    tactics: &[Tactic],
+    load: fn(&mut ArchitectApp, Tactic, &mut Context<ArchitectApp>),
+    cx: &mut Context<ArchitectApp>,
+) -> Option<AnyElement> {
+    if tactics.is_empty() {
+        return None;
+    }
+    let mut row = div().h_flex().flex_wrap().gap_2();
+    for (idx, tactic) in tactics.iter().take(8).enumerate() {
+        let tactic = tactic.clone();
+        row = row.child(
+            Button::new((id, idx))
+                .outline()
+                .small()
+                .label(tactic.name.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    load(this, tactic.clone(), cx);
+                    show_loaded_tactic(this, cx);
+                })),
+        );
+    }
+    let card = collapsible_card(
+        id,
+        title,
+        None,
+        app.state.is_panel_collapsed(id),
+        cx.listener(move |this, _, _, cx| {
+            this.state.toggle_panel(id);
+            cx.notify();
+        }),
+        row,
+        cx,
+    );
+    Some(card.into_any_element())
+}
+
+fn show_loaded_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    app.section = NavSection::Tactic;
+    app.tactic_tab = TacticTab::Analyse;
+    let loaded = app.state.lang.pick("Tática carregada", "Tactic loaded");
+    let name = &app.state.tactic.name;
+    app.state.set_toast(format!("{loaded}: {name}"), ToastKind::Info);
+    cx.notify();
+}
 
 fn step_card(
     step_num: usize,
@@ -777,46 +828,22 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     // ------------------------------------------------------------------------
     // Saved tactics bar
     // ------------------------------------------------------------------------
-    let saved_section = if app.state.saved_tactics.is_empty() {
-        None
-    } else {
-        let mut row = div().h_flex().flex_wrap().gap_2();
-        for (idx, saved) in app.state.saved_tactics.iter().take(8).enumerate() {
-            let label = saved.name.clone();
-            let tac = saved.clone();
-            row = row.child(
-                Button::new(("home-saved", idx))
-                    .outline()
-                    .small()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let name = tac.name.clone();
-                        apply_tactic_to_app(this, tac.clone(), true, cx);
-                        this.state.set_toast(
-                            format!(
-                                "{}: {}",
-                                this.state.lang.pick("Tática carregada", "Tactic loaded"),
-                                name
-                            ),
-                            ToastKind::Info,
-                        );
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(collapsible_card(
-            "home-card-saved",
-            l(lang, "Táticas guardadas", "Saved tactics"),
-            None,
-            app.state.is_panel_collapsed("home-saved"),
-            cx.listener(|this, _, _, cx| {
-                this.state.toggle_panel("home-saved");
-                cx.notify();
-            }),
-            row,
-            cx,
-        ))
-    };
+    let from_save_section = tactics_card(
+        app,
+        "home-from-save",
+        l(lang, "Táticas do save", "Tactics in your save"),
+        &app.state.save_tactics,
+        start_tactic,
+        cx,
+    );
+    let saved_section = tactics_card(
+        app,
+        "home-saved",
+        l(lang, "Táticas guardadas", "Saved tactics"),
+        &app.state.saved_tactics,
+        |app, tactic, cx| apply_tactic_to_app(app, tactic, false, cx),
+        cx,
+    );
 
     div()
         .v_flex()
@@ -825,5 +852,6 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         .child(header)
         .child(steps_row)
         .child(main_grid)
+        .when_some(from_save_section, |d, card| d.child(card))
         .when_some(saved_section, |d, card| d.child(card))
 }

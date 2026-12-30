@@ -52,6 +52,8 @@ pub struct SaveDb {
     /// `competition_id,competition_name,source,objective,club_uid,club_name,position,played,points,goals_for,goals_against`
     /// of the managed club's domestic league; header only (or empty) when unknown.
     pub league: String,
+    /// JSON list of the first team's tactics (`ta_core::live::parse_save_tactics`); empty when unknown.
+    pub tactics: String,
     pub info: String,
     pub runner: String,
     pub cached: bool,
@@ -271,7 +273,7 @@ fn fmsave_exec(
 fn run_python_db_export(
     save_target: &Path,
     main_outs: [&Path; 4],
-    extra_outs: [&Path; 4],
+    extra_outs: [&Path; 5],
 ) -> Result<String, String> {
     let mut order: Vec<usize> = Vec::with_capacity(PYTHON_DB_RUNNERS.len());
     if let Some(&cached) = CACHED_PYTHON_DB_RUNNER.get() {
@@ -589,6 +591,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let budgetf = tmp.join("db_budget.csv");
     let offersf = tmp.join("db_offers.csv");
     let leaguef = tmp.join("db_league.csv");
+    let tacticsf = tmp.join("db_tactics.json");
     let infof = tmp.join("db_info.json");
     let squad_meta = tmp.join("squad.meta");
     let squadf = tmp.join("plantel.csv");
@@ -600,6 +603,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         && budgetf.is_file()
         && offersf.is_file()
         && leaguef.is_file()
+        && tacticsf.is_file()
     {
         return Ok(SaveDb {
             save: save_name,
@@ -611,6 +615,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
             budget: read_lossy(&budgetf),
             offers: read_lossy(&offersf),
             league: read_lossy(&leaguef),
+            tactics: read_lossy(&tacticsf),
             info: read_lossy(&infof),
             runner: "cache".to_string(),
             cached: true,
@@ -623,13 +628,14 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let _ = fs::remove_file(&budgetf);
     let _ = fs::remove_file(&offersf);
     let _ = fs::remove_file(&leaguef);
+    let _ = fs::remove_file(&tacticsf);
 
     let (runner, players, nations, info) = with_readonly_or_copy(&src, tmp, |target| {
         if let Ok(py_runner) =
             run_python_db_export(
             target,
             [&dbf, &natf, &infof, &squadf],
-            [&clausesf, &budgetf, &offersf, &leaguef],
+            [&clausesf, &budgetf, &offersf, &leaguef, &tacticsf],
         )
         {
             return Ok((
@@ -643,8 +649,8 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     })
     .map_err(|e| format!("Não consegui correr o fmsave. {}", e))?;
 
-    for marker in [&clausesf, &budgetf, &offersf, &leaguef] {
-        // The CLI fallback exports no clauses, budget, bids or league; the marker keeps the export cacheable.
+    for marker in [&clausesf, &budgetf, &offersf, &leaguef, &tacticsf] {
+        // The CLI fallback exports none of these; the marker keeps the export cacheable.
         if !marker.is_file() {
             let _ = fs::write(marker, "");
         }
@@ -664,6 +670,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
         budget: read_lossy(&budgetf),
         offers: read_lossy(&offersf),
         league: read_lossy(&leaguef),
+        tactics: read_lossy(&tacticsf),
         info,
         runner,
         cached: false,
@@ -804,6 +811,7 @@ mod tests {
         fs::write(cache.join("db_clauses.csv"), "uid,general\n1,500\n").unwrap();
         fs::write(cache.join("db_budget.csv"), "club_uid,month\n7,2027-01-01\n").unwrap();
         fs::write(cache.join("db_offers.csv"), "player_uid,fee\n1,900\n").unwrap();
+        fs::write(cache.join("db_tactics.json"), "[]").unwrap();
         fs::write(
             cache.join("db_league.csv"),
             "competition_id,competition_name,source,objective,club_uid,club_name,position,played,points,goals_for,goals_against\n11,Liga Portugal,table,challenge_for_league_title,7,My FC,1,10,27,22,5\n",

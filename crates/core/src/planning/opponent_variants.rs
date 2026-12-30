@@ -6,7 +6,7 @@
 
 use crate::data::{
     formation_slots, l, mentality_name, role_by_id, role_name, slot_info, t, tactical_tweak,
-    ti_by_key, ti_name, ti_opt_name, ti_val, tweak_changes_tactic, tweak_ti_step, tweaks_clash,
+    known_ti, set_ti, ti_by_key, ti_name, ti_opt_name, tweak_changes_tactic, tweak_ti_step, tweaks_clash,
 };
 use crate::engine::hungarian::{auto_pick_xi, retarget_tactic};
 use crate::engine::scoring::{slot_score, FitMode};
@@ -289,10 +289,9 @@ fn ti_diff_vs(base: &Tactic, variant: &Tactic) -> BTreeMap<String, usize> {
     keys.dedup();
     let mut diff = BTreeMap::new();
     for k in keys {
-        let bv = ti_val(base, k);
-        let vv = ti_val(variant, k);
-        if bv != vv {
-            diff.insert(k.to_string(), vv);
+        let changed = known_ti(variant, k).filter(|&v| known_ti(base, k) != Some(v));
+        if let Some(v) = changed {
+            diff.insert(k.to_string(), v);
         }
     }
     diff
@@ -321,17 +320,6 @@ fn role_diff_vs(base: &Tactic, variant: &Tactic, lang: Lang) -> Vec<String> {
         }
     }
     out
-}
-
-fn set_ti(t: &mut Tactic, key: &str, value: usize) {
-    match ti_by_key(key) {
-        Some(def) if def.def == value => {
-            t.ti.remove(key);
-        }
-        _ => {
-            t.ti.insert(key.to_string(), value);
-        }
-    }
 }
 
 fn weakness_summary(rep: &OpponentReport, lang: Lang) -> String {
@@ -699,7 +687,10 @@ fn use_plain_oop_roles(t: &mut Tactic) {
 fn fit_to_own_team(tactic: &mut Tactic, base: &Tactic, rep: &OpponentReport) {
     for (key, value) in ti_diff_vs(base, tactic) {
         if !rep.own.can_do(&key, value) {
-            set_ti(tactic, &key, ti_val(base, &key));
+            match base.ti.get(&key) {
+                Some(&v) => tactic.ti.insert(key, v),
+                None => tactic.ti.remove(&key),
+            };
         }
     }
     for item in &rep.plan {
@@ -1108,7 +1099,7 @@ mod tests {
                 assert!(rep.own.can_do(key, value), "{}: {key}={value}", v.key);
             }
             for item in &rep.plan {
-                assert_eq!(ti_val(&v.tactic, item.ti), item.value, "{} fights the plan", v.key);
+                assert_eq!(known_ti(&v.tactic, item.ti), Some(item.value), "{} fights the plan", v.key);
             }
             for (s, b) in v.tactic.slots.iter().zip(&base.slots) {
                 let plain = slot_info(&base.oop_form, &b.oop_code).map(|m| oop_role(m.group));

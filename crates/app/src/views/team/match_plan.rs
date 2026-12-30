@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
-use ta_core::data::{l, pt_terms, ti_by_key, ti_name, ti_opt_name, ti_val};
+use ta_core::data::{known_ti, l, pt_terms, set_ti, ti_by_key, ti_name, ti_opt_name};
 use ta_core::planning::TiSection;
 use ta_core::types::{Lang, MatchPlan, OpponentDanger, OpponentPlanItem, OpponentReport, Tactic};
 
@@ -31,12 +31,12 @@ enum ItemState {
 }
 
 fn item_state(app: &ArchitectApp, item: &OpponentPlanItem) -> ItemState {
-    let base_v = ti_val(&app.state.tactic, item.ti);
+    let in_base = known_ti(&app.state.tactic, item.ti) == Some(item.value);
     let plan_v = app.state.active_plan().and_then(|p| p.ti.get(item.ti).copied());
-    if plan_v == Some(item.value) && base_v != item.value {
+    if plan_v == Some(item.value) && !in_base {
         return ItemState::Planned;
     }
-    if base_v == item.value && plan_v.is_none() {
+    if in_base && plan_v.is_none() {
         return ItemState::InBase;
     }
     if app.team_ui.opp_excluded_ti.contains(item.ti) {
@@ -68,7 +68,7 @@ fn extra_overrides(app: &ArchitectApp, rep: &OpponentReport) -> Vec<(String, usi
     plan.ti
         .iter()
         .filter(|(k, &v)| {
-            ti_val(&app.state.tactic, k) != v && !rep.plan.iter().any(|i| i.ti == k.as_str())
+            known_ti(&app.state.tactic, k) != Some(v) && !rep.plan.iter().any(|i| i.ti == k.as_str())
         })
         .map(|(k, &v)| (k.clone(), v))
         .collect()
@@ -76,14 +76,7 @@ fn extra_overrides(app: &ArchitectApp, rep: &OpponentReport) -> Vec<(String, usi
 
 fn apply_ti_to_base(tactic: &mut Tactic, ti: &BTreeMap<String, usize>) {
     for (key, &value) in ti {
-        match ti_by_key(key) {
-            Some(def) if def.def == value => {
-                tactic.ti.remove(key);
-            }
-            _ => {
-                tactic.ti.insert(key.clone(), value);
-            }
-        }
+        set_ti(tactic, key, value);
     }
 }
 
@@ -856,8 +849,18 @@ fn spawn_reset_fm(
     let opp_key = this.state.opponent_key.clone();
     let ti: BTreeMap<String, usize> = keys
         .iter()
-        .map(|k| (k.clone(), ti_val(&this.state.tactic, k)))
+        .filter_map(|k| Some((k.clone(), known_ti(&this.state.tactic, k)?)))
         .collect();
+    if ti.len() < keys.len() {
+        let warning = l(
+            lang,
+            "A tática veio do save e a app não sabe os valores base destas instruções. Repõe-nas no FM.",
+            "This tactic came from the save and the app doesn't know the base values of these instructions. Reset them in FM.",
+        );
+        this.state.set_toast(warning, ToastKind::Warn);
+        cx.notify();
+        return;
+    }
     this.analyse_ui.bridge_running = true;
     this.state.set_busy(
         l(

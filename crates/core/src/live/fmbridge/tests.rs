@@ -4309,6 +4309,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     }
 
 #[test]
+fn a_tactic_from_the_save_sends_only_the_instructions_the_user_set() {
+    let mut t = Tactic { ti: BTreeMap::from([("tempo".to_string(), 4)]), ..Default::default() };
+    assert_eq!(tactic::tis_to_send(&t).count(), FmbIds::TACTIC_TIS.len());
+    t.source = Tactic::SAVE_SOURCE.into();
+    let sent: Vec<_> = tactic::tis_to_send(&t).map(|(spec, v)| (spec.key, v)).collect();
+    assert_eq!(sent, [("tempo", 4)]);
+}
+
+#[test]
 fn next_match_tis_switch_set_for_first_and_write_only_the_plan() {
     let mock = MockTransport::new(|cmd, _| match cmd {
         "PING" => Ok("PONG ready".into()),

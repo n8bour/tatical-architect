@@ -74,12 +74,7 @@ fn commit_tactic(this: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
 }
 
 fn set_ti(this: &mut ArchitectApp, key: &'static str, v: usize, cx: &mut Context<ArchitectApp>) {
-    let Some(d) = ti_by_key(key) else { return };
-    if v == d.def {
-        this.state.tactic.ti.remove(key);
-    } else {
-        this.state.tactic.ti.insert(key.to_string(), v);
-    }
+    ta_core::data::set_ti(&mut this.state.tactic, key, v);
     commit_tactic(this, cx);
 }
 
@@ -531,7 +526,14 @@ pub fn render_tactic_analyse(
                         "Click a player on the pitch to change roles, player and player instructions.",
                     ),
                     &theme,
-                )),
+                ))
+                .when(t.is_from_save(), |d| {
+                    d.child(div().text_xs().text_color(theme.warning).child(l(
+                        lang,
+                        "Lida do save: formações, papéis e mentalidade. As instruções não se conseguem ler e aparecem aqui no normal. Aplicar no FM envia só as instruções de equipa que definires aqui; num jogador a quem deres instruções, substitui todas as dele.",
+                        "Read from your save: shapes, roles and mentality. Its instructions can't be read, so they show as default here. Apply in FM sends only the team instructions you set here; for a player you give instructions to, it replaces all of his.",
+                    )))
+                }),
         )
         .child(actions);
 

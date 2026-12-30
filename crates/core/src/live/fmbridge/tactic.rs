@@ -5,6 +5,15 @@ use crate::types::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+/// Team instructions a full apply sends: all of them, on default when the tactic does not set them.
+/// A tactic from the save sends only the ones the user set, because the app could not read the rest.
+pub(super) fn tis_to_send(t: &Tactic) -> impl Iterator<Item = (&'static TacticTiSpec, usize)> + '_ {
+    FmbIds::TACTIC_TIS.iter().filter_map(|spec| {
+        let unset = (!t.is_from_save()).then_some(spec.default_opt);
+        Some((spec, t.ti.get(spec.key).copied().or(unset)?))
+    })
+}
+
 impl<T: BridgeTransport> FmbClient<T> {
     // ---- Context & Active Tactic ----
 
@@ -857,13 +866,20 @@ impl<T: BridgeTransport> FmbClient<T> {
             &all_matches,
         )?;
         self.transport.sleep_ms(150);
-        let all = FmbIds::TACTIC_TIS.iter().map(|spec| {
-            (
-                spec,
-                t.ti.get(spec.key).copied().unwrap_or(spec.default_opt),
-            )
-        });
-        let line = self.press_tis(&p, all)?;
+        let mut line = self.press_tis(&p, tis_to_send(t))?;
+        if t.is_from_save() {
+            line.push_str(if opts.create {
+                self.l(
+                    " · as outras ficaram no normal: a app não as consegue ler do save",
+                    " · the others are on default: the app can't read them from the save",
+                )
+            } else {
+                self.l(
+                    " · as outras ficaram como estavam na tática activa do FM",
+                    " · the others stay as they were in FM's active tactic",
+                )
+            });
+        }
         done.push(line);
 
         Ok(done)

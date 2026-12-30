@@ -83,6 +83,15 @@ pub struct Tactic {
     pub saved_at: Option<String>,
 }
 
+impl Tactic {
+    /// `source` of a tactic read from the save, whose instructions in FM are not known.
+    pub const SAVE_SOURCE: &'static str = "save";
+
+    pub fn is_from_save(&self) -> bool {
+        self.source == Self::SAVE_SOURCE
+    }
+}
+
 /// Changes to the base tactic for the next match only, made on the Opponent screen. FM's
 /// Team Instructions › Set For › Next Match puts the previous instructions back after the match;
 /// the app drops the plan when the opponent changes.

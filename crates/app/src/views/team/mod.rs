@@ -192,6 +192,7 @@ pub(crate) fn replace_squad(
     cx: &mut Context<ArchitectApp>,
 ) {
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
+    let untouched = app.state.is_auto_tactic();
     app.state.squad = players;
     app.training_ui.live_te = None;
     app.training_ui.live_training.clear();
@@ -210,6 +211,9 @@ pub(crate) fn replace_squad(
     }
     if app.state.tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
         auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
+    }
+    if untouched {
+        app.state.auto_tactic = Some(app.state.tactic.clone());
     }
     sync_animated_pitch(app, cx);
 }
@@ -235,6 +239,7 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
             continue;
         };
         matched += 1;
+        take(&mut p.uid, &old.uid, Option::is_none, false);
         take(&mut p.ca, &old.ca, Option::is_none, ow);
         take(&mut p.pa, &old.pa, Option::is_none, ow);
         take(&mut p.pa_range, &old.pa_range, Option::is_none, ow);

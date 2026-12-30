@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::tactic_start::start_tactic;
 use crate::views::training::take_live_training;
 use crate::state::{BackendBridgeTransport, ToastKind};
 use crate::ArchitectApp;
@@ -6,10 +7,45 @@ use crate::ArchitectApp;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use ta_core::data::l;
 use ta_core::engine::hungarian::auto_pick_xi;
+use ta_core::live::{parse_save_tactics, SaveTactics};
 use ta_core::types::{
     Lang, Player,
 };
 
+/// Lists the tactics of the save just read and opens the first, which is the one selected in FM.
+/// A tactic the user generated, opened or changed stays open.
+pub(crate) fn take_save_tactics(app: &mut ArchitectApp, text: &str, cx: &mut Context<ArchitectApp>) {
+    let read = parse_save_tactics(text, &app.state.squad);
+    let replaceable = !app.state.has_tactic() || app.state.is_auto_tactic();
+    let open = replaceable && read.has_selected;
+    if let Some(warning) = save_tactics_warning(&read, app.state.lang) {
+        app.state.set_toast(warning, ToastKind::Warn);
+    }
+    app.state.save_tactics = read.tactics;
+    if let Some(selected) = app.state.save_tactics.first().filter(|_| open).cloned() {
+        start_tactic(app, selected, cx);
+        app.state.auto_tactic = Some(app.state.tactic.clone());
+    }
+}
+
+fn save_tactics_warning(read: &SaveTactics, lang: Lang) -> Option<String> {
+    let mut parts = Vec::new();
+    if !read.skipped.is_empty() {
+        let label = lang.pick(
+            "Táticas do save com uma formação que a app não tem:",
+            "Tactics in the save with a shape the app doesn't have:",
+        );
+        parts.push(format!("{label} {}.", read.skipped.join(", ")));
+    }
+    if read.unknown_roles > 0 {
+        let label = lang.pick(
+            "Papéis não reconhecidos nas táticas do save, trocados pelo papel base:",
+            "Roles not recognised in the save's tactics, replaced by the basic role:",
+        );
+        parts.push(format!("{label} {}.", read.unknown_roles));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
 
 pub(super) fn flatten_json_players_to_tsv(raw: &str) -> Option<String> {
     let val: serde_json::Value = serde_json::from_str(raw).ok()?;

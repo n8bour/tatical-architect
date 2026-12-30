@@ -5,7 +5,7 @@
 
 use crate::data::{
     group_of, has_player_instruction, l, mentality_name, pi_allowed, pi_conflicts, role_by_id,
-    role_name, slot_info, t, t_name, tactical_tweak, ti_by_key, ti_name, ti_opt_name, ti_val,
+    role_name, slot_info, t, t_name, tactical_tweak, known_ti, ti_by_key, ti_name, ti_opt_name, ti_val,
     tweak_changes_tactic, tweak_ti_step, tweaks_clash, valid_role,
 };
 use crate::engine::audit::audit_tactic;
@@ -229,7 +229,9 @@ pub fn game_plan(
     let mut t = base.clone();
     let (title, desc) = scenario_meta(kind, lang);
     t.name = format!("{} — {title}", t_name(base, lang));
-    t.source = "gameplan".to_string();
+    if !base.is_from_save() {
+        t.source = "gameplan".to_string();
+    }
 
     let pm: HashMap<&str, &Player> = players.iter().map(|p| (p.id.as_str(), p)).collect();
     let in_xi: HashSet<&str> = t.slots.iter().filter_map(|s| s.pid.as_deref()).collect();
@@ -346,13 +348,12 @@ pub fn game_plan(
             };
             let v = v.min(d.opts.len() - 1);
             let was = ti_val(t, key);
-            if was == v {
+            if known_ti(t, key) == Some(v) {
                 return;
             }
-            if v == d.def {
-                t.ti.remove(key);
-            } else {
-                t.ti.insert(key.to_string(), v);
+            crate::data::set_ti(t, key, v);
+            if was == v {
+                return;
             }
             changes.push(GamePlanChange {
                 kind: GamePlanChangeKind::Ti,

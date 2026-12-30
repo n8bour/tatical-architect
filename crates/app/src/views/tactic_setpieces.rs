@@ -17,7 +17,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use ta_core::data::{attr_name, l, pt_terms, t_name, ti_by_key, ti_name, ti_opt_name, ti_val};
+use ta_core::data::{
+    attr_name, known_ti, l, pt_terms, set_ti, t_name, ti_by_key, ti_name, ti_opt_name,
+};
 use ta_core::data::setpiece_routines::{SET_PIECES_OVERVIEW_EN, SET_PIECES_OVERVIEW_PT, SET_PIECE_CATEGORIES};
 use ta_core::engine::{fm27_set_piece_notes, set_piece_plan};
 use ta_core::engine::{rank_routines_in, routine_pool, RoutineEval};
@@ -617,7 +619,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     for (i, tp) in r.tips.iter().enumerate() {
         let def = tp.ti.and_then(ti_by_key);
         let on = match (def, tp.value) {
-            (Some(d), Some(v)) => ti_val(&app.state.tactic, d.key) == v,
+            (Some(d), Some(v)) => known_ti(&app.state.tactic, d.key) == Some(v),
             _ => false,
         };
         let mut body = div()
@@ -640,13 +642,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                         .xsmall()
                         .label(label.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(d) = ti_by_key(key) {
-                                if v == d.def {
-                                    this.state.tactic.ti.remove(key);
-                                } else {
-                                    this.state.tactic.ti.insert(key.to_string(), v);
-                                }
-                            }
+                            set_ti(&mut this.state.tactic, key, v);
                             sync_animated_pitch(this, cx);
                             this.state.persist();
                             this.state.set_toast(label.clone(), ToastKind::Success);
