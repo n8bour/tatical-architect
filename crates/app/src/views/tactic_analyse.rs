@@ -3,7 +3,7 @@
 //! instructions editor and the FM bridge actions (apply / create new tactic in FM).
 
 use crate::state::{NavSection, TacticTab, ToastKind};
-use crate::views::fm_bridge_ui::{fm_button, spawn_bridge_tactic};
+use crate::views::fm_bridge_ui::{fm_button, refresh_tactic_button, spawn_bridge_tactic};
 use crate::views::tactic_sheet::spawn_print_sheet;
 use crate::views::tactic_start::{start_from_template, template_items};
 use crate::views::team::{apply_tactic_to_app, sync_animated_pitch};
@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use ta_backend::{pick_open_file, pick_save_file};
 use ta_core::data::{
-    attr_name, group_name, group_of, l, mentality_info, mentality_name, pair_synergy,
+    reset_tis, attr_name, group_name, group_of, l, mentality_info, mentality_name, pair_synergy,
     pi_block_reason, pi_name, role_by_id, role_name, roles_for, slot_info, t as tr, t_name,
     ti_by_key, ti_name, ti_opt_name, ti_val, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS,
 };
@@ -364,6 +364,7 @@ pub fn render_tactic_analyse(
         .h_flex()
         .flex_wrap()
         .gap_2()
+        .child(refresh_tactic_button(app, "an-fm-refresh", cx))
         .child(fm_button(
             app,
             "an-fm-new",
@@ -530,8 +531,8 @@ pub fn render_tactic_analyse(
                 .when(t.is_from_save(), |d| {
                     d.child(div().text_xs().text_color(theme.warning).child(l(
                         lang,
-                        "Lida do save: formações, papéis e mentalidade. As instruções não se conseguem ler e aparecem aqui no normal. Aplicar no FM envia só as instruções de equipa que definires aqui; num jogador a quem deres instruções, substitui todas as dele.",
-                        "Read from your save: shapes, roles and mentality. Its instructions can't be read, so they show as default here. Apply in FM sends only the team instructions you set here; for a player you give instructions to, it replaces all of his.",
+                        "Lida do save, que não dá as instruções: aparecem aqui no normal. Para as teres, abre esta tática no FM e clica em Atualizar tática do FM. Aplicar no FM envia só as instruções de equipa que definires aqui; num jogador a quem deres instruções, substitui todas as dele.",
+                        "Read from your save, which doesn't give the instructions: they show as default here. To get them, select this tactic in FM and click Refresh tactic from FM. Apply in FM sends only the team instructions you set here; for a player you give instructions to, it replaces all of his.",
                     )))
                 }),
         )
@@ -1662,7 +1663,7 @@ fn render_ti_editor(
                         .xsmall()
                         .label(l(lang, "Repor default", "Reset to default"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.tactic.ti.clear();
+                            reset_tis(&mut this.state.tactic);
                             let lang = this.state.lang;
                             this.state.set_toast(
                                 l(lang, "Instruções repostas", "Instructions reset"),

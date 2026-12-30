@@ -2302,24 +2302,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                     })
                 })
                 .collect();
-            let spec = json!({ "wait": FmbIds::TREE_WAIT_MS, "nodes": nodes });
-            let reply = match self.ok(&format!("TREE {spec}"), Self::READ_TIMEOUT_MS) {
-                Err(BridgeError::Protocol(msg)) if msg.contains("unknown command") => {
-                    return Err(BridgeError::State(
-                        self.l(
-                            "Este passo precisa do plugin 0.4.4+: reinstale o plugin em Definições › Integrações e reinicie o FM27.",
-                            "This step needs plugin 0.4.4+: reinstall the plugin from Settings › Integrations and restart FM27.",
-                        )
-                        .to_string(),
-                    ));
-                }
-                other => other?,
-            };
-            let parts: Vec<&str> = reply.split('\x1e').collect();
-            for (i, monday) in chunk.iter().enumerate() {
-                let node = parts
-                    .get(i)
-                    .and_then(|p| serde_json::from_str::<Value>(p).ok());
+            for (monday, node) in chunk.iter().zip(self.tree(&nodes)?) {
                 out.push(node.and_then(|v| Self::parse_tree_week(monday, &v)));
             }
         }

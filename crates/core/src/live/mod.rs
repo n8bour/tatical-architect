@@ -5,5 +5,7 @@ pub mod fmbridge;
 mod save_tactics;
 pub mod sim_model;
 
-pub use fmbridge::{ApplyTacticOptions, FmbClient, FmbIds, TacticPiSpec, TacticRoleSpec, TacticTiSpec};
+pub use fmbridge::{
+    ApplyTacticOptions, FmbClient, FmbIds, LiveTactic, TacticPiSpec, TacticRoleSpec, TacticTiSpec,
+};
 pub use save_tactics::{parse_save_tactics, SaveTactics};

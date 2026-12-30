@@ -87,8 +87,20 @@ impl Tactic {
     /// `source` of a tactic read from the save, whose instructions in FM are not known.
     pub const SAVE_SOURCE: &'static str = "save";
 
+    /// `source` of a tactic read from the running game, with its instructions.
+    pub const LIVE_SOURCE: &'static str = "fm";
+
     pub fn is_from_save(&self) -> bool {
         self.source == Self::SAVE_SOURCE
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.source == Self::LIVE_SOURCE
+    }
+
+    /// Whether an unset team instruction means "not known" instead of "on default".
+    pub fn is_from_game(&self) -> bool {
+        self.is_from_save() || self.is_live()
     }
 }
 

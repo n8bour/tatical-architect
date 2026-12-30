@@ -3,13 +3,14 @@
 //! tooltip says what is missing) and the off-thread tactic write.
 
 use crate::state::{BackendBridgeTransport, NavSection, ToastKind};
+use crate::views::team::apply_tactic_to_app;
 use crate::ArchitectApp;
 use gpui_kit::component::button::Button;
 use crate::widgets::common::ToggleStyle;
 use gpui_kit::component::Sizable;
 use gpui_kit::*;
-use ta_core::data::{l, pi_violations};
-use ta_core::live::ApplyTacticOptions;
+use ta_core::data::{l, pi_name, pi_violations};
+use ta_core::live::{ApplyTacticOptions, LiveTactic};
 use ta_core::types::{BridgeStatus, Lang};
 
 pub fn bridge_ready(st: &BridgeStatus) -> bool {
@@ -83,6 +84,94 @@ pub fn spawn_refresh_bridge_status(app: &mut ArchitectApp, cx: &mut Context<Arch
         });
     })
     .detach();
+}
+
+/// "Refresh tactic from FM": opens the tactic active in FM, with its instructions.
+pub fn refresh_tactic_button(
+    app: &ArchitectApp,
+    id: &'static str,
+    cx: &mut Context<ArchitectApp>,
+) -> Button {
+    let lang = app.state.lang;
+    fm_button(
+        app,
+        id,
+        l(lang, "Atualizar tática do FM", "Refresh tactic from FM"),
+        l(
+            lang,
+            "Lê a tática activa no FM (formações, XI, papéis, mentalidade e instruções) e abre-a aqui, no lugar da actual.",
+            "Reads FM's active tactic (shapes, XI, roles, mentality and instructions) and opens it here, in place of the current one.",
+        ),
+        app.analyse_ui.bridge_running,
+        spawn_refresh_tactic_from_fm,
+        cx,
+    )
+}
+
+/// Reads FM's active tactic off-thread and opens it in Analyse.
+fn spawn_refresh_tactic_from_fm(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.analyse_ui.bridge_running {
+        return;
+    }
+    let lang = app.state.lang;
+    let squad = app.state.squad.clone();
+    app.analyse_ui.bridge_running = true;
+    app.state.set_busy(l(lang, "A ler a tática do FM…", "Reading the tactic from FM…"), None);
+    cx.notify();
+
+    cx.spawn(async move |this, cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move { BackendBridgeTransport::client(lang).read_active_tactic(&squad) })
+            .await;
+        let _ = this.update(cx, |this, cx| {
+            this.analyse_ui.bridge_running = false;
+            this.state.clear_busy();
+            match res {
+                Ok(read) => {
+                    let (msg, kind) = refreshed_message(&read, this.state.lang);
+                    this.analyse_ui.tac_done = None;
+                    apply_tactic_to_app(this, read.tactic, true, cx);
+                    this.state.set_toast(msg, kind);
+                }
+                Err(err) => this.state.set_toast(err.to_string(), ToastKind::Error),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn refreshed_message(read: &LiveTactic, lang: Lang) -> (String, ToastKind) {
+    let mut gaps = Vec::new();
+    if !read.not_in_app.is_empty() {
+        let label = l(
+            lang,
+            "Instruções do FM que a app não tem:",
+            "FM instructions the app doesn't have:",
+        );
+        let names: Vec<String> = read.not_in_app.iter().map(|name| pi_name(name, lang)).collect();
+        gaps.push(format!("{label} {}.", names.join(", ")));
+    }
+    if read.unknown_roles > 0 {
+        let label = l(
+            lang,
+            "Papéis não reconhecidos, trocados pelo papel base:",
+            "Roles not recognised, replaced by the basic role:",
+        );
+        gaps.push(format!("{label} {}.", read.unknown_roles));
+    }
+    if read.unknown_players > 0 {
+        let label = l(
+            lang,
+            "Jogadores do XI que não estão no plantel da app:",
+            "Players in the XI who are not in the app's squad:",
+        );
+        gaps.push(format!("{label} {}.", read.unknown_players));
+    }
+    let opened = l(lang, "Tática lida do FM:", "Tactic read from FM:");
+    let kind = if gaps.is_empty() { ToastKind::Success } else { ToastKind::Warn };
+    (format!("{opened} {}. {}", read.tactic.name, gaps.join(" ")).trim_end().to_string(), kind)
 }
 
 /// Writes `state.tactic` into FM (active tactic, or a new one when `create`), off-thread.

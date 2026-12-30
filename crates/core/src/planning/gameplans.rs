@@ -229,7 +229,7 @@ pub fn game_plan(
     let mut t = base.clone();
     let (title, desc) = scenario_meta(kind, lang);
     t.name = format!("{} — {title}", t_name(base, lang));
-    if !base.is_from_save() {
+    if !base.is_from_game() {
         t.source = "gameplan".to_string();
     }
 

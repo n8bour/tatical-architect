@@ -1,3 +1,4 @@
+use super::live_tactic::same_instructions;
 use super::*;
 use crate::types::{
     BridgeContext, BridgeError, BridgeSlot, BridgeTacticSlotInfo, BridgeTacticState, BridgeTransport, BridgeXiResult, Player, SlotAssignment, Tactic,
@@ -6,10 +7,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Team instructions a full apply sends: all of them, on default when the tactic does not set them.
-/// A tactic from the save sends only the ones the user set, because the app could not read the rest.
+/// A tactic from the game sends only the ones it has, because the app does not know the rest.
 pub(super) fn tis_to_send(t: &Tactic) -> impl Iterator<Item = (&'static TacticTiSpec, usize)> + '_ {
     FmbIds::TACTIC_TIS.iter().filter_map(|spec| {
-        let unset = (!t.is_from_save()).then_some(spec.default_opt);
+        let unset = (!t.is_from_game()).then_some(spec.default_opt);
         Some((spec, t.ti.get(spec.key).copied().or(unset)?))
     })
 }
@@ -801,8 +802,18 @@ impl<T: BridgeTransport> FmbClient<T> {
         let mut n_pi = 0usize;
         let mut no_pi: BTreeSet<String> = BTreeSet::new();
         if FmbIds::TACTIC_PI_ENABLED {
+            let in_fm = if t.is_live() {
+                let slots: Vec<i32> = fm_slot_of.iter().map(|&(_, slot)| slot).collect();
+                Some(self.read_player_instructions(c, &slots)?)
+            } else {
+                None
+            };
             for &(s, slot) in &fm_slot_of {
-                if s.pis.is_empty() {
+                let nothing_to_do = match &in_fm {
+                    Some(set) => same_instructions(set.get(&slot), &s.pis),
+                    None => s.pis.is_empty(),
+                };
+                if nothing_to_do {
                     continue;
                 }
                 let rev_ip = pi_revert_record(slot, true);
@@ -867,11 +878,11 @@ impl<T: BridgeTransport> FmbClient<T> {
         )?;
         self.transport.sleep_ms(150);
         let mut line = self.press_tis(&p, tis_to_send(t))?;
-        if t.is_from_save() {
+        if t.is_from_game() && t.ti.len() < FmbIds::TACTIC_TIS.len() {
             line.push_str(if opts.create {
                 self.l(
-                    " · as outras ficaram no normal: a app não as consegue ler do save",
-                    " · the others are on default: the app can't read them from the save",
+                    " · as outras ficaram no normal: a app não sabe o valor delas",
+                    " · the others are on default: the app doesn't know their value",
                 )
             } else {
                 self.l(

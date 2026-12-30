@@ -1,6 +1,7 @@
 //! Shown on screens that need a tactic while none is loaded: the ways to get one.
 
 use crate::state::{blank_tactic, NavSection, TacticTab, TeamTab};
+use crate::views::fm_bridge_ui::refresh_tactic_button;
 use crate::views::team::apply_tactic_to_app;
 use crate::widgets::common::{empty_state_card, select_menu_on};
 use crate::ArchitectApp;
@@ -101,6 +102,7 @@ fn start_actions(app: &ArchitectApp, lang: Lang, cx: &mut Context<ArchitectApp>)
             &entity,
             |ix, this, cx| start_from_template(this, ix, cx),
         ))
+        .child(refresh_tactic_button(app, "start-from-fm", cx))
         .when(!from_save.is_empty(), |d| {
             d.child(select_menu_on(
                 button("start-from-save", l(lang, "Táticas do save", "Tactics in your save")),

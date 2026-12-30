@@ -2,6 +2,7 @@
 //! findings to fix first, best system suggestion, opponent summary, and saved tactics.
 
 use crate::state::{NavSection, TacticTab, TeamTab, ToastKind};
+use crate::views::fm_bridge_ui::refresh_tactic_button;
 use crate::views::tactic_start::start_tactic;
 use crate::views::team::{
     apply_tactic_to_app, import_squad_from_picker, load_sample_squad, spawn_next_opponent_from_fm,
@@ -146,6 +147,7 @@ fn severity_badge(sev: Severity, cx: &App) -> Div {
 /// Renders the live Home dashboard.
 pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
     let lang = app.state.lang;
+    let refresh_tactic = refresh_tactic_button(app, "home-step2-fm", cx);
     let theme = cx.theme();
     let tactic = &app.state.tactic;
     let squad = &app.state.squad;
@@ -412,7 +414,8 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
                         cx.notify();
                     })),
             )
-        });
+        })
+        .child(refresh_tactic);
 
     // ------------------------------------------------------------------------
     // Step 3: Opponent

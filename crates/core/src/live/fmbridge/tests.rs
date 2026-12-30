@@ -4404,3 +4404,58 @@ fn find_person_translates_missing_search_reference_ctor_to_actionable_state_erro
         }
     }
 }
+
+#[test]
+fn every_team_instruction_can_be_read_into_its_app_options() {
+    let read: Vec<&str> = FmbIds::TACTIC_TI_READS.iter().map(|r| r.key).collect();
+    let sent: Vec<&str> = FmbIds::TACTIC_TIS.iter().map(|t| t.key).collect();
+    assert_eq!(read, sent);
+    for r in FmbIds::TACTIC_TI_READS {
+        let def = crate::data::ti_by_key(r.key).unwrap();
+        let options: std::collections::BTreeSet<usize> =
+            r.options.iter().map(|&(_, option)| option).collect();
+        assert_eq!(options.len(), r.options.len(), "{}", r.key);
+        assert!(options.contains(&def.def) && options.iter().all(|&o| o < def.opts.len()), "{}", r.key);
+    }
+}
+
+/// Answers every player-instruction node with `reply(slot, category)`.
+fn player_instruction_client(
+    reply: impl Fn(&str, &str) -> Value + 'static,
+) -> FmbClient<MockTransport> {
+    let mock = MockTransport::new(move |cmd, _| {
+        let spec: Value = serde_json::from_str(cmd.strip_prefix("TREE ").unwrap()).unwrap();
+        let nodes = spec["nodes"].as_array().unwrap();
+        assert!(nodes.len() <= FmbIds::TREE_NODES_PER_CALL);
+        let number = |node: &Value, i: usize| node["set"][i][1][1].as_str().unwrap().to_string();
+        let replies: Vec<String> =
+            nodes.iter().map(|n| reply(&number(n, 1), &number(n, 2)).to_string()).collect();
+        Ok(format!("OK {}", replies.join("\u{1e}")))
+    });
+    FmbClient::new(mock, Lang::En)
+}
+
+#[test]
+fn only_the_player_instructions_the_user_set_are_read() {
+    let c = BridgeContext { manager: 10, team: 20 };
+    let mut client = player_instruction_client(|slot, category| match (slot, category) {
+        ("5", "2") => json!(["13", "True"]),
+        ("5", "9") => json!(["9", "True"]),
+        ("5", "3") => json!(["23", "False"]),
+        _ => json!(["0", "False"]),
+    });
+    let set = client.read_player_instructions(c, &[4, 5]).unwrap();
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[&5], ["Dribble more", "Cross to near post"]);
+
+    let same = |wanted: &[&str]| {
+        let wanted: Vec<String> = wanted.iter().map(|w| w.to_string()).collect();
+        live_tactic::same_instructions(set.get(&5), &wanted)
+    };
+    // The app has no "Cross to near post": it must not trigger a rewrite that would lose it.
+    assert!(same(&["Dribble more"]));
+    assert!(!same(&[]) && !same(&["Dribble more", "Shoot less"]));
+
+    let mut unresolved = player_instruction_client(|_, _| json!([null, null]));
+    assert!(unresolved.read_player_instructions(c, &[4]).is_err());
+}

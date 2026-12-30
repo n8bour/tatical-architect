@@ -8,20 +8,22 @@ use crate::types::{Formation, Mentality, Phase, Player, SlotAssignment, Tactic};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct RawTactic {
-    name: String,
-    mentality: usize,
-    selected: bool,
-    slots: Vec<RawSlot>,
+pub(super) struct RawTactic {
+    pub(super) name: String,
+    /// 1-based, as FM counts.
+    pub(super) mentality: usize,
+    pub(super) selected: bool,
+    pub(super) slots: Vec<RawSlot>,
 }
 
 #[derive(Deserialize)]
-struct RawSlot {
-    ip: u64,
-    ip_role: u64,
-    oop: u64,
-    oop_role: u64,
-    player: Option<i64>,
+pub(super) struct RawSlot {
+    pub(super) ip: u64,
+    pub(super) ip_role: u64,
+    pub(super) oop: u64,
+    pub(super) oop_role: u64,
+    /// FM unique id.
+    pub(super) player: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -54,7 +56,8 @@ pub fn parse_save_tactics(text: &str, squad: &[Player]) -> SaveTactics {
     out
 }
 
-fn to_tactic(r: &RawTactic, squad: &[Player], unknown_roles: &mut usize) -> Option<Tactic> {
+/// `None` when the app does not have the shape. Slots keep their order.
+pub(super) fn to_tactic(r: &RawTactic, squad: &[Player], unknown_roles: &mut usize) -> Option<Tactic> {
     let ip_form = formation_of(r.slots.iter().map(|s| s.ip))?;
     let oop_form = formation_of(r.slots.iter().map(|s| s.oop))?;
     let mut role = |form, code, phase, bits| {
@@ -126,7 +129,7 @@ fn player_id(squad: &[Player], uid: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{known_ti, set_ti};
+    use crate::data::{known_ti, reset_tis, set_ti};
     use crate::planning::game_plan;
     use crate::types::{FitMode, GameStateKind, Lang};
 
@@ -168,6 +171,8 @@ mod tests {
         assert_eq!(known_ti(&t, "tempo"), None);
         set_ti(&mut t, "tempo", 2);
         assert_eq!(known_ti(&t, "tempo"), Some(2));
+        reset_tis(&mut t);
+        assert_eq!(known_ti(&t, "passing"), Some(2));
 
         let plan = game_plan(&t, &[], GameStateKind::Chase, &[], FitMode::Pure, Lang::En);
         assert!(plan.tactic.is_from_save());

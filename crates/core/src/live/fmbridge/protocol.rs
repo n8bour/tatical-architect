@@ -152,6 +152,30 @@ impl<T: BridgeTransport> FmbClient<T> {
         }
     }
 
+    /// Reads context nodes from FM's bindings tree (`TREE`, plugin >= 0.4.4), with no FM screen open.
+    /// One reply per node, `None` when it is not valid JSON.
+    pub(super) fn tree(&mut self, nodes: &[Value]) -> Result<Vec<Option<Value>>, BridgeError> {
+        let mut out = Vec::with_capacity(nodes.len());
+        for chunk in nodes.chunks(FmbIds::TREE_NODES_PER_CALL) {
+            let spec = json!({ "wait": FmbIds::TREE_WAIT_MS, "nodes": chunk });
+            let reply = match self.ok(&format!("TREE {spec}"), Self::READ_TIMEOUT_MS) {
+                Err(BridgeError::Protocol(msg)) if msg.contains("unknown command") => {
+                    return Err(BridgeError::State(
+                        self.l(
+                            "Este passo precisa do plugin 0.4.4+: reinstale o plugin em Definições › Integrações e reinicie o FM27.",
+                            "This step needs plugin 0.4.4+: reinstall the plugin from Settings › Integrations and restart FM27.",
+                        )
+                        .to_string(),
+                    ));
+                }
+                other => other?,
+            };
+            let mut parts = reply.split('\x1e');
+            out.extend(chunk.iter().map(|_| serde_json::from_str(parts.next()?).ok()));
+        }
+        Ok(out)
+    }
+
     pub fn ok(&mut self, cmd: &str, timeout_ms: u64) -> Result<String, BridgeError> {
         let r = self.call(cmd, timeout_ms)?;
         if !r.starts_with("OK") {
