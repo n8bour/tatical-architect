@@ -226,16 +226,21 @@ impl<T: BridgeTransport> FmbClient<T> {
             &format!("Reading {} players from FM", persons.len()),
         ));
         let club_opt = (!club.is_empty()).then_some(club.as_str());
+        let training_filtered = !active_at_club.is_empty();
         let players = self
             .read_persons(&persons, club_opt)?
             .into_iter()
-            .map(|lp| lp.player)
+            .map(|mut lp| {
+                lp.player.team_slot = Some(0);
+                lp.player
+            })
             .collect();
 
         Ok(BridgeSquadResult {
             team: c.team,
             club,
             players,
+            training_filtered,
         })
     }
 

@@ -6,7 +6,7 @@ use crate::data::tested_tactics::{TestedTactic, TESTED_TACTICS};
 use crate::data::{l, role_by_id, slot_info};
 use crate::engine::audit::audit_tactic_with_league;
 use crate::engine::hungarian::hungarian;
-use crate::engine::scoring::{role_score, slot_score};
+use crate::engine::scoring::{foot_factor, role_score, slot_score};
 use crate::engine::season_points::{
     attribute_points, combined_loss, position_loss, role_fit_points, typical_points,
 };
@@ -217,6 +217,7 @@ fn pick_players(t: &mut Tactic, table: &PointTable, players: &[Player], cfg: &Ge
         .map(|s| {
             let ip = slot_info(&t.ip_form, &s.ip_code).expect("tested slot");
             let oop = slot_info(&t.oop_form, &s.oop_code).expect("tested slot");
+            let ip_role = role_by_id(&s.ip);
             let fit = |p: &Player, role: &str, m: &SlotMeta| {
                 role_by_id(role)
                     .and_then(|r| role_score(p, r, m.group, cfg.fit_mode))
@@ -224,10 +225,17 @@ fn pick_players(t: &mut Tactic, table: &PointTable, players: &[Player], cfg: &Ge
             };
             let mut row = vec![EMPTY; columns];
             for (pi, p) in players.iter().enumerate() {
-                let role_fit = fit(p, &s.ip, &ip) * 0.55 + fit(p, &s.oop, &oop) * 0.45;
+                let ff = if cfg.weak_foot_flanks {
+                    ip_role.map_or(1.0, |r| foot_factor(p, &ip, r))
+                } else {
+                    1.0
+                };
+                let role_fit = fit(p, &s.ip, &ip) * ff * 0.55 + fit(p, &s.oop, &oop) * 0.45;
+                let foot_penalty = (1.0 - ff) as f64 * 1.5;
                 let named = cfg.must.contains(&p.id) || cfg.star.as_ref() == Some(&p.id);
                 row[pi] = -(table.over_average(pi, &ip, &oop)
                     + role_fit_points(role_fit) as f64
+                    - foot_penalty
                     + f64::from(named) * MUST_PLAY
                     + f64::from(cfg.youth.contains(&p.id)) * YOUTH_POINTS);
             }
@@ -356,5 +364,42 @@ mod tests {
         assert_eq!(short_of_sharpness(&t, &players), [(name, 56)]);
         t.slots[1].pid = None;
         assert!(short_of_sharpness(&t, &players).is_empty());
+    }
+
+    #[test]
+    fn pick_players_respects_weak_foot_flanks() {
+        use crate::types::{Attr, Foot};
+        let mut base_squad = squad();
+        // Give two identical wide players opposing preferred feet on the left wing slot (ML).
+        let mk_wide = |id: &str, foot: Foot| {
+            let mut p = Player {
+                id: id.into(),
+                name: id.into(),
+                pos: vec!["M_LR".into(), "M_LR:L".into(), "WB_LR".into(), "WB_LR:L".into()],
+                pos_raw: "ML, WBL".into(),
+                foot: Some(foot),
+                ..Player::default()
+            };
+            for &a in &Attr::ALL {
+                p.a.insert(a, 15.0);
+            }
+            p.pos_r.insert("ml".into(), 20.0);
+            p.pos_r.insert("wbl".into(), 20.0);
+            p
+        };
+        // Right-footed first, left-footed second — ML Winger prefers left foot.
+        base_squad.push(mk_wide("right_ml", Foot::R));
+        base_squad.push(mk_wide("left_ml", Foot::L));
+
+        let mut t = TESTED_TACTICS[0].tactic();
+        let table = PointTable::new(&base_squad, None);
+        let cfg = GeneratorConfig {
+            fit_mode: FitMode::Me,
+            weak_foot_flanks: true,
+            ..GeneratorConfig::default()
+        };
+        pick_players(&mut t, &table, &base_squad, &cfg);
+        let ml = t.slots.iter().find(|s| s.ip_code == "ML").unwrap();
+        assert_eq!(ml.pid.as_deref(), Some("left_ml"));
     }
 }

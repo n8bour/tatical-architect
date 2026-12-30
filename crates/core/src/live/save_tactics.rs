@@ -22,8 +22,11 @@ pub(super) struct RawSlot {
     pub(super) ip_role: u64,
     pub(super) oop: u64,
     pub(super) oop_role: u64,
-    /// FM unique id.
+    /// Save-internal `fmsave` player `uid` (`selections.player_uid`).
     pub(super) player: Option<i64>,
+    /// FM database `unique_id` matching bridge / CSV squads when `p.uid` is absent.
+    #[serde(default)]
+    pub(super) player_unique_id: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -77,7 +80,7 @@ pub(super) fn to_tactic(r: &RawTactic, squad: &[Player], unknown_roles: &mut usi
                 oop_code: oop_code.to_string(),
                 ip: role(ip_form, ip_code, Phase::Ip, s.ip_role).to_string(),
                 oop: role(oop_form, oop_code, Phase::Oop, s.oop_role).to_string(),
-                pid: s.player.and_then(|uid| player_id(squad, uid)),
+                pid: player_id(squad, s.player, s.player_unique_id),
                 pis: Vec::new(),
             })
         })
@@ -118,12 +121,24 @@ fn role_id(form: &Formation, code: &str, phase: Phase, bits: u64) -> Option<&'st
         .map(|r| r.id)
 }
 
-fn player_id(squad: &[Player], uid: i64) -> Option<String> {
-    let uid = uid.to_string();
-    squad
-        .iter()
-        .find(|p| p.uid.as_deref() == Some(uid.as_str()))
-        .map(|p| p.id.clone())
+fn player_id(squad: &[Player], uid: Option<i64>, unique_id: Option<i64>) -> Option<String> {
+    if let Some(u) = uid {
+        let u_str = u.to_string();
+        if let Some(p) = squad.iter().find(|p| p.uid.as_deref() == Some(u_str.as_str())) {
+            return Some(p.id.clone());
+        }
+    }
+    if let Some(uq) = unique_id {
+        let uq_str = uq.to_string();
+        if let Some(p) = squad.iter().find(|p| {
+            p.uniq.as_deref() == Some(uq_str.as_str())
+                || p.meta.uid.as_deref() == Some(uq_str.as_str())
+                || p.id.strip_prefix('u') == Some(uq_str.as_str())
+        }) {
+            return Some(p.id.clone());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -197,5 +212,31 @@ mod tests {
         let odd_role = TACTIC_3133.replace("\"ip_role\":4096", "\"ip_role\":12345");
         let read = parse_save_tactics(&odd_role, &[]);
         assert_eq!((read.tactics[0].slots[0].ip.as_str(), read.unknown_roles), ("gk_ip", 1));
+    }
+
+    #[test]
+    fn links_players_via_player_unique_id_when_uid_absent() {
+        let json = TACTIC_3133.replace("\"player\":77", "\"player\":77,\"player_unique_id\":9001");
+        let bridge_keeper = Player {
+            id: "u9001".into(),
+            uid: None,
+            uniq: Some("9001".into()),
+            ..Default::default()
+        };
+        let read = parse_save_tactics(&json, &[bridge_keeper]);
+        assert_eq!(read.tactics[0].slots[0].pid.as_deref(), Some("u9001"));
+
+        let csv_keeper = Player {
+            id: "n:keeper".into(),
+            uid: None,
+            uniq: None,
+            meta: crate::types::PlayerMeta {
+                uid: Some("9001".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let read2 = parse_save_tactics(&json, &[csv_keeper]);
+        assert_eq!(read2.tactics[0].slots[0].pid.as_deref(), Some("n:keeper"));
     }
 }

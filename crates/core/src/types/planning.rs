@@ -252,6 +252,12 @@ pub struct GeneratorConfig {
     /// The tactic in use, to count what a switch makes the squad relearn.
     #[serde(default)]
     pub current: Option<Tactic>,
+    /// Player IDs temporarily unavailable (e.g., long-term injuries or suspensions).
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Whether B / Reserve / Youth players (`team_slot > 0`) are eligible for generation.
+    #[serde(default)]
+    pub include_reserves: bool,
 }
 
 impl Default for GeneratorConfig {
@@ -268,6 +274,8 @@ impl Default for GeneratorConfig {
             weak_foot_flanks: true,
             league: None,
             current: None,
+            exclude: Vec::new(),
+            include_reserves: false,
         }
     }
 }
@@ -763,6 +771,7 @@ impl ScoutPlayer {
             stats: None,
             traits: Vec::new(),
             sharpness: None,
+            team_slot: None,
         }
     }
 }
@@ -811,10 +820,23 @@ impl AttrLookup for ScoutPlayer {
     fn age_years(&self) -> Option<f32> {
         self.age.map(|v| v as f32)
     }
+
+    #[inline]
+    fn pos_rating(&self, group: PosGroup, side: Side) -> Option<f32> {
+        ScoutPosKey::ALL.into_iter().find_map(|key| {
+            let (g, s) = key.group_and_side();
+            let same = g == group && s.is_none_or(|s| s == side);
+            same.then(|| {
+                let v = self.pos_r[key as usize];
+                (v > 0).then_some(v as f32)
+            })
+            .flatten()
+        })
+    }
 }
 
 pub const SCOUT_DB_CACHE_MAGIC: [u8; 4] = *b"TASD";
-pub const SCOUT_DB_CACHE_VERSION: u32 = 6;
+pub const SCOUT_DB_CACHE_VERSION: u32 = 7;
 
 /// The user's club's budgets in the latest month the save keeps for it, as stored (the game can
 /// display them in another currency). Weekly amounts are per week.

@@ -102,6 +102,8 @@ pub struct BridgeSquadResult {
     pub team: i64,
     pub club: String,
     pub players: Vec<Player>,
+    /// True when `TEAM_PLAYERS` was intersected with `PROP_TRAINING_PLAYERS` (excluding loaned-out players).
+    pub training_filtered: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

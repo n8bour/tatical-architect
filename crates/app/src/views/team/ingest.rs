@@ -1,7 +1,7 @@
 use super::*;
 use crate::views::tactic_start::start_tactic;
 use crate::views::training::take_live_training;
-use crate::state::{BackendBridgeTransport, ToastKind};
+use crate::state::{BackendBridgeTransport, NavSection, TeamTab, ToastAction, ToastKind};
 use crate::ArchitectApp;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -158,6 +158,49 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                             .collect();
                         fill_save_extras(&mut r.players, &extras, false);
                     }
+                    // When the bridge couldn't intersect PROP_TRAINING_PLAYERS, cross-check against
+                    // the save DB / previous squad so players loaned out elsewhere stay marked away.
+                    if !r.training_filtered {
+                        let live_club = r.club.trim();
+                        let prev_by_uniq: HashMap<String, (String, bool)> = this
+                            .state
+                            .squad
+                            .iter()
+                            .filter_map(|p| {
+                                let u = p.uniq.as_deref()?;
+                                let c = p.club.as_deref()?;
+                                Some((u.to_string(), (c.to_string(), p.loan == Some(true))))
+                            })
+                            .collect();
+                        let db_by_uniq: HashMap<String, (String, bool)> = this
+                            .state
+                            .scout_db
+                            .as_ref()
+                            .map(|db| {
+                                db.players
+                                    .iter()
+                                    .filter_map(|sp| {
+                                        let u = sp.uniq.as_deref()?;
+                                        (!sp.club.is_empty()).then(|| (u.to_string(), (sp.club.clone(), sp.loan)))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for p in &mut r.players {
+                            let Some(u) = p.uniq.as_deref() else { continue };
+                            let save_info = db_by_uniq.get(u).or_else(|| prev_by_uniq.get(u));
+                            if let Some((save_club, is_loan)) = save_info {
+                                if *is_loan
+                                    && !live_club.is_empty()
+                                    && !save_club.trim().eq_ignore_ascii_case(live_club)
+                                {
+                                    p.club = Some(save_club.clone());
+                                    p.meta.club = Some(save_club.clone());
+                                    p.loan = Some(true);
+                                }
+                            }
+                        }
+                    }
                     let count = r.players.len();
                     let club = r.club.clone();
                     replace_squad(
@@ -177,18 +220,33 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                         Lang::Pt => format!("Plantel atualizado do FM{}: {} jogadores.", suffix, count),
                         Lang::En => format!("Squad refreshed from FM{}: {} players.", suffix, count),
                     };
-                    let kind = match focuses {
-                        Ok(live) => {
-                            take_live_training(this, live);
-                            ToastKind::Success
-                        }
-                        Err(err) => {
-                            let what = l(lang, "Focos de treino não lidos", "Training focuses not read");
-                            msg.push_str(&format!(" {what}: {err}"));
-                            ToastKind::Warn
-                        }
-                    };
-                    this.state.set_toast(msg, kind);
+                    let mut kind = ToastKind::Success;
+                    if !r.training_filtered {
+                        msg.push(' ');
+                        msg.push_str(l(
+                            lang,
+                            "(Lista de treino indisponível — emprestados verificados pelo save.)",
+                            "(Training list unavailable — loaned-out players checked against the save.)",
+                        ));
+                        kind = ToastKind::Warn;
+                    }
+                    if let Err(err) = focuses {
+                        let what = l(lang, "Focos de treino não lidos", "Training focuses not read");
+                        msg.push_str(&format!(" {what}: {err}"));
+                        kind = ToastKind::Warn;
+                    } else if let Ok(live) = focuses {
+                        take_live_training(this, live);
+                    }
+                    this.state.set_toast_action(
+                        msg,
+                        kind,
+                        ToastAction::navigate(
+                            lang.pick("Gerar tática", "Generate tactic"),
+                            NavSection::Team,
+                            Some(TeamTab::Generator),
+                            None,
+                        ),
+                    );
                 }
                 (Ok(_), person_ids) => {
                     this.state.bridge_person_ids.extend(person_ids);
@@ -202,7 +260,16 @@ pub(crate) fn spawn_refresh_squad_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                     );
                 }
                 (Err(err), _) => {
-                    this.state.set_toast(err.to_string(), ToastKind::Error);
+                    this.state.set_toast_action(
+                        err.to_string(),
+                        ToastKind::Error,
+                        ToastAction::navigate(
+                            lang.pick("Abrir Definições", "Open Settings"),
+                            NavSection::Settings,
+                            None,
+                            None,
+                        ),
+                    );
                 }
             }
             cx.notify();
@@ -254,7 +321,7 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                 (Ok(Some(nx)), person_ids) => {
                     this.state.bridge_person_ids.extend(person_ids);
                     let Some(db) = &this.state.scout_db else {
-                        this.state.set_toast(
+                        this.state.set_toast_action(
                             format!(
                                 "{}: {} — {}",
                                 l(lang, "Próximo adversário detetado", "Next opponent detected"),
@@ -266,6 +333,12 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                                 )
                             ),
                             ToastKind::Warn,
+                            ToastAction::navigate(
+                                lang.pick("Abrir Prospeção", "Open Scouting"),
+                                NavSection::Scouting,
+                                None,
+                                None,
+                            ),
                         );
                         cx.notify();
                         return;
@@ -330,7 +403,16 @@ pub(crate) fn spawn_next_opponent_from_fm(app: &mut ArchitectApp, cx: &mut Conte
                     }
                 }
                 (Err(err), _) => {
-                    this.state.set_toast(err.to_string(), ToastKind::Error);
+                    this.state.set_toast_action(
+                        err.to_string(),
+                        ToastKind::Error,
+                        ToastAction::navigate(
+                            lang.pick("Abrir Definições", "Open Settings"),
+                            NavSection::Settings,
+                            None,
+                            None,
+                        ),
+                    );
                 }
             }
             cx.notify();

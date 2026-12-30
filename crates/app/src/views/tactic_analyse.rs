@@ -8,7 +8,7 @@ use crate::views::tactic_sheet::spawn_print_sheet;
 use crate::views::tactic_start::{start_from_template, template_items};
 use crate::views::team::{apply_tactic_to_app, sync_animated_pitch};
 use crate::widgets::common::{
-    attr_color, badge_pill, page_title, pal, panel, panel_title, score_color,
+    attr_color, badge_pill, help_tip, page_title, pal, panel, panel_title, score_color,
     score_ring, select_menu_on, suitability_bar, with_alpha, BadgeTone, RADIUS,
 };
 use crate::widgets::coverage_map::{coverage_legend, coverage_map};
@@ -812,12 +812,42 @@ pub fn render_tactic_analyse(
                 .child(score_ring(audit.overall, 88.0, cx))
                 .child(bars),
         )
-        .child(muted(cx_line, &theme));
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(muted(cx_line, &theme)))
+                .child(help_tip(
+                    "an-complexity-tip",
+                    l(
+                        lang,
+                        "A complexidade mede quantas instruções saem do padrão (cada passo soma carga mental). Acima da capacidade do XI a equipa demora mais a assimilar.",
+                        "Complexity measures how far instructions move away from default (each step adds mental load). Above the XI's cap the squad takes longer to absorb it.",
+                    ),
+                    cx,
+                )),
+        );
 
     let mut findings_panel = panel(cx)
         .w_full()
         .gap_3()
-        .child(panel_title(l(lang, "Diagnóstico", "Diagnosis"), cx).mb_0());
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(panel_title(l(lang, "Diagnóstico", "Diagnosis"), cx).mb_0()))
+                .child(help_tip(
+                    "an-diagnosis-tip",
+                    l(
+                        lang,
+                        "Verifica largura, presença na área, rest-defence, coerência das instruções e encaixe físico/mental do XI.",
+                        "Checks width, box presence, rest-defence, instruction coherence, and the XI's physical/mental fit.",
+                    ),
+                    cx,
+                )),
+        );
     for f in &audit.findings {
         findings_panel = findings_panel.child(
             div()
@@ -1302,11 +1332,28 @@ fn render_synergy(
         .w_full()
         .gap_3()
         .child(
-            panel_title(
-                l(lang, "Sinergia entre papéis — todas as fases", "Role synergy — every phase"),
-                cx,
-            )
-            .mb_0(),
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().flex_1().min_w_0().child(
+                        panel_title(
+                            l(lang, "Sinergia entre papéis — todas as fases", "Role synergy — every phase"),
+                            cx,
+                        )
+                        .mb_0(),
+                    ),
+                )
+                .child(help_tip(
+                    "an-synergy-tip",
+                    l(
+                        lang,
+                        "Avalia ligações entre papéis (construção, criação→finalização, flancos e cobertura). Não lê as linhas verdes de parceria do FM entre jogadores específicos.",
+                        "Scores role-level links (build-up, creator→finisher, flanks, and cover). It does not read FM's green partnership lines between specific players.",
+                    ),
+                    cx,
+                )),
         )
         .child(
             div()

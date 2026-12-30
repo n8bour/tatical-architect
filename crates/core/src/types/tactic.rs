@@ -285,6 +285,9 @@ pub struct Player {
     /// Match sharpness in percent, as of the last save read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharpness: Option<f32>,
+    /// FM team slot within the club (`0` = first team, `> 0` = B/Reserves/Youth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_slot: Option<u8>,
 }
 
 /// Shared read-only view over player attributes/positions/foot so scoring formulas work
@@ -298,6 +301,10 @@ pub trait AttrLookup {
     fn foot_side(&self) -> Option<Foot>;
     fn height_cm(&self) -> Option<f32>;
     fn age_years(&self) -> Option<f32>;
+    /// FM 1–20 positional proficiency rating if known.
+    fn pos_rating(&self, _group: PosGroup, _side: Side) -> Option<f32> {
+        None
+    }
 }
 
 impl AttrLookup for Player {
@@ -309,7 +316,10 @@ impl AttrLookup for Player {
     #[inline]
     fn has_pos_group(&self, group: PosGroup) -> bool {
         let code = group.code();
-        self.pos.iter().any(|p| p == code)
+        self.pos.iter().any(|p| {
+            p.strip_prefix(code)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
     }
 
     #[inline]
@@ -359,6 +369,27 @@ impl AttrLookup for Player {
     #[inline]
     fn age_years(&self) -> Option<f32> {
         self.age
+    }
+
+    fn pos_rating(&self, group: PosGroup, side: Side) -> Option<f32> {
+        let direct = ScoutPosKey::ALL.into_iter().find_map(|key| {
+            let (g, s) = key.group_and_side();
+            let same = g == group && s.is_none_or(|s| s == side);
+            same.then(|| self.pos_r.get(ScoutPosKey::NAMES[key as usize]).copied())
+                .flatten()
+        });
+        if direct.is_some() {
+            return direct;
+        }
+        match group {
+            PosGroup::St => self
+                .pos_r
+                .get("st")
+                .or_else(|| self.pos_r.get("sc"))
+                .copied(),
+            PosGroup::Dm => self.pos_r.get("dmc").copied(),
+            _ => None,
+        }
     }
 }
 

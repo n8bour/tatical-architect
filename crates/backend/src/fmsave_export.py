@@ -41,9 +41,10 @@ def _watch_selected_tactics():
         reader._read_selection_part = watch
     return selected
 
-def _first_team_tactics(save, club_uids):
+def _first_team_tactics(save, club_uids, players):
     _read_tactics_without_routines()
     selected = _watch_selected_tactics()
+    uid_to_uniq = {p.uid: p.unique_id for p in players if p.uid is not None and p.unique_id is not None}
     mine = lambda row: row.club_uid in club_uids and row.team_slot == 0
     xi = {x.slot: x.player_uid for x in save.selections() if mine(x) and not x.substitute}
     rows = []
@@ -64,6 +65,7 @@ def _first_team_tactics(save, club_uids):
                 "oop_role": _role_bits(t.slots[d], "out_of_possession"),
                 # The save has one XI, for the selected tactic.
                 "player": xi.get(x.number) if is_selected else None,
+                "player_unique_id": uid_to_uniq.get(xi.get(x.number)) if is_selected and xi.get(x.number) is not None else None,
             } for x, d in zip(t.slots, defends)],
         })
     return rows
@@ -85,7 +87,7 @@ with fmsave.open(save_path) as s:
     except Exception:
         budget_month = None
     try:
-        tactics = _first_team_tactics(s, managed_uids) if tactics_out else []
+        tactics = _first_team_tactics(s, managed_uids, players) if tactics_out else []
     except Exception:
         tactics = []
     # Open bids for the managed club's players (fmsave marks these fields as unconfirmed).

@@ -2,7 +2,7 @@
 //! "… in FM" buttons (connected: primary + action; not connected: outline, opens Settings and the
 //! tooltip says what is missing) and the off-thread tactic write.
 
-use crate::state::{BackendBridgeTransport, NavSection, ToastKind};
+use crate::state::{BackendBridgeTransport, NavSection, TeamTab, ToastAction, ToastKind};
 use crate::views::team::apply_tactic_to_app;
 use crate::ArchitectApp;
 use gpui_kit::component::button::Button;
@@ -134,7 +134,16 @@ fn spawn_refresh_tactic_from_fm(app: &mut ArchitectApp, cx: &mut Context<Archite
                     apply_tactic_to_app(this, read.tactic, true, cx);
                     this.state.set_toast(msg, kind);
                 }
-                Err(err) => this.state.set_toast(err.to_string(), ToastKind::Error),
+                Err(err) => this.state.set_toast_action(
+                    err.to_string(),
+                    ToastKind::Error,
+                    ToastAction::navigate(
+                        this.state.lang.pick("Abrir Definições", "Open Settings"),
+                        NavSection::Settings,
+                        None,
+                        None,
+                    ),
+                ),
             }
             cx.notify();
         });
@@ -181,13 +190,19 @@ pub fn spawn_bridge_tactic(app: &mut ArchitectApp, create: bool, cx: &mut Contex
         return;
     }
     if app.state.squad.len() < 11 {
-        app.state.set_toast(
+        app.state.set_toast_action(
             l(
                 lang,
                 "Precisa de pelo menos 11 jogadores no plantel",
                 "You need at least 11 players in the squad",
             ),
             ToastKind::Warn,
+            ToastAction::navigate(
+                l(lang, "Ir para o plantel", "Go to squad"),
+                NavSection::Team,
+                Some(TeamTab::Squad),
+                None,
+            ),
         );
         cx.notify();
         return;
@@ -240,7 +255,16 @@ pub fn spawn_bridge_tactic(app: &mut ArchitectApp, create: bool, cx: &mut Contex
                         ToastKind::Success,
                     );
                 }
-                Err(err) => this.state.set_toast(err.to_string(), ToastKind::Error),
+                Err(err) => this.state.set_toast_action(
+                    err.to_string(),
+                    ToastKind::Error,
+                    ToastAction::navigate(
+                        this.state.lang.pick("Abrir Definições", "Open Settings"),
+                        NavSection::Settings,
+                        None,
+                        None,
+                    ),
+                ),
             }
             spawn_refresh_bridge_status(this, cx);
             cx.notify();

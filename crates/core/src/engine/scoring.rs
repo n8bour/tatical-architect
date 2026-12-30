@@ -194,7 +194,17 @@ pub fn slot_score(p: &impl AttrLookup, t: &Tactic, slot: &SlotAssignment, mode: 
         (None, Some(o)) => o.score as f32,
         (None, None) => return 0,
     };
-    let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side));
+    let pf = match mode {
+        FitMode::Me => {
+            use crate::engine::season_points::{combined_loss, position_loss};
+            let loss = combined_loss(
+                position_loss(p, a.group, a.side),
+                position_loss(p, b.group, b.side),
+            );
+            (1.0 - loss * 0.1).max(0.1)
+        }
+        FitMode::Pure => slot_pos_factor(p, (a.group, a.side), (b.group, b.side)),
+    };
     let ff = ip_role.map(|r| foot_factor(p, &a, r)).unwrap_or(1.0);
     (base * pf * ff).round().clamp(0.0, 100.0) as u8
 }

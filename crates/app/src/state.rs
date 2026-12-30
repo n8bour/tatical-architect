@@ -272,12 +272,49 @@ pub enum ToastKind {
     Error,
 }
 
+/// Optional clickable action shown inside a toast notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastAction {
+    Navigate {
+        label: String,
+        section: NavSection,
+        team_tab: Option<TeamTab>,
+        tactic_tab: Option<TacticTab>,
+    },
+    OpenSetPieceApply {
+        label: String,
+    },
+}
+
+impl ToastAction {
+    pub fn navigate(
+        label: impl Into<String>,
+        section: NavSection,
+        team_tab: Option<TeamTab>,
+        tactic_tab: Option<TacticTab>,
+    ) -> Self {
+        Self::Navigate {
+            label: label.into(),
+            section,
+            team_tab,
+            tactic_tab,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Navigate { label, .. } | Self::OpenSetPieceApply { label } => label.as_str(),
+        }
+    }
+}
+
 /// Transient notification toast.
 #[derive(Debug, Clone)]
 pub struct ToastState {
     pub message: String,
     pub kind: ToastKind,
     pub created_at: Instant,
+    pub action: Option<ToastAction>,
 }
 
 impl ToastState {
@@ -286,7 +323,13 @@ impl ToastState {
             message: message.into(),
             kind,
             created_at: Instant::now(),
+            action: None,
         }
+    }
+
+    pub fn with_action(mut self, action: ToastAction) -> Self {
+        self.action = Some(action);
+        self
     }
 }
 
@@ -710,6 +753,21 @@ impl AppState {
             Lang::Pt => message,
         };
         self.toast = Some(ToastState::new(message, kind));
+    }
+
+    /// Shows an interactive toast carrying an action button.
+    pub fn set_toast_action(
+        &mut self,
+        message: impl Into<String>,
+        kind: ToastKind,
+        action: ToastAction,
+    ) {
+        let message = message.into();
+        let message = match self.lang {
+            Lang::En => t(Lang::En, &message),
+            Lang::Pt => message,
+        };
+        self.toast = Some(ToastState::new(message, kind).with_action(action));
     }
 
     pub fn clear_toast(&mut self) {

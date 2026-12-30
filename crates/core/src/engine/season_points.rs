@@ -8,7 +8,7 @@
 
 use crate::data::me_weights::me_weights_for;
 use crate::engine::scoring::pos_factor;
-use crate::types::{Attr, AttrLookup, Player, PosGroup, ScoutPosKey, Side, SlotMeta};
+use crate::types::{Attr, AttrLookup, Player, PosGroup, Side, SlotMeta};
 
 /// Attribute value used for anything unknown, and the reference player without league data.
 const TYPICAL: f32 = 12.0;
@@ -37,14 +37,8 @@ fn points_for(group: PosGroup, value: impl Fn(Attr) -> f32) -> f32 {
 }
 
 /// FM's 1-20 rating of `p` in a position; estimated from his listed positions when it is unknown.
-pub(crate) fn position_rating(p: &Player, group: PosGroup, side: Side) -> f32 {
-    let known = ScoutPosKey::ALL.into_iter().find_map(|key| {
-        let (g, s) = key.group_and_side();
-        let same = g == group && s.is_none_or(|s| s == side);
-        same.then(|| p.pos_r.get(ScoutPosKey::NAMES[key as usize]).copied())
-            .flatten()
-    });
-    known.unwrap_or_else(|| match pos_factor(p, group, side) {
+pub(crate) fn position_rating(p: &impl AttrLookup, group: PosGroup, side: Side) -> f32 {
+    p.pos_rating(group, side).unwrap_or_else(|| match pos_factor(p, group, side) {
         f if f >= 1.0 => 20.0,
         f if f >= 0.9 => 12.0,
         f if f >= 0.8 => 8.0,
@@ -69,7 +63,7 @@ fn rating_loss(rating: f32, group: PosGroup) -> f32 {
 }
 
 /// Points a season `p` loses to his rating in a position.
-pub fn position_loss(p: &Player, group: PosGroup, side: Side) -> f32 {
+pub fn position_loss(p: &impl AttrLookup, group: PosGroup, side: Side) -> f32 {
     rating_loss(position_rating(p, group, side), group)
 }
 
@@ -140,5 +134,29 @@ mod tests {
     fn a_low_rating_only_out_of_possession_costs_little() {
         let p = player(&[("dl", 20.0), ("ml", 1.0)], &[]);
         assert!(at(&p, "DL", "DL") - at(&p, "DL", "ML") < 0.5);
+    }
+
+    #[test]
+    fn position_rating_recognizes_legacy_keys_and_aligns_slot_score_me() {
+        use crate::engine::hungarian::new_tactic;
+        use crate::engine::scoring::{slot_score, FitMode};
+        use crate::types::Lang;
+
+        let st = player(&[("st", 18.0)], &[]);
+        let sc = player(&[("sc", 14.0)], &[]);
+        let dmc = player(&[("dmc", 17.0)], &[]);
+        assert_eq!(position_rating(&st, PosGroup::St, Side::C), 18.0);
+        assert_eq!(position_rating(&sc, PosGroup::St, Side::C), 14.0);
+        assert_eq!(position_rating(&dmc, PosGroup::Dm, Side::C), 17.0);
+
+        let t = new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", Lang::En);
+        let dl_slot = t.slots.iter().find(|s| s.ip_code == "DL").unwrap();
+        let mut p_mid = player(&[("dl", 14.0)], &[]);
+        let mut p_low = player(&[("dl", 1.0)], &[]);
+        for &a in &Attr::ALL {
+            p_mid.a.insert(a, 14.0);
+            p_low.a.insert(a, 14.0);
+        }
+        assert!(slot_score(&p_mid, &t, dl_slot, FitMode::Me) > slot_score(&p_low, &t, dl_slot, FitMode::Me));
     }
 }

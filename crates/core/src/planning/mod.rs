@@ -21,8 +21,9 @@ pub mod training;
 
 pub use gameplans::{game_intent, game_plan, scenario_meta};
 pub use generator::{
-    changed_familiarity_areas, depth_chart, filter_generator_squad, form_depth, formation_pairs,
-    generate_tactic, pair_cost, tactic_change_note, weak_spots, FormationPair,
+    changed_familiarity_areas, depth_chart, filter_generator_pool, filter_generator_squad,
+    form_depth, formation_pairs, generate_tactic, pair_cost, tactic_change_note, weak_spots,
+    FilteredSquad, FormationPair,
 };
 mod far_post;
 pub use tested_xi::short_of_sharpness;
@@ -36,8 +37,8 @@ pub use release_clause::{
 pub use scouting::{
     best_gain, best_roles, enrich_from_scout, game_date_from_info, id_counts, infer_game_date,
     join_likelihood, merge_live_players_into_scout_db, months_until, pa_range, parse_nations,
-    parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player, scout_filter,
-    scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
+    parse_save_squad, parse_scout_db, parse_scout_sync, reach_likelihood, reach_likelihood_player,
+    scout_filter, scout_presets, split_csv_line, JOIN_INTERESTED, SCOUT_COLUMNS,
 };
 pub use scout_similar::{similar_players, Similar};
 pub use match_plan::TiSection;

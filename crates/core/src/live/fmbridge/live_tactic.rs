@@ -60,6 +60,7 @@ impl<T: BridgeTransport> FmbClient<T> {
                     oop: s.oop,
                     oop_role: s.oop_role.unwrap_or(0),
                     player: None,
+                    player_unique_id: None,
                 })
                 .collect(),
         };

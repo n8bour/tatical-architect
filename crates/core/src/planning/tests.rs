@@ -1726,3 +1726,34 @@
             "expected protective PIs for underdog, got {all_pis:?}"
         );
     }
+
+    #[test]
+    fn compute_pos_fields_falls_back_to_best_rating_below_15() {
+        let csv = "\
+uid,unique_id,name,age,ability_current,ability_potential,positions_gk,positions_dl,positions_dc,positions_dr,positions_dm,positions_ml,positions_mc,positions_mr,positions_aml,positions_amc,positions_amr,positions_stc,positions_wbl,positions_wbr,attributes_tackling,attributes_passing,attributes_pace
+1,1001,Youth CB,17,80,140,1,4,12,4,8,1,5,1,1,1,1,1,1,1,11,10,12
+";
+        let db = parse_scout_db(csv, Lang::En, |_, _| {}).expect("parsed db");
+        let p = db.players[0].to_player();
+        assert_eq!(p.pos, vec!["DC"], "max rating below 15 must fall back to best position");
+        assert_eq!(p.pos_raw, "DC");
+        assert_eq!(crate::engine::scoring::pos_factor(&p, PosGroup::Gk, crate::types::Side::C), 0.1);
+        assert_eq!(crate::engine::scoring::pos_factor(&p, PosGroup::Dc, crate::types::Side::C), 1.0);
+    }
+
+    #[test]
+    fn parse_save_squad_reads_sharpness_traits_and_team_slot() {
+        let csv = "\
+uid,unique_id,name,age,ability_current,ability_potential,positions_dc,positions_stc,raw_match_sharpness,traits,team_slot,attributes_tackling,attributes_finishing,attributes_pace
+10,2001,First Teamer,25,135,145,20,1,7500,\"Places Shots, Tries Killer Balls Often\",0,15,8,13
+11,2002,Reserve Striker,19,95,140,1,18,9250,,1,6,14,15
+";
+        let players = super::parse_save_squad(csv, Lang::En);
+        assert_eq!(players.len(), 2);
+        assert_eq!(players[0].sharpness, Some(75.0));
+        assert_eq!(players[0].team_slot, Some(0));
+        assert!(!players[0].traits.is_empty(), "expected parsed traits on first teamer");
+        assert_eq!(players[1].sharpness, Some(92.5));
+        assert_eq!(players[1].team_slot, Some(1));
+        assert!(players[1].traits.is_empty());
+    }
