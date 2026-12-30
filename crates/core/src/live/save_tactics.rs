@@ -11,6 +11,7 @@ use serde::Deserialize;
 struct RawTactic {
     name: String,
     mentality: usize,
+    selected: bool,
     slots: Vec<RawSlot>,
 }
 
@@ -27,9 +28,8 @@ struct RawSlot {
 pub struct SaveTactics {
     /// In FM's order.
     pub tactics: Vec<Tactic>,
-    /// Whether `tactics` starts with the one selected in FM. FM keeps it first (seen on two saves and
-    /// in the running game), so this is false only when its shape was skipped.
-    pub has_selected: bool,
+    /// Index in `tactics` of the one selected in FM, unless it was skipped.
+    pub selected: Option<usize>,
     /// Names of the tactics whose shape the app does not have.
     pub skipped: Vec<String>,
     /// Roles the app has no FM id for, replaced by the position's default role.
@@ -40,10 +40,12 @@ pub struct SaveTactics {
 pub fn parse_save_tactics(text: &str, squad: &[Player]) -> SaveTactics {
     let raw: Vec<RawTactic> = serde_json::from_str(text).unwrap_or_default();
     let mut out = SaveTactics::default();
-    for (ix, r) in raw.iter().enumerate() {
+    for r in &raw {
         match to_tactic(r, squad, &mut out.unknown_roles) {
             Some(t) => {
-                out.has_selected |= ix == 0;
+                if r.selected {
+                    out.selected = Some(out.tactics.len());
+                }
                 out.tactics.push(t);
             }
             None => out.skipped.push(r.name.clone()),
@@ -130,7 +132,7 @@ mod tests {
 
     /// An "Attacking 3-1-3-3 DM - Custom" from a real save. The centre-back and the right one swap
     /// places without the ball.
-    const TACTIC_3133: &str = r#"[{"name":"3-1-3-3","mentality":6,"slots":[
+    const TACTIC_3133: &str = r#"[{"name":"3-1-3-3","mentality":6,"selected":true,"slots":[
         {"ip":1,"ip_role":4096,"oop":1,"oop_role":2,"player":77},
         {"ip":16,"ip_role":16777216,"oop":2097168,"oop_role":8,"player":null},
         {"ip":2097168,"ip_role":2,"oop":16,"oop_role":32,"player":null},
@@ -172,12 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn the_selected_tactic_need_not_be_the_first() {
+        let (selected, _) = TACTIC_3133[1..].rsplit_once(']').unwrap();
+        let other = selected.replace("\"selected\":true", "\"selected\":false");
+        let read = parse_save_tactics(&format!("[{other},{selected}]"), &[]);
+        assert_eq!((read.tactics.len(), read.selected), (2, Some(1)));
+    }
+
+    #[test]
     fn unknown_shapes_and_roles_are_reported() {
         let odd_shape = TACTIC_3133.replace("\"ip\":128,", "\"ip\":8192,");
         let read = parse_save_tactics(&odd_shape, &[]);
         assert!(read.tactics.is_empty());
         assert_eq!(read.skipped, ["3-1-3-3"]);
-        assert!(!read.has_selected);
+        assert_eq!(read.selected, None);
 
         let odd_role = TACTIC_3133.replace("\"ip_role\":4096", "\"ip_role\":12345");
         let read = parse_save_tactics(&odd_role, &[]);

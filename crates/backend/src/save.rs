@@ -591,7 +591,7 @@ pub(crate) fn export_save_db_in_cache(path: &str, tmp: &Path) -> Result<SaveDb, 
     let budgetf = tmp.join("db_budget.csv");
     let offersf = tmp.join("db_offers.csv");
     let leaguef = tmp.join("db_league.csv");
-    let tacticsf = tmp.join("db_tactics.json");
+    let tacticsf = tmp.join("db_team_tactics.json");
     let infof = tmp.join("db_info.json");
     let squad_meta = tmp.join("squad.meta");
     let squadf = tmp.join("plantel.csv");
@@ -811,7 +811,7 @@ mod tests {
         fs::write(cache.join("db_clauses.csv"), "uid,general\n1,500\n").unwrap();
         fs::write(cache.join("db_budget.csv"), "club_uid,month\n7,2027-01-01\n").unwrap();
         fs::write(cache.join("db_offers.csv"), "player_uid,fee\n1,900\n").unwrap();
-        fs::write(cache.join("db_tactics.json"), "[]").unwrap();
+        fs::write(cache.join("db_team_tactics.json"), "[]").unwrap();
         fs::write(
             cache.join("db_league.csv"),
             "competition_id,competition_name,source,objective,club_uid,club_name,position,played,points,goals_for,goals_against\n11,Liga Portugal,table,challenge_for_league_title,7,My FC,1,10,27,22,5\n",

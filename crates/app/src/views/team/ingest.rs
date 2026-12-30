@@ -12,18 +12,18 @@ use ta_core::types::{
     Lang, Player,
 };
 
-/// Lists the tactics of the save just read and opens the first, which is the one selected in FM.
+/// Lists the tactics of the save just read and opens the one selected in FM.
 /// A tactic the user generated, opened or changed stays open.
 pub(crate) fn take_save_tactics(app: &mut ArchitectApp, text: &str, cx: &mut Context<ArchitectApp>) {
     let read = parse_save_tactics(text, &app.state.squad);
     let replaceable = !app.state.has_tactic() || app.state.is_auto_tactic();
-    let open = replaceable && read.has_selected;
+    let selected = read.selected.filter(|_| replaceable);
     if let Some(warning) = save_tactics_warning(&read, app.state.lang) {
         app.state.set_toast(warning, ToastKind::Warn);
     }
     app.state.save_tactics = read.tactics;
-    if let Some(selected) = app.state.save_tactics.first().filter(|_| open).cloned() {
-        start_tactic(app, selected, cx);
+    if let Some(ix) = selected {
+        start_tactic(app, app.state.save_tactics[ix].clone(), cx);
         app.state.auto_tactic = Some(app.state.tactic.clone());
     }
 }

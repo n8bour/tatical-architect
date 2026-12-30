@@ -1,10 +1,11 @@
 use super::*;
-use crate::data::{attr_name, l, role_by_id, ti_val};
-use crate::engine::scoring::{slot_score, training_plan, FitMode};
+use crate::data::{attr_name, default_role, group_of, l, role_by_id, slot_info, ti_val};
+use crate::engine::scoring::{best_roles_for_player, slot_score, training_plan, FitMode};
+use crate::engine::season_points::position_rating;
 use crate::types::{
     AdditionalFocusSpec, Attr, AttrLookup, AuditReport, BridgeCalendarDay, CalendarSlotEdit, IndividualTrainingRec, Lang,
     LiveTacticalEffectiveness, MentoringGroupRec, MentoringMember, OptimizedTrainingPlan, Player,
-    PosGroup, RestConditionRule, Role, ScheduleMode, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity, WeeklyDayPlan,
+    Phase, PosGroup, RestConditionRule, Role, ScheduleMode, Side, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity, WeeklyDayPlan,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -238,44 +239,95 @@ pub(super) fn build_rest_rules(tactic: &Tactic, players: &[Player], lang: Lang) 
         .collect()
 }
 
-pub(super) fn best_slot_for_non_starter<'a>(
-    player: &Player,
-    tactic: &'a Tactic,
-    fit_mode: FitMode,
-) -> Option<&'a SlotAssignment> {
-    if tactic.slots.is_empty() {
-        return None;
-    }
-    let is_gk = player.is_only_gk();
-    tactic
-        .slots
-        .iter()
-        .filter(|s| !is_gk || s.ip_code == "GK")
-        .max_by_key(|s| slot_score(player, tactic, s, fit_mode))
-        .or_else(|| tactic.slots.iter().max_by_key(|s| slot_score(player, tactic, s, fit_mode)))
+/// Lowest position ratings (1-20) at which a player trains a slot of the tactic. In the XI: "Accomplished"
+/// with the ball, as he defends there anyway. A backup: "Natural" with the ball and "Accomplished" without
+/// it. Otherwise he trains his own best position, whatever the tactic asks.
+const TRAINED_XI_MIN: f32 = 15.0;
+const TRAINED_BACKUP_MIN: f32 = 18.0;
+
+/// `position_rating`, except that without 1-20 ratings a listed position only counts as natural when
+/// FM says so.
+fn trained_rating(p: &Player, group: PosGroup, side: Side) -> f32 {
+    let rating = position_rating(p, group, side);
+    let not_natural = p.pos_r.is_empty()
+        && !p.nat_pos.is_empty()
+        && !p.nat_pos.iter().any(|n| n == group.code());
+    if not_natural { rating.min(TRAINED_XI_MIN) } else { rating }
 }
 
-pub(super) fn fallback_slot_for_player(player: &Player) -> (String, &'static str, &'static str) {
-    if player.is_only_gk() || player.has_pos_group(PosGroup::Gk) {
-        ("GK".into(), "gk_ip", "gk_oop")
-    } else if player.has_pos_group(PosGroup::Dc) {
-        ("DC".into(), "cb_ip", "cb_oop")
-    } else if player.has_pos_group(PosGroup::DLr) {
-        ("DL".into(), "fb_ip", "fb_oop")
-    } else if player.has_pos_group(PosGroup::WbLr) {
-        ("WBL".into(), "wb_ip", "wb_oop")
-    } else if player.has_pos_group(PosGroup::Dm) {
-        ("DM".into(), "dm_ip", "dm_oop")
-    } else if player.has_pos_group(PosGroup::St) {
-        ("ST".into(), "cf_ip", "cf_oop")
-    } else if player.has_pos_group(PosGroup::AmLr) {
-        ("AML".into(), "w_ip", "w_oop")
-    } else if player.has_pos_group(PosGroup::Amc) {
-        ("AMC".into(), "am_ip", "am_oop")
-    } else {
-        ("MC".into(), "cm_ip", "cm_oop")
+/// Slot code and roles a player trains.
+struct TrainedRole {
+    slot_code: String,
+    ip_role: &'static str,
+    oop_role: &'static str,
+}
+
+/// The tactic's slot for this player: his own in the XI, else the best one he can play.
+fn tactic_role(
+    player: &Player,
+    tactic: &Tactic,
+    own_slot: Option<&SlotAssignment>,
+    fit_mode: FitMode,
+) -> Option<TrainedRole> {
+    let rating = |form: &str, code: &str| {
+        slot_info(form, code).map_or(0.0, |m| trained_rating(player, m.group, m.side))
+    };
+    let plays_ip = |s: &&SlotAssignment, min| rating(&tactic.ip_form, &s.ip_code) >= min;
+    let backs_up = |s: &&SlotAssignment| {
+        plays_ip(s, TRAINED_BACKUP_MIN) && rating(&tactic.oop_form, &s.oop_code) >= TRAINED_XI_MIN
+    };
+    let slot = match own_slot {
+        Some(slot) => Some(slot).filter(|s| plays_ip(s, TRAINED_XI_MIN)),
+        None => tactic
+            .slots
+            .iter()
+            .filter(backs_up)
+            .max_by_key(|s| slot_score(player, tactic, s, fit_mode)),
+    }?;
+    Some(TrainedRole {
+        slot_code: slot.ip_code.clone(),
+        ip_role: role_by_id(&slot.ip)?.id,
+        oop_role: role_by_id(&slot.oop)?.id,
+    })
+}
+
+/// The player's best-rated position with the roles that suit him most there.
+fn natural_role(player: &Player, fit_mode: FitMode) -> TrainedRole {
+    let rating = |code: &str| {
+        let group = group_of(code);
+        let side = if code.ends_with('L') {
+            Side::L
+        } else if code.ends_with('R') {
+            Side::R
+        } else {
+            Side::C
+        };
+        trained_rating(player, group, side)
+    };
+    let best_role = |code: &str, phase| {
+        let group = group_of(code);
+        best_roles_for_player(player, group, phase, Some(code), false, 1, fit_mode)
+            .first()
+            .map(|r| (r.score, r.role_id))
+            .unwrap_or((0, default_role(group, phase)))
+    };
+    let code = TRAINED_POSITIONS
+        .into_iter()
+        .max_by(|a, b| {
+            let by_role = || best_role(a, Phase::Ip).0.cmp(&best_role(b, Phase::Ip).0);
+            rating(a).total_cmp(&rating(b)).then_with(by_role)
+        })
+        .expect("the list is not empty");
+    TrainedRole {
+        slot_code: code.to_string(),
+        ip_role: best_role(code, Phase::Ip).1,
+        oop_role: best_role(code, Phase::Oop).1,
     }
 }
+
+const TRAINED_POSITIONS: [&str; 14] = [
+    "GK", "DL", "DC", "DR", "WBL", "WBR", "DM", "ML", "MC", "MR", "AML", "AMC", "AMR", "ST",
+];
 
 /// Last age at which outfield players still train physical attributes first. FM27 players report
 /// that physicals barely grow from about 25, while technical and mental attributes still do.
@@ -527,18 +579,16 @@ pub(super) fn youth_dev_advice(player: &Player, is_starter: bool, lang: Lang) ->
     }
 }
 
-pub(super) fn build_individual_rec(
+fn build_individual_rec(
     player: &Player,
     is_starter: bool,
-    slot_code: String,
-    ip_role_id: &'static str,
-    oop_role_id: &'static str,
+    role: TrainedRole,
     lang: Lang,
 ) -> IndividualTrainingRec {
-    let ip_role = role_by_id(ip_role_id)
+    let ip_role = role_by_id(role.ip_role)
         .or_else(|| role_by_id(if player.is_only_gk() { "gk_ip" } else { "cm_ip" }))
         .expect("fallback IP role exists");
-    let oop_role = role_by_id(oop_role_id)
+    let oop_role = role_by_id(role.oop_role)
         .or_else(|| role_by_id(if player.is_only_gk() { "gk_oop" } else { "cm_oop" }))
         .expect("fallback OOP role exists");
 
@@ -551,7 +601,7 @@ pub(super) fn build_individual_rec(
         player_id: player.id.clone(),
         player_name: player.name.clone(),
         is_starter,
-        slot_code,
+        slot_code: role.slot_code,
         ip_role_id: ip_role.id,
         oop_role_id: oop_role.id,
         oop_training_id,
@@ -588,20 +638,9 @@ pub(super) fn build_individual_recs(
         if !starter_ids.insert(player.id.as_str()) {
             continue;
         }
-        let ip_id = role_by_id(&slot.ip)
-            .map(|r| r.id)
-            .unwrap_or(if player.is_only_gk() { "gk_ip" } else { "cm_ip" });
-        let oop_id = role_by_id(&slot.oop)
-            .map(|r| r.id)
-            .unwrap_or(if player.is_only_gk() { "gk_oop" } else { "cm_oop" });
-        recs.push(build_individual_rec(
-            player,
-            true,
-            slot.ip_code.clone(),
-            ip_id,
-            oop_id,
-            lang,
-        ));
+        let role = tactic_role(player, tactic, Some(slot), fit_mode)
+            .unwrap_or_else(|| natural_role(player, fit_mode));
+        recs.push(build_individual_rec(player, true, role, lang));
     }
 
     // Remaining squad sorted by PA headroom descending, then CA descending, then name.
@@ -624,21 +663,9 @@ pub(super) fn build_individual_recs(
     });
 
     for player in bench {
-        let (slot_code, ip_id, oop_id) = match best_slot_for_non_starter(player, tactic, fit_mode) {
-            Some(slot) => {
-                let ip_id = role_by_id(&slot.ip)
-                    .map(|r| r.id)
-                    .unwrap_or(if player.is_only_gk() { "gk_ip" } else { "cm_ip" });
-                let oop_id = role_by_id(&slot.oop)
-                    .map(|r| r.id)
-                    .unwrap_or(if player.is_only_gk() { "gk_oop" } else { "cm_oop" });
-                (slot.ip_code.clone(), ip_id, oop_id)
-            }
-            None => fallback_slot_for_player(player),
-        };
-        recs.push(build_individual_rec(
-            player, false, slot_code, ip_id, oop_id, lang,
-        ));
+        let role = tactic_role(player, tactic, None, fit_mode)
+            .unwrap_or_else(|| natural_role(player, fit_mode));
+        recs.push(build_individual_rec(player, false, role, lang));
     }
 
     recs

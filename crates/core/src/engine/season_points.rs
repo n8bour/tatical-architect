@@ -37,7 +37,7 @@ fn points_for(group: PosGroup, value: impl Fn(Attr) -> f32) -> f32 {
 }
 
 /// FM's 1-20 rating of `p` in a position; estimated from his listed positions when it is unknown.
-fn position_rating(p: &Player, group: PosGroup, side: Side) -> f32 {
+pub(crate) fn position_rating(p: &Player, group: PosGroup, side: Side) -> f32 {
     let known = ScoutPosKey::ALL.into_iter().find_map(|key| {
         let (g, s) = key.group_and_side();
         let same = g == group && s.is_none_or(|s| s == side);

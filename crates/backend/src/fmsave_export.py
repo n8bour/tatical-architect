@@ -25,12 +25,30 @@ def _role_bits(slot, phase):
     low = units[-1].second_bits_high if units else slot.unknown[phase + "_role_bits"] >> 32
     return (slot.unknown[phase + "_trail_bits"] << 32 | low) & ~ROLE_FLAGS
 
+def _watch_selected_tactics():
+    """Fills the returned dict with each team's selected tactic index as fmsave walks the save. It is
+    the 32-bit word before the 16-bit tactic count (-1 without tactics), which fmsave does not ship.
+    Checked against the running game and on saves with different selected tactics."""
+    from fmsave.readers import tactics as reader
+    selected = {}
+    read_part = getattr(reader, "_read_selection_part", None)
+    if read_part:
+        def watch(section, start, *args):
+            part = read_part(section, start, *args)
+            team_id = int.from_bytes(section[start:start + 4], "little")
+            selected[team_id] = int.from_bytes(section[part.end - 6:part.end - 2], "little")
+            return part
+        reader._read_selection_part = watch
+    return selected
+
 def _first_team_tactics(save, club_uids):
     _read_tactics_without_routines()
+    selected = _watch_selected_tactics()
     mine = lambda row: row.club_uid in club_uids and row.team_slot == 0
     xi = {x.slot: x.player_uid for x in save.selections() if mine(x) and not x.substitute}
     rows = []
     for t in filter(mine, save.tactics()):
+        is_selected = selected.get(t.team_id) == t.index
         # A player defends in the slot his out-of-possession index names.
         defends = [x.out_of_possession_position_index for x in t.slots]
         if sorted(defends, key=str) != sorted(range(len(t.slots)), key=str):
@@ -38,13 +56,14 @@ def _first_team_tactics(save, club_uids):
         rows.append({
             "name": t.name,
             "mentality": t.mentality.raw,
+            "selected": is_selected,
             "slots": [{
                 "ip": x.in_possession_mask,
                 "ip_role": _role_bits(x, "in_possession"),
                 "oop": t.slots[d].out_of_possession_mask,
                 "oop_role": _role_bits(t.slots[d], "out_of_possession"),
-                # The save has one XI, for the selected tactic, which is the first.
-                "player": None if rows else xi.get(x.number),
+                # The save has one XI, for the selected tactic.
+                "player": xi.get(x.number) if is_selected else None,
             } for x, d in zip(t.slots, defends)],
         })
     return rows
