@@ -1,7 +1,7 @@
 use super::sell_peak::{sell_cell, sell_chip, Signals, SELL_COL_W};
 use super::*;
 use crate::widgets::common::{
-    attr_color, badge_pill, empty_state_card, fmt_money, page_title, panel, score_pill,
+    attr_color, badge_pill, empty_state_card, fmt_money, help_tip, page_title, panel, score_pill,
     sort_header, with_alpha, BadgeTone, RADIUS,
 };
 use crate::widgets::profile::{
@@ -341,10 +341,34 @@ pub fn render_team_squad(
         );
     }
 
-    pos_row = pos_row.child(sell_chip(ui.sell_only, lang, cx));
+    let has_reserves = squad.iter().any(|p| p.team_slot.is_some_and(|s| s > 0));
+    pos_row = pos_row
+        .when(has_reserves, |d| {
+            d.child(
+                Button::new("sq-first-team-only")
+                    .xsmall()
+                    .toggle_style(ui.first_team_only)
+                    .label(l(lang, "Equipa principal", "First team"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.team_ui.first_team_only = !this.team_ui.first_team_only;
+                        cx.notify();
+                    })),
+            )
+            .child(help_tip(
+                "sq-first-team-tip",
+                l(
+                    lang,
+                    "Esconde jogadores das equipas B, Reservas ou Sub-19/Sub-21 lidos do save.",
+                    "Hides B, Reserve, or Youth team players read from the save.",
+                ),
+                cx,
+            ))
+        })
+        .child(sell_chip(ui.sell_only, lang, cx));
 
     let mode_row = div()
         .h_flex()
+        .items_center()
         .gap_1()
         .child(
             Button::new("sq-mode-roles")
@@ -375,7 +399,16 @@ pub fn render_team_squad(
                     this.team_ui.squad_mode = SquadTableMode::Personality;
                     cx.notify();
                 })),
-        );
+        )
+        .child(help_tip(
+            "sq-mode-tip",
+            l(
+                lang,
+                "Papéis: melhores funções IP/OOP. Habilidade e contrato: CA/PA, PVI e situação contratual. Personalidade e ocultos: atributos mentais escondidos lidos do save.",
+                "Roles: best IP/OOP roles. Ability & contract: CA/PA, PVI, and contract status. Personality & hidden: hidden mental attributes read from the save.",
+            ),
+            cx,
+        ));
 
     let controls_bar = panel(cx)
         .p_3()
@@ -402,6 +435,9 @@ pub fn render_team_squad(
     let mut filtered: Vec<&Player> = squad
         .iter()
         .filter(|p| {
+            if ui.first_team_only && p.team_slot.is_some_and(|s| s > 0) {
+                return false;
+            }
             if ui.sell_only && signals.get(p).is_none() {
                 return false;
             }
@@ -613,13 +649,28 @@ pub fn render_team_squad(
             }))
             .child(
                 div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
                     .w(px(144.0))
                     .flex_shrink_0()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(theme.foreground)
-                    .truncate()
-                    .child(p.name.clone()),
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(p.name.clone()),
+                    )
+                    .when(p.team_slot.is_some_and(|s| s > 0), |d| {
+                        let tag = match p.team_slot {
+                            Some(1) => "B",
+                            _ => "U",
+                        };
+                        d.child(badge_pill(tag, BadgeTone::Muted, cx))
+                    }),
             )
             .child(
                 div()

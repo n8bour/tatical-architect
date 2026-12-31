@@ -17,7 +17,7 @@ use crate::render_cache::RenderCache;
 
 use crate::state::{
     bind_global_keys, non_empty, AppState, BackendBridgeTransport, NavSection, ReadSaveNow,
-    TacticTab, TeamTab, ToastKind, ToggleCompactNav,
+    TacticTab, TeamTab, ToastAction, ToastKind, ToggleCompactNav,
 };
 use crate::views::fm_bridge_ui::spawn_refresh_bridge_status;
 use crate::views::tactic_setpieces::{render_setpiece_guide, SetPiecesViewState};
@@ -29,7 +29,7 @@ use crate::views::settings::{render_settings, SettingsInputs};
 use crate::views::tactic_gameplans::{render_gameplans, GamePlansViewState};
 use crate::views::team::{
     apply_tactic_to_app, fill_save_extras, ingest_squad_text, render_team_tab, replace_squad,
-    sync_animated_pitch, TeamViewState,
+    sync_animated_pitch, take_save_tactics, TeamViewState,
 };
 use crate::views::tactic_analyse::{render_tactic_analyse, AnalyseViewState};
 use crate::views::tactic_import::{render_import, spawn_inspect_fmf, ImportViewState};
@@ -42,7 +42,8 @@ use crate::views::scouting::{
     spawn_parse_exported_scout_db, ScoutLoad,
 };
 use crate::widgets::common::{
-    busy_floating_card, busy_top_bar, head_font, pal, toast_banner, with_alpha, RADIUS,
+    busy_floating_card_clickable, busy_top_bar, head_font, pal, toast_banner, with_alpha,
+    ClickHandler, RADIUS,
 };
 use crate::widgets::pitch_animated::AnimatedPitchView;
 use crate::widgets::pitch_interactive::PitchPhaseMode;
@@ -57,7 +58,7 @@ use ta_backend::{
 };
 use ta_core::live::sim_model::sim_model;
 use ta_core::engine::parsers::majority_club;
-use ta_core::planning::parse_scout_db;
+use ta_core::planning::parse_save_squad;
 use ta_core::types::{Lang, Player};
 use ta_core::APP_VERSION;
 
@@ -208,12 +209,11 @@ impl ArchitectApp {
                             Ok(raw) => (export_save(&info.path), Some(raw)),
                             Err(_) => (export_save(&info.path), None),
                         };
-                    // The managed-club export has the full fmsave player columns.
+                    // Keep fmsave-only extras (sharpness, traits, team_slot) when reading the managed club.
                     let squad: Vec<Player> = export
                         .as_ref()
                         .ok()
-                        .and_then(|e| parse_scout_db(&e.content, lang, |_, _| {}).ok())
-                        .map(|db| db.players.iter().map(|p| p.to_player()).collect())
+                        .map(|e| parse_save_squad(&e.content, lang))
                         .unwrap_or_default();
                     Some((info, db_key, export, squad, preloaded_db))
                 })
@@ -229,7 +229,16 @@ impl ArchitectApp {
                         );
                         this.state.last_save_info = None;
                         this.state.last_save_err = Some(msg.to_string());
-                        this.state.set_toast(msg, ToastKind::Warn);
+                        this.state.set_toast_action(
+                            msg,
+                            ToastKind::Warn,
+                            ToastAction::navigate(
+                                this.state.lang.pick("Abrir Definições", "Open Settings"),
+                                NavSection::Settings,
+                                None,
+                                None,
+                            ),
+                        );
                     }
                     Some((info, db_key, Ok(exp), squad, preloaded_db)) => {
                         let lines = exp.content.lines().count().saturating_sub(1);
@@ -252,28 +261,43 @@ impl ArchitectApp {
                                 // fill in what only the save has.
                                 this.scout_ui.club_changed();
                                 sync_animated_pitch(this, cx);
-                                this.state.set_toast(
+                                this.state.set_toast_action(
                                     match lang {
                                         Lang::Pt => format!("Dados do save adicionados a {} de {} jogadores.", matched, n),
                                         Lang::En => format!("Save data added to {} of {} players.", matched, n),
                                     },
                                     ToastKind::Success,
+                                    ToastAction::navigate(
+                                        lang.pick("Ver plantel", "View squad"),
+                                        NavSection::Team,
+                                        Some(TeamTab::Squad),
+                                        None,
+                                    ),
                                 );
                             } else {
                                 let count = squad.len();
                                 let club = majority_club(&squad).club;
                                 let suffix = club.as_deref().map(|c| format!(" — {}", c)).unwrap_or_default();
                                 replace_squad(this, squad, format!("{} (fmsave)", exp.save), club, cx);
-                                this.state.set_toast(
+                                this.state.set_toast_action(
                                     match lang {
                                         Lang::Pt => format!("Plantel lido do save{}: {} jogadores.", suffix, count),
                                         Lang::En => format!("Squad read from save{}: {} players.", suffix, count),
                                     },
                                     ToastKind::Success,
+                                    ToastAction::navigate(
+                                        lang.pick("Gerar tática", "Generate tactic"),
+                                        NavSection::Team,
+                                        Some(TeamTab::Generator),
+                                        None,
+                                    ),
                                 );
                             }
                         }
                         this.state.persist();
+                        if let Some(raw_db) = &preloaded_db {
+                            take_save_tactics(this, &raw_db.tactics, cx);
+                        }
                         // Parse the already-exported Scouting DB off-thread without re-running fmsave.
                         if let Some(raw_db) = preloaded_db {
                             spawn_parse_exported_scout_db(this, raw_db, db_key, cx);
@@ -446,7 +470,16 @@ impl ArchitectApp {
                                 .to_string(),
                             ta_backend::PluginError::Io(e) => e.to_string(),
                         };
-                        this.state.set_toast(msg, ToastKind::Error);
+                        this.state.set_toast_action(
+                            msg,
+                            ToastKind::Error,
+                            ToastAction::navigate(
+                                lang.pick("Abrir Definições", "Open Settings"),
+                                NavSection::Settings,
+                                None,
+                                None,
+                            ),
+                        );
                     }
                 }
                 cx.notify();
@@ -625,6 +658,11 @@ impl ArchitectApp {
                 .h_flex()
                 .items_center()
                 .gap(px(6.0))
+                .px(px(6.0))
+                .py(px(3.0))
+                .rounded(px(RADIUS))
+                .cursor_pointer()
+                .hover(|s| s.bg(shade(0.18)))
                 .text_xs()
                 .text_color(ink)
                 .child(dot(on))
@@ -778,18 +816,41 @@ impl ArchitectApp {
                             .h_flex()
                             .items_center()
                             .gap(px(if show_status_labels { 12.0 } else { 8.0 }))
-                            .child(stat("st-squad", squad_n > 0, squad_label, save_tip))
-                            .child(stat(
-                                "st-opp",
-                                has_opp,
-                                lang.pick(
-                                    if has_opp { "Adversário carregado" } else { "Sem adversário" },
-                                    if has_opp { "Opponent loaded" } else { "No opponent" },
-                                )
-                                .to_string(),
-                                lang.pick("Adversário", "Opponent").to_string(),
+                            .child(stat("st-squad", squad_n > 0, squad_label, save_tip).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if this.state.last_save_err.is_some() {
+                                        this.section = NavSection::Settings;
+                                    } else {
+                                        this.section = NavSection::Team;
+                                        this.team_tab = TeamTab::Squad;
+                                    }
+                                    cx.notify();
+                                }),
                             ))
-                            .child(stat("st-fm", bst.ok && bst.ready, "FM".into(), fm_tip.to_string())),
+                            .child(
+                                stat(
+                                    "st-opp",
+                                    has_opp,
+                                    lang.pick(
+                                        if has_opp { "Adversário carregado" } else { "Sem adversário" },
+                                        if has_opp { "Opponent loaded" } else { "No opponent" },
+                                    )
+                                    .to_string(),
+                                    lang.pick("Adversário", "Opponent").to_string(),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.section = NavSection::Team;
+                                    this.team_tab = TeamTab::Opponent;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                stat("st-fm", bst.ok && bst.ready, "FM".into(), fm_tip.to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.section = NavSection::Settings;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         bar_btn("read-save-now", read_label, false)
@@ -979,16 +1040,61 @@ impl Render for ArchitectApp {
                     .child(div().w_full().min_w_0().child(content)),
             )
             .when_some(self.state.busy.as_ref(), |d, busy| {
-                d.child(busy_floating_card(busy, cx))
+                let reopen_sp = self
+                    .setpiece_ui
+                    .apply
+                    .as_ref()
+                    .is_some_and(|a| a.running && !a.open);
+                let cb: Option<ClickHandler> = reopen_sp.then(|| {
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.section = NavSection::Tactic;
+                        this.tactic_tab = TacticTab::SetPieces;
+                        if let Some(a) = this.setpiece_ui.apply.as_mut() {
+                            a.open = true;
+                        }
+                        cx.notify();
+                    })) as ClickHandler
+                });
+                d.child(busy_floating_card_clickable(busy, cb, cx))
             })
             .when_some(setpiece_guide, |d, g| d.child(g))
             .when_some(self.state.toast.as_ref(), |d, toast| {
+                let action_cb = toast.action.clone().map(|action| {
+                    cx.listener(move |this, _, _, cx| {
+                        match &action {
+                            ToastAction::Navigate {
+                                section,
+                                team_tab,
+                                tactic_tab,
+                                ..
+                            } => {
+                                this.section = *section;
+                                if let Some(tt) = team_tab {
+                                    this.team_tab = *tt;
+                                }
+                                if let Some(tac) = tactic_tab {
+                                    this.tactic_tab = *tac;
+                                }
+                            }
+                            ToastAction::OpenSetPieceApply { .. } => {
+                                this.section = NavSection::Tactic;
+                                this.tactic_tab = TacticTab::SetPieces;
+                                if let Some(a) = this.setpiece_ui.apply.as_mut() {
+                                    a.open = true;
+                                }
+                            }
+                        }
+                        this.state.clear_toast();
+                        cx.notify();
+                    })
+                });
                 d.child(toast_banner(
                     toast,
                     cx.listener(|this, _, _, cx| {
                         this.state.clear_toast();
                         cx.notify();
                     }),
+                    action_cb,
                     cx,
                 ))
             })

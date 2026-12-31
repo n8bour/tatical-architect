@@ -273,6 +273,12 @@ goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-inde
 - Team instructions: event `862931569` = › next option, `1249276755` = ‹ previous; value = instruction id (1–30). The arrows
   stop at the ends, and FM drops presses that arrive too fast (150 ms between presses). Table: `FmbIds::TACTIC_TIS`
   (instruction id, number of FM options, app option → FM option). Ids 2, 13 and 14 never appeared.
+- Reading the instructions (`TREE`, plugin `0.4.4+`, read-only; verified live on FM27 27.2.1 with two tactics): bind `tactic` to
+  `TeamTacticReference` and read `tactic.<property>`. Team: `FmbIds::TACTIC_TI_READS` (property, FM option code → app option).
+  Player: set `TeamSelectionIndex` (slot), `PlayerInstructionGroupID` (0–16) and `InPossession` (False for 11–14), then read
+  `SelectedPlayerInstruction` (`FmbIds::TACTIC_PI_NAMES`) and `PlayerInstructionGroupIsTweaked`, which is True only for the ones the
+  user set (the ones a role brings read False). Only the active tactic can be read.
+  Used by `FmbClient::read_active_tactic`.
 - Out-of-possession formation: same move event with `1769491558` False (slot id in `857762170`); the slot's OOP position is `927294289`.
 - **Moves and roles are confirmed one by one.** With FM's Tactics screen closed (e.g. on the Portal), FM drops most moves sent
   150 ms apart and role changes sent 80 ms apart: a new tactic stayed at its 4-4-2 default after 6 moves, while the same moves
@@ -292,8 +298,8 @@ goalkeeping `1515086679` (each item: value `1112556614.829967672`, language-inde
 - Events: `1668445233` (›) / `1668445234` (‹) {`1414752632` slot, `1449616730` category, `1265792339` in-possession}. The options CYCLE (wrap).
   **Only ‹ works on any tile; › only works on the tile the user last clicked by hand** (which is why ‹ is all the app uses).
 - Revert to role defaults: `1984657952` {slot, `1265792339`, `1936487524` {0, label}}: every tile back to Standard, the starting point for the presses.
-- Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Not seen: ids for Attack Box Side/Depth, Hold Up Ball options
-  (app has no such instruction), Marking Target options.
+- Scope: the panel has "Apply to: Position / Player"; the events change the Position scope. Presses not verified for Hold Up Ball
+  (category 5), Marking Target (14) and Attack Box Side/Depth (15/16), so the app reads them but does not send them.
 
 ### Youth team schedules (verified on FM27 27.2.1, plugin 0.4.4, 18 Dec 2026, on a throwaway save)
 Binding `team` to `@game.GameCurrentManagerClubTeam.Club.YouthTeam` (`FmbIds::TREE_YOUTH_TEAM`) in the week `TREE` makes

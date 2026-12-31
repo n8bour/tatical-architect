@@ -237,3 +237,18 @@ use std::collections::HashMap;
         assert_eq!(refresh.search_lookups, 1);
         assert_eq!(screen.players.len(), 1);
     }
+
+    #[test]
+    fn player_has_pos_group_accepts_sided_tokens_without_group_token() {
+        use crate::engine::scoring::pos_factor;
+        let p = Player {
+            id: "dl".into(),
+            pos: vec!["D_LR:L".into()],
+            ..Default::default()
+        };
+        assert!(p.has_pos_group(PosGroup::DLr));
+        assert!(p.has_pos_side(PosGroup::DLr, Side::L));
+        assert!(!p.has_pos_side(PosGroup::DLr, Side::R));
+        assert_eq!(pos_factor(&p, PosGroup::DLr, Side::L), 1.0);
+        assert_eq!(pos_factor(&p, PosGroup::DLr, Side::R), 0.9);
+    }

@@ -4,6 +4,7 @@
 use crate::state::{BusyState, ToastKind, ToastState};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -954,15 +955,55 @@ pub fn busy_top_bar(busy: &BusyState, cx: &App) -> impl IntoElement {
         .child(div().h_full().w(relative(pct)).bg(theme.primary))
 }
 
-/// Non-obscuring floating top-right activity card for active background jobs.
-pub fn busy_floating_card(busy: &BusyState, cx: &App) -> impl IntoElement {
+/// Compact circular `?` badge with a hover tooltip explaining a control or metric.
+pub fn help_tip(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let tip: SharedString = text.into();
+    let fg = theme.foreground;
+    let border = theme.primary;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(16.0))
+        .h(px(16.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted)
+        .text_size(px(10.0))
+        .font_bold()
+        .text_color(theme.muted_foreground)
+        .cursor_pointer()
+        .hover(move |s| s.text_color(fg).border_color(border))
+        .child("?")
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
+/// Boxed click callback for optional interactive widgets.
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Floating top-right activity card with an optional click handler (e.g. reopen hidden apply popup).
+pub fn busy_floating_card_clickable(
+    busy: &BusyState,
+    on_click: Option<ClickHandler>,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let meta = match busy.pct {
         Some(p) => format!("{}% · {:.1}s", (p * 100.0).round() as u8, busy.elapsed_secs()),
         None => format!("{:.1}s", busy.elapsed_secs()),
     };
+    let clickable = on_click.is_some();
 
-    div()
+    let mut card = div()
+        .id("busy-floating-card")
         .absolute()
         .top(px(56.0))
         .right(px(16.0))
@@ -975,6 +1016,7 @@ pub fn busy_floating_card(busy: &BusyState, cx: &App) -> impl IntoElement {
         .shadow_md()
         .v_flex()
         .gap_1()
+        .when(clickable, |d| d.cursor_pointer())
         .child(
             div()
                 .h_flex()
@@ -996,13 +1038,23 @@ pub fn busy_floating_card(busy: &BusyState, cx: &App) -> impl IntoElement {
                         .child(meta),
                 ),
         )
-        .child(busy_top_bar(busy, cx))
+        .child(busy_top_bar(busy, cx));
+    if let Some(cb) = on_click {
+        card = card.on_click(move |ev, window, cx| cb(ev, window, cx));
+    }
+    card
 }
 
-/// Floating bottom-right toast notification with dismiss button.
-pub fn toast_banner<F>(toast: &ToastState, on_dismiss: F, cx: &App) -> impl IntoElement
+/// Floating bottom-right toast notification with optional action button and dismiss button.
+pub fn toast_banner<F, A>(
+    toast: &ToastState,
+    on_dismiss: F,
+    on_action: Option<A>,
+    cx: &App,
+) -> impl IntoElement
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    A: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let theme = cx.theme();
     let accent: Hsla = match toast.kind {
@@ -1011,12 +1063,13 @@ where
         ToastKind::Error => rgb(pal::TOAST_ERR).into(),
         ToastKind::Info => theme.primary,
     };
+    let action_label = toast.action.as_ref().map(|a| a.label().to_string());
 
-    div()
+    let mut row = div()
         .absolute()
         .bottom(px(16.0))
         .right(px(16.0))
-        .max_w(px(420.0))
+        .max_w(px(500.0))
         .px_3()
         .py_2()
         .rounded_md()
@@ -1026,7 +1079,7 @@ where
         .shadow_md()
         .h_flex()
         .items_center()
-        .gap_3()
+        .gap_2()
         .child(
             div()
                 .w(px(8.0))
@@ -1042,14 +1095,25 @@ where
                 .text_xs()
                 .text_color(theme.foreground)
                 .child(toast.message.clone()),
-        )
-        .child(
-            Button::new("dismiss-toast")
-                .ghost()
+        );
+    if let (Some(label), Some(cb)) = (action_label, on_action) {
+        row = row.child(
+            Button::new("toast-action")
+                .outline()
                 .xsmall()
-                .label("✕")
-                .on_click(on_dismiss),
-        )
+                .flex_none()
+                .label(label)
+                .on_click(cb),
+        );
+    }
+    row.child(
+        Button::new("dismiss-toast")
+            .ghost()
+            .xsmall()
+            .flex_none()
+            .label("✕")
+            .on_click(on_dismiss),
+    )
 }
 
 #[cfg(test)]

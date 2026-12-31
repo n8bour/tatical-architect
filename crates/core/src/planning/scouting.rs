@@ -220,6 +220,24 @@ fn compute_pos_fields(pos_r: &[u8; ScoutPosKey::COUNT]) -> (u32, u16, String) {
             nat_pos_mask |= grp.bit() as u16;
         }
     }
+    // Fallback matching parsers.rs and fmbridge/scouting.rs: when no position is rated >= 15,
+    // mark the player's highest-rated position(s) so `pos_factor()` never treats them as Natural everywhere.
+    if pos_mask == 0 {
+        let max_v = pos_r.iter().copied().max().unwrap_or(0);
+        if max_v > 0 {
+            for pk in SCOUT_POS_KEYS {
+                let v = pos_r[pk as usize];
+                if v == max_v {
+                    let (grp, side) = pk.group_and_side();
+                    pos_mask |= grp.bit();
+                    if let Some(s) = side {
+                        pos_mask |= grp.side_bit(s);
+                    }
+                    good_pos.push((v, ScoutPosKey::NAMES[pk as usize]));
+                }
+            }
+        }
+    }
     good_pos.sort_by_key(|a| std::cmp::Reverse(a.0));
     let pos_raw = good_pos
         .iter()
@@ -769,6 +787,106 @@ impl ScoutDb {
 /// Synchronous parse for small fmsave exports (squad enrichment).
 pub fn parse_scout_sync(text: &str, lang: Lang) -> Result<Vec<ScoutPlayer>, String> {
     Ok(parse_scout_db(text, lang, |_, _| {})?.players)
+}
+
+/// Parse the managed club's `fmsave` CSV export into full `Player` records, preserving
+/// `raw_match_sharpness`, `traits`, and `team_slot` that `ScoutPlayer` does not store.
+pub fn parse_save_squad(text: &str, lang: Lang) -> Vec<Player> {
+    let Ok(db) = parse_scout_db(text, lang, |_, _| {}) else {
+        return Vec::new();
+    };
+    let mut players: Vec<Player> = db.players.iter().map(ScoutPlayer::to_player).collect();
+    if players.is_empty() {
+        return players;
+    }
+
+    let src = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = src.lines();
+    let Some(head_line) = lines.next() else {
+        return players;
+    };
+    let head: Vec<String> = split_csv_line(head_line.trim_end_matches('\r'), ',')
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let col = |name: &str| head.iter().position(|h| h == name);
+    let name_col = ["name", "full_name", "common_name"]
+        .iter()
+        .find_map(|k| col(k));
+    let uid_col = col("uid");
+    let uniq_col = col("unique_id");
+    let sharp_col = col("raw_match_sharpness");
+    let traits_col = col("traits");
+    let slot_col = col("team_slot");
+
+    if sharp_col.is_none() && traits_col.is_none() && slot_col.is_none() {
+        return players;
+    }
+
+    let by_uid: HashMap<String, usize> = players
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.uid.as_ref().map(|u| (u.clone(), i)))
+        .collect();
+    let by_uniq: HashMap<String, usize> = players
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.uniq.as_ref().map(|u| (u.clone(), i)))
+        .collect();
+
+    let mut aligned_idx = 0usize;
+    for raw_line in lines {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let cols = split_csv_line(line, ',');
+        let get = |ci: Option<usize>| ci.and_then(|i| cols.get(i)).map(|s| s.trim());
+        // Skip rows with blank names, matching RowReader::build_player.
+        if let Some(nc) = name_col {
+            if get(Some(nc)).is_none_or(str::is_empty) {
+                continue;
+            }
+        }
+        let target_idx = get(uid_col)
+            .filter(|s| !s.is_empty())
+            .and_then(|u| by_uid.get(u).copied())
+            .or_else(|| {
+                get(uniq_col)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|u| by_uniq.get(u).copied())
+            })
+            .or_else(|| (aligned_idx < players.len()).then_some(aligned_idx));
+        aligned_idx += 1;
+
+        let Some(p) = target_idx.and_then(|i| players.get_mut(i)) else {
+            continue;
+        };
+        if let Some(val) = get(sharp_col).filter(|s| !s.is_empty()) {
+            if let Ok(raw) = val.parse::<f32>() {
+                if raw.is_finite() {
+                    p.sharpness = Some((raw / 100.0).clamp(0.0, 100.0));
+                }
+            }
+        }
+        if let Some(val) = get(traits_col).filter(|s| !s.is_empty()) {
+            for tr in crate::engine::traits::parse_traits_cell(val) {
+                if !p.traits.contains(&tr) {
+                    p.traits.push(tr);
+                }
+            }
+        }
+        if let Some(val) = get(slot_col).filter(|s| !s.is_empty()) {
+            if let Ok(slot) = val.parse::<u8>() {
+                p.team_slot = Some(slot);
+            } else if let Ok(slot_f) = val.parse::<f32>() {
+                if slot_f.is_finite() && slot_f >= 0.0 && slot_f <= u8::MAX as f32 {
+                    p.team_slot = Some(slot_f.round() as u8);
+                }
+            }
+        }
+    }
+    players
 }
 
 /// Parse `fmsave export nations --all` CSV into `nation_id -> name`.

@@ -686,6 +686,30 @@ pub fn ti_val(tactic: &Tactic, key: &str) -> usize {
     }
 }
 
+/// The option FM has for this instruction, or `None` when the tactic came from the game without it and
+/// the user has not set it.
+pub fn known_ti(tactic: &Tactic, key: &str) -> Option<usize> {
+    let unread = tactic.is_from_game() && !tactic.ti.contains_key(key);
+    (!unread).then(|| ti_val(tactic, key))
+}
+
+/// Sets a team instruction. The default is normally stored as "not set", but in a tactic from the
+/// game that would mean "not known".
+pub fn set_ti(tactic: &mut Tactic, key: &str, val: usize) {
+    if !tactic.is_from_game() && ti_by_key(key).is_some_and(|d| d.def == val) {
+        tactic.ti.remove(key);
+    } else {
+        tactic.ti.insert(key.to_string(), val);
+    }
+}
+
+/// Puts every team instruction on its default.
+pub fn reset_tis(tactic: &mut Tactic) {
+    for def in &TEAM_INSTRUCTIONS {
+        set_ti(tactic, def.key, def.def);
+    }
+}
+
 pub fn ti_label(key: &str, val: usize) -> Option<&'static str> {
     ti_by_key(key)?.opts.get(val).copied()
 }

@@ -1193,6 +1193,24 @@ pub const PT_TERMS: &[(&str, &str)] = &[
 
 /// Exact-match-only PT terms (common words that must not be replaced mid-sentence).
 pub const PT_EXACT_ONLY: &[(&str, &str)] = &[
+    ("No instruction (role default removed)", "Sem instrução (retirada a do papel)"),
+    ("Pass it shorter", "Passar mais curto"),
+    ("Pass more direct", "Passar mais direto"),
+    ("Cross more often", "Cruzar mais vezes"),
+    ("Cross less often", "Cruzar menos vezes"),
+    ("Cross to near post", "Cruzar para o 1.º Poste"),
+    ("Cross to centre", "Cruzar para o centro"),
+    ("Cross to target forward", "Cruzar para o avançado de referência"),
+    ("Run wide with ball", "Conduzir a bola por fora"),
+    ("Cut inside with ball", "Conduzir a bola para dentro"),
+    ("Hold up ball", "Segurar a bola"),
+    ("Be more expressive", "Ser mais expressivo"),
+    ("Be more disciplined", "Ser mais disciplinado"),
+    ("Swap position", "Trocar de posição"),
+    ("Mark specific player", "Marcar um jogador específico"),
+    ("Mark specific position", "Marcar uma posição específica"),
+    ("Attack left side of the box", "Atacar o lado esquerdo da área"),
+    ("Attack right side of the box", "Atacar o lado direito da área"),
     ("No", "Não"),
     ("Yes", "Sim"),
 ];

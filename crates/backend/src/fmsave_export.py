@@ -3,7 +3,72 @@ from fmsave import Nation, Player, export
 
 save_path, db_out, nat_out, info_out, squad_out, cols_arg, clauses_out, budget_out, offers_out = sys.argv[1:10]
 league_out = sys.argv[10] if len(sys.argv) > 10 else None
+tactics_out = sys.argv[11] if len(sys.argv) > 11 else None
 req_cols = [c.strip() for c in cols_arg.split(",") if c.strip()]
+
+# Column and side flags FM adds to the role bits (`FmbIds::TACTIC_OOP_ROLE_SIDE_MASK`).
+ROLE_FLAGS = 0xE00000
+
+def _read_tactics_without_routines():
+    """fmsave 0.26 gives up on a team's tactics when it cannot read that team's set-piece routines,
+    which happens with the first team on FM 27.2.1. The tactics come before the routines and fmsave
+    still checks each one whole, so the routines are reported as read."""
+    from fmsave.readers import tactics as reader
+    read_groups = getattr(reader, "_read_routine_groups", None)
+    if read_groups:
+        reader._read_routine_groups = lambda *args: (read_groups(*args)[0], True)
+
+def _role_bits(slot, phase):
+    """The slot's current role. `role_bits` alone is an older one: the role is split between the last
+    setting unit and `trail_bits`. Checked against the running game on all 22 roles of a tactic."""
+    units = getattr(slot, phase + "_settings")
+    low = units[-1].second_bits_high if units else slot.unknown[phase + "_role_bits"] >> 32
+    return (slot.unknown[phase + "_trail_bits"] << 32 | low) & ~ROLE_FLAGS
+
+def _watch_selected_tactics():
+    """Fills the returned dict with each team's selected tactic index as fmsave walks the save. It is
+    the 32-bit word before the 16-bit tactic count (-1 without tactics), which fmsave does not ship.
+    Checked against the running game and on saves with different selected tactics."""
+    from fmsave.readers import tactics as reader
+    selected = {}
+    read_part = getattr(reader, "_read_selection_part", None)
+    if read_part:
+        def watch(section, start, *args):
+            part = read_part(section, start, *args)
+            team_id = int.from_bytes(section[start:start + 4], "little")
+            selected[team_id] = int.from_bytes(section[part.end - 6:part.end - 2], "little")
+            return part
+        reader._read_selection_part = watch
+    return selected
+
+def _first_team_tactics(save, club_uids, players):
+    _read_tactics_without_routines()
+    selected = _watch_selected_tactics()
+    uid_to_uniq = {p.uid: p.unique_id for p in players if p.uid is not None and p.unique_id is not None}
+    mine = lambda row: row.club_uid in club_uids and row.team_slot == 0
+    xi = {x.slot: x.player_uid for x in save.selections() if mine(x) and not x.substitute}
+    rows = []
+    for t in filter(mine, save.tactics()):
+        is_selected = selected.get(t.team_id) == t.index
+        # A player defends in the slot his out-of-possession index names.
+        defends = [x.out_of_possession_position_index for x in t.slots]
+        if sorted(defends, key=str) != sorted(range(len(t.slots)), key=str):
+            defends = range(len(t.slots))
+        rows.append({
+            "name": t.name,
+            "mentality": t.mentality.raw,
+            "selected": is_selected,
+            "slots": [{
+                "ip": x.in_possession_mask,
+                "ip_role": _role_bits(x, "in_possession"),
+                "oop": t.slots[d].out_of_possession_mask,
+                "oop_role": _role_bits(t.slots[d], "out_of_possession"),
+                # The save has one XI, for the selected tactic.
+                "player": xi.get(x.number) if is_selected else None,
+                "player_unique_id": uid_to_uniq.get(xi.get(x.number)) if is_selected and xi.get(x.number) is not None else None,
+            } for x, d in zip(t.slots, defends)],
+        })
+    return rows
 
 with fmsave.open(save_path) as s:
     players = list(s.players())
@@ -21,6 +86,10 @@ with fmsave.open(save_path) as s:
         budget_month = max(months, key=lambda m: m.month, default=None)
     except Exception:
         budget_month = None
+    try:
+        tactics = _first_team_tactics(s, managed_uids, players) if tactics_out else []
+    except Exception:
+        tactics = []
     # Open bids for the managed club's players (fmsave marks these fields as unconfirmed).
     try:
         offers = [o for o in s.transfer_offers() if o.seller_club_uid in managed_uids]
@@ -300,6 +369,10 @@ if league_out:
             cid_s = "" if cid is None else cid
             for cu, cn_name, pos, played, pts, gf, ga in league_rows:
                 w.writerow([cid_s, cname, src, league_obj, cu, cn_name, pos, played, pts, gf, ga])
+
+if tactics_out:
+    with open(tactics_out, "w", encoding="utf-8") as f:
+        json.dump(tactics, f)
 
 info_obj = {
     "fmsave_version": getattr(fmsave, "__version__", ""),

@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::ToastKind;
 use crate::widgets::common::{
-    badge_pill, collapsible_card, empty_state_card, head_font, page_title,
+    badge_pill, collapsible_card, empty_state_card, head_font, help_tip, page_title,
     pal, panel, panel_title, score_pill, score_ring, suitability_bar,
     BadgeTone, RADIUS,
 };
@@ -178,23 +178,45 @@ pub fn render_team_best_xi(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    Button::new("xi-auto-pick")
-                        .outline()
-                        .small()
-                        .label(l(lang, "Escolher XI automaticamente", "Auto-pick XI"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            auto_pick_xi(&mut this.state.tactic, &this.state.squad, this.state.fit_mode);
-                            sync_animated_pitch(this, cx);
-                            this.state.persist();
-                            this.state.set_toast(
-                                this.state.lang.pick(
-                                    "XI escolhido pela melhor adequação.",
-                                    "XI picked by best suitability.",
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("xi-auto-pick")
+                                .outline()
+                                .small()
+                                .label(l(lang, "Escolher XI automaticamente", "Auto-pick XI"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    auto_pick_xi(&mut this.state.tactic, &this.state.squad, this.state.fit_mode);
+                                    sync_animated_pitch(this, cx);
+                                    this.state.persist();
+                                    this.state.set_toast(
+                                        this.state.lang.pick(
+                                            "XI escolhido pela melhor adequação.",
+                                            "XI picked by best suitability.",
+                                        ),
+                                        ToastKind::Success,
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(help_tip(
+                            "xi-auto-pick-tip",
+                            match app.state.fit_mode {
+                                ta_core::types::FitMode::Me => l(
+                                    lang,
+                                    "Modo Motor FM27: escolhe o XI por pontos estimados por época usando pesos testados do motor (Ritmo/Aceleração/Impulsão/Resistência) e classificações reais de posição.",
+                                    "FM27 Match Engine mode: picks the XI by estimated points per season using tested engine weights (Pace/Acc/Jumping/Stamina) and real position ratings.",
                                 ),
-                                ToastKind::Success,
-                            );
-                            cx.notify();
-                        })),
+                                ta_core::types::FitMode::Pure => l(
+                                    lang,
+                                    "Modo Puro: escolhe o XI pela média ponderada dos atributos-chave e preferidos de cada papel (pode mudar em Definições ou no Gerador).",
+                                    "Pure mode: picks the XI by weighted average of each role's key and preferred attributes (switchable in Settings or Generator).",
+                                ),
+                            },
+                            cx,
+                        )),
                 )
                 .child(
                     Button::new("xi-apply-all-pis")

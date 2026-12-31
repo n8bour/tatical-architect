@@ -29,7 +29,7 @@ pub use role_pairs::{pair_synergy, PairSynergy};
 pub use role_profiles::{role_profile, RoleProfile};
 pub use sources::{source_by_id, Source, ROLE_ATTR_SOURCES, SOURCES};
 pub use tactics_data::{
-    formation_by_name, formation_slots, group_of, has_player_instruction, is_wide_cb,
+    formation_by_name, formation_slots, group_of, has_player_instruction, is_wide_cb, known_ti, reset_tis, set_ti,
     mentality_info, mentality_info_pt, side_of, slot_info, style_profile, tactical_tweak,
     template_by_id, ti_by_key, ti_label, ti_val, training_area, tweak_changes_tactic,
     tweak_ti_step, tweaks_clash, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS, STYLE_PROFILES,

@@ -1,6 +1,6 @@
 //! Next-match plan: team-instruction overrides on top of the base tactic, grouped by section.
 
-use crate::data::{ti_by_key, ti_val};
+use crate::data::{known_ti, set_ti, ti_by_key};
 use crate::types::{MatchPlan, Phase, Tactic, TeamInstructionDef};
 
 /// Section of the Team Instructions screen a team instruction belongs to.
@@ -42,7 +42,7 @@ impl MatchPlan {
     pub fn diff_count(&self, base: &Tactic) -> usize {
         self.ti
             .iter()
-            .filter(|(k, &v)| ti_val(base, k) != v)
+            .filter(|(k, &v)| known_ti(base, k) != Some(v))
             .count()
     }
 
@@ -52,18 +52,11 @@ impl MatchPlan {
     }
 
     /// `base` with the plan's team instructions on top. A value equal to the instruction's
-    /// default is stored as absent, as everywhere else in the app.
+    /// default is stored as absent, as everywhere else in the app (see `set_ti`).
     pub fn tactic(&self, base: &Tactic) -> Tactic {
         let mut t = base.clone();
         for (key, &value) in &self.ti {
-            match ti_by_key(key) {
-                Some(def) if def.def == value => {
-                    t.ti.remove(key);
-                }
-                _ => {
-                    t.ti.insert(key.clone(), value);
-                }
-            }
+            set_ti(&mut t, key, value);
         }
         t
     }

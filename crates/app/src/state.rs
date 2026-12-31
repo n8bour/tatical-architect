@@ -272,12 +272,49 @@ pub enum ToastKind {
     Error,
 }
 
+/// Optional clickable action shown inside a toast notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastAction {
+    Navigate {
+        label: String,
+        section: NavSection,
+        team_tab: Option<TeamTab>,
+        tactic_tab: Option<TacticTab>,
+    },
+    OpenSetPieceApply {
+        label: String,
+    },
+}
+
+impl ToastAction {
+    pub fn navigate(
+        label: impl Into<String>,
+        section: NavSection,
+        team_tab: Option<TeamTab>,
+        tactic_tab: Option<TacticTab>,
+    ) -> Self {
+        Self::Navigate {
+            label: label.into(),
+            section,
+            team_tab,
+            tactic_tab,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Navigate { label, .. } | Self::OpenSetPieceApply { label } => label.as_str(),
+        }
+    }
+}
+
 /// Transient notification toast.
 #[derive(Debug, Clone)]
 pub struct ToastState {
     pub message: String,
     pub kind: ToastKind,
     pub created_at: Instant,
+    pub action: Option<ToastAction>,
 }
 
 impl ToastState {
@@ -286,7 +323,13 @@ impl ToastState {
             message: message.into(),
             kind,
             created_at: Instant::now(),
+            action: None,
         }
+    }
+
+    pub fn with_action(mut self, action: ToastAction) -> Self {
+        self.action = Some(action);
+        self
     }
 }
 
@@ -335,6 +378,11 @@ pub struct AppState {
     /// Has no slots until the user generates, picks or opens one (see `has_tactic`).
     pub tactic: Tactic,
     pub saved_tactics: Vec<Tactic>,
+    /// The first team's tactics in the save read last (runtime only).
+    pub save_tactics: Vec<Tactic>,
+    /// The tactic the app opened from the save by itself, as it opened it (runtime only). While
+    /// `tactic` equals it, the user has not touched it and the next save read may replace it.
+    pub auto_tactic: Option<Tactic>,
     pub squad: Vec<Player>,
     pub squad_source: String,
     pub opponent: Vec<Player>,
@@ -417,6 +465,8 @@ impl AppState {
             setpiece_guide_seen: false,
             tactic: Tactic::default(),
             saved_tactics: Vec::new(),
+            save_tactics: Vec::new(),
+            auto_tactic: None,
             squad: Vec::new(),
             squad_source: String::new(),
             opponent: Vec::new(),
@@ -457,6 +507,10 @@ impl AppState {
             toast: None,
             last_dropped_files: Vec::new(),
         }
+    }
+
+    pub fn is_auto_tactic(&self) -> bool {
+        self.auto_tactic.as_ref() == Some(&self.tactic)
     }
 
     pub fn has_tactic(&self) -> bool {
@@ -699,6 +753,21 @@ impl AppState {
             Lang::Pt => message,
         };
         self.toast = Some(ToastState::new(message, kind));
+    }
+
+    /// Shows an interactive toast carrying an action button.
+    pub fn set_toast_action(
+        &mut self,
+        message: impl Into<String>,
+        kind: ToastKind,
+        action: ToastAction,
+    ) {
+        let message = message.into();
+        let message = match self.lang {
+            Lang::En => t(Lang::En, &message),
+            Lang::Pt => message,
+        };
+        self.toast = Some(ToastState::new(message, kind).with_action(action));
     }
 
     pub fn clear_toast(&mut self) {

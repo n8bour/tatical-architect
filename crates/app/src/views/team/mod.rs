@@ -80,6 +80,8 @@ pub struct TeamViewState {
     pub pos_filter: Option<PosGroup>,
     /// "Sell candidates" chip: only players with a sell signal.
     pub sell_only: bool,
+    /// "First team" chip: hide B / Reserve / Youth players (`team_slot > 0`).
+    pub first_team_only: bool,
     /// Sell tab: also list the players to keep.
     pub sale_all: bool,
     /// Sell tab: the player whose buyers and steps are open.
@@ -192,6 +194,7 @@ pub(crate) fn replace_squad(
     cx: &mut Context<ArchitectApp>,
 ) {
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
+    let untouched = app.state.is_auto_tactic();
     app.state.squad = players;
     app.training_ui.live_te = None;
     app.training_ui.live_training.clear();
@@ -211,6 +214,9 @@ pub(crate) fn replace_squad(
     if app.state.tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
         auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
     }
+    if untouched {
+        app.state.auto_tactic = Some(app.state.tactic.clone());
+    }
     sync_animated_pitch(app, cx);
 }
 
@@ -228,13 +234,39 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
         .iter()
         .filter_map(|p| p.uniq.as_deref().or(p.meta.uid.as_deref()).map(|u| (u, p)))
         .collect();
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    for p in extras {
+        let key = p.name.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            *name_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let by_unique_name: HashMap<String, &Player> = extras
+        .iter()
+        .filter_map(|p| {
+            let key = p.name.trim().to_ascii_lowercase();
+            (!key.is_empty() && name_counts.get(&key) == Some(&1)).then_some((key, p))
+        })
+        .collect();
     let ow = overwrite;
     let mut matched = 0;
     for p in squad {
-        let Some(old) = p.uniq.as_deref().and_then(|u| by_uid.get(u)) else {
+        let id_key = p.uniq.as_deref().or(p.meta.uid.as_deref());
+        let old = id_key
+            .and_then(|u| by_uid.get(u).copied())
+            .or_else(|| {
+                if id_key.is_none() {
+                    let key = p.name.trim().to_ascii_lowercase();
+                    by_unique_name.get(&key).copied()
+                } else {
+                    None
+                }
+            });
+        let Some(old) = old else {
             continue;
         };
         matched += 1;
+        take(&mut p.uid, &old.uid, Option::is_none, false);
         take(&mut p.ca, &old.ca, Option::is_none, ow);
         take(&mut p.pa, &old.pa, Option::is_none, ow);
         take(&mut p.pa_range, &old.pa_range, Option::is_none, ow);
@@ -249,6 +281,7 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
         take(&mut p.nat, &old.nat, Option::is_none, ow);
         take(&mut p.loan, &old.loan, Option::is_none, ow);
         take(&mut p.loan_from, &old.loan_from, Option::is_none, ow);
+        take(&mut p.team_slot, &old.team_slot, Option::is_none, ow);
         take(&mut p.pos_r, &old.pos_r, BTreeMap::is_empty, false);
         take(&mut p.nat_pos, &old.nat_pos, Vec::is_empty, false);
         take(&mut p.height, &old.height, Option::is_none, false);

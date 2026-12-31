@@ -3,7 +3,7 @@ use crate::engine::scoring::FitMode;
 use crate::types::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
     
-    use crate::data::{ROLES, TEMPLATES};
+    use crate::data::{role_by_id, ROLES, TEMPLATES};
     use crate::engine::audit::audit_tactic;
     use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
     use crate::types::{BridgeCalendarSlot, BridgeCoachCategory, Phase, ScoutHid, ScoutPers};
@@ -316,6 +316,49 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         }
         assert!(!plan.mentoring_groups.is_empty());
         assert!(plan.mentoring_groups.len() <= MAX_MENTORING_GROUPS);
+    }
+
+    #[test]
+    fn players_train_only_positions_they_play() {
+        let (mut tactic, mut squad) = test_squad_and_tactic();
+        let winger = |id: &str| {
+            let mut p = make_player(id, id, &["AM_LR:R"], 22.0, 120.0, 140.0);
+            let ratings = [("amr", 20.0), ("dm", 3.0), ("stc", 16.0)];
+            p.pos_r = ratings.map(|(k, v)| (k.to_string(), v)).into();
+            p
+        };
+        squad.extend([winger("misplaced"), winger("spare")]);
+        // A shape without wingers, and one of them picked as a defensive midfielder.
+        tactic = crate::engine::retarget_tactic(&tactic, "3-5-2", "5-3-2 WB", Lang::En);
+        let dm = tactic.slots.iter_mut().find(|s| s.ip_code == "DM").unwrap();
+        dm.pid = Some("misplaced".into());
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
+        let mode = ScheduleMode::OneMatch;
+        let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
+        for id in ["misplaced", "spare"] {
+            let rec = plan.individual.iter().find(|r| r.player_id == id).unwrap();
+            assert_eq!(rec.slot_code, "AMR", "{id}");
+        }
+    }
+
+    #[test]
+    fn backups_train_neither_a_strange_defending_role_nor_a_second_position() {
+        let (tactic, mut squad) = test_squad_and_tactic();
+        // The wide midfielders of this shape defend as wing-backs.
+        let tactic = crate::engine::retarget_tactic(&tactic, "3-4-3 DM", "5-2-3 WB", Lang::En);
+        let mut wide = make_player("wide", "wide", &["M_LR:R"], 22.0, 120.0, 140.0);
+        wide.pos_r = BTreeMap::from([("mr".to_string(), 20.0), ("wbr".to_string(), 1.0)]);
+        // As read live from FM: positions without ratings, and which of them are natural.
+        let mut live = make_player("live", "live", &["D_LR:R", "MC"], 22.0, 120.0, 140.0);
+        live.nat_pos = vec!["MC".into()];
+        squad.extend([wide, live]);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
+        let mode = ScheduleMode::OneMatch;
+        let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
+        let rec = |id: &str| plan.individual.iter().find(|r| r.player_id == id).unwrap();
+        assert_eq!(rec("wide").slot_code, "MR");
+        assert!(role_by_id(rec("wide").oop_role_id).unwrap().groups.contains(&PosGroup::MLr));
+        assert_eq!(rec("live").slot_code, "MC");
     }
 
     #[test]
