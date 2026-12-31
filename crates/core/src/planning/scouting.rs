@@ -12,6 +12,7 @@ use crate::types::{
     SCOUT_DB_CACHE_MAGIC, SCOUT_DB_CACHE_VERSION,
 };
 use super::snapshots::growth;
+use super::training::ymd_to_days;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -217,6 +218,24 @@ fn compute_pos_fields(pos_r: &[u8; ScoutPosKey::COUNT]) -> (u32, u16, String) {
         }
         if v >= 18 {
             nat_pos_mask |= grp.bit() as u16;
+        }
+    }
+    // Fallback matching parsers.rs and fmbridge/scouting.rs: when no position is rated >= 15,
+    // mark the player's highest-rated position(s) so `pos_factor()` never treats them as Natural everywhere.
+    if pos_mask == 0 {
+        let max_v = pos_r.iter().copied().max().unwrap_or(0);
+        if max_v > 0 {
+            for pk in SCOUT_POS_KEYS {
+                let v = pos_r[pk as usize];
+                if v == max_v {
+                    let (grp, side) = pk.group_and_side();
+                    pos_mask |= grp.bit();
+                    if let Some(s) = side {
+                        pos_mask |= grp.side_bit(s);
+                    }
+                    good_pos.push((v, ScoutPosKey::NAMES[pk as usize]));
+                }
+            }
         }
     }
     good_pos.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -716,6 +735,8 @@ pub fn parse_scout_db(
     Ok(ScoutDb {
         players,
         club_budget: None,
+        offers: Vec::new(),
+        league: None,
         nations: HashMap::new(),
         date: None,
         date_guess: false,
@@ -766,6 +787,106 @@ impl ScoutDb {
 /// Synchronous parse for small fmsave exports (squad enrichment).
 pub fn parse_scout_sync(text: &str, lang: Lang) -> Result<Vec<ScoutPlayer>, String> {
     Ok(parse_scout_db(text, lang, |_, _| {})?.players)
+}
+
+/// Parse the managed club's `fmsave` CSV export into full `Player` records, preserving
+/// `raw_match_sharpness`, `traits`, and `team_slot` that `ScoutPlayer` does not store.
+pub fn parse_save_squad(text: &str, lang: Lang) -> Vec<Player> {
+    let Ok(db) = parse_scout_db(text, lang, |_, _| {}) else {
+        return Vec::new();
+    };
+    let mut players: Vec<Player> = db.players.iter().map(ScoutPlayer::to_player).collect();
+    if players.is_empty() {
+        return players;
+    }
+
+    let src = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = src.lines();
+    let Some(head_line) = lines.next() else {
+        return players;
+    };
+    let head: Vec<String> = split_csv_line(head_line.trim_end_matches('\r'), ',')
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let col = |name: &str| head.iter().position(|h| h == name);
+    let name_col = ["name", "full_name", "common_name"]
+        .iter()
+        .find_map(|k| col(k));
+    let uid_col = col("uid");
+    let uniq_col = col("unique_id");
+    let sharp_col = col("raw_match_sharpness");
+    let traits_col = col("traits");
+    let slot_col = col("team_slot");
+
+    if sharp_col.is_none() && traits_col.is_none() && slot_col.is_none() {
+        return players;
+    }
+
+    let by_uid: HashMap<String, usize> = players
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.uid.as_ref().map(|u| (u.clone(), i)))
+        .collect();
+    let by_uniq: HashMap<String, usize> = players
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.uniq.as_ref().map(|u| (u.clone(), i)))
+        .collect();
+
+    let mut aligned_idx = 0usize;
+    for raw_line in lines {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let cols = split_csv_line(line, ',');
+        let get = |ci: Option<usize>| ci.and_then(|i| cols.get(i)).map(|s| s.trim());
+        // Skip rows with blank names, matching RowReader::build_player.
+        if let Some(nc) = name_col {
+            if get(Some(nc)).is_none_or(str::is_empty) {
+                continue;
+            }
+        }
+        let target_idx = get(uid_col)
+            .filter(|s| !s.is_empty())
+            .and_then(|u| by_uid.get(u).copied())
+            .or_else(|| {
+                get(uniq_col)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|u| by_uniq.get(u).copied())
+            })
+            .or_else(|| (aligned_idx < players.len()).then_some(aligned_idx));
+        aligned_idx += 1;
+
+        let Some(p) = target_idx.and_then(|i| players.get_mut(i)) else {
+            continue;
+        };
+        if let Some(val) = get(sharp_col).filter(|s| !s.is_empty()) {
+            if let Ok(raw) = val.parse::<f32>() {
+                if raw.is_finite() {
+                    p.sharpness = Some((raw / 100.0).clamp(0.0, 100.0));
+                }
+            }
+        }
+        if let Some(val) = get(traits_col).filter(|s| !s.is_empty()) {
+            for tr in crate::engine::traits::parse_traits_cell(val) {
+                if !p.traits.contains(&tr) {
+                    p.traits.push(tr);
+                }
+            }
+        }
+        if let Some(val) = get(slot_col).filter(|s| !s.is_empty()) {
+            if let Ok(slot) = val.parse::<u8>() {
+                p.team_slot = Some(slot);
+            } else if let Ok(slot_f) = val.parse::<f32>() {
+                if slot_f.is_finite() && slot_f >= 0.0 && slot_f <= u8::MAX as f32 {
+                    p.team_slot = Some(slot_f.round() as u8);
+                }
+            }
+        }
+    }
+    players
 }
 
 /// Parse `fmsave export nations --all` CSV into `nation_id -> name`.
@@ -875,31 +996,27 @@ pub fn infer_game_date(players: &[ScoutPlayer]) -> Option<String> {
     Some(format!("{first}-01-15"))
 }
 
-/// Convert `YYYY-MM-DD` to days since Unix epoch (Howard Hinnant's algorithm).
-fn days_from_iso(s: &str) -> Option<i64> {
+/// Year, month and day of a `YYYY-MM-DD` date.
+fn ymd(s: &str) -> Option<(i32, i32, i32)> {
     if !is_iso_date_prefix(s) {
         return None;
     }
-    let y: i64 = s[0..4].parse().ok()?;
-    let m: i64 = s[5..7].parse().ok()?;
-    let d: i64 = s[8..10].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y_adj = y - if m <= 2 { 1 } else { 0 };
-    let era = y_adj.div_euclid(400);
-    let yoe = y_adj.rem_euclid(400) as u64;
-    let m_adj = (m + if m > 2 { -3 } else { 9 }) as u64;
-    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + (doe as i64) - 719_468)
+    let (y, m, d) = (s[0..4].parse().ok()?, s[5..7].parse().ok()?, s[8..10].parse().ok()?);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
 }
 
-/// Approximate months between `from_iso` and `date_iso`.
-pub fn months_until(date_iso: &str, from_iso: &str) -> Option<f64> {
-    let a = days_from_iso(from_iso)?;
-    let b = days_from_iso(date_iso)?;
-    Some((b - a) as f64 / 30.44)
+/// Days since the epoch of a `YYYY-MM-DD` date.
+pub(super) fn date_to_days(s: &str) -> Option<i64> {
+    let (y, m, d) = ymd(s)?;
+    Some(ymd_to_days(y, m as u32, d as u32))
+}
+
+/// Whole calendar months from `from_iso` to `date_iso`; negative once `date_iso` has passed.
+/// Late December to 30 June is 6, so half-season contracts count as "within 6 months".
+pub fn months_until(date_iso: &str, from_iso: &str) -> Option<i32> {
+    let (fy, fm, fd) = ymd(from_iso)?;
+    let (ty, tm, td) = ymd(date_iso)?;
+    Some((ty - fy) * 12 + (tm - fm) - i32::from(td < fd))
 }
 
 // ============================================================================
@@ -1086,7 +1203,7 @@ pub fn join_likelihood(
     }
     if let Some(from) = ctx.date {
         if let Some(m) = months_until(&p.end, from) {
-            if m <= 6.0 {
+            if m <= 6 {
                 s += 10.0;
                 why.push(
                     l(
@@ -1096,7 +1213,7 @@ pub fn join_likelihood(
                     )
                     .to_string(),
                 );
-            } else if m <= 12.0 {
+            } else if m <= 12 {
                 s += 6.0;
                 why.push(
                     l(
@@ -1369,7 +1486,7 @@ pub fn scout_filter(
             let Some(m) = months_until(&p.end, from) else {
                 continue;
             };
-            if m > end_m as f64 || m < -1.0 {
+            if i64::from(m) > i64::from(end_m) || m < -1 {
                 continue;
             }
         }
@@ -1450,14 +1567,31 @@ pub fn scout_filter(
         }
     }
 
+/// Fast attribute-proxy rank used before truncating huge scouting pools so lower-CA physical
+/// outliers and role specialists are not discarded before full scoring.
+fn pre_rank_key(p: &ScoutPlayer, fit_mode: FitMode, role: Option<&Role>) -> u32 {
+    let ca = u32::from(p.ca.unwrap_or(0));
+    let phys_sum = u32::from(p.attrs[Attr::Pac.index()])
+        + u32::from(p.attrs[Attr::Acc.index()])
+        + u32::from(p.attrs[Attr::Jum.index()])
+        + u32::from(p.attrs[Attr::Sta.index()])
+        + u32::from(p.attrs[Attr::Ant.index()]);
+    if let Some(r) = role {
+        let key_sum: u32 = r.key.iter().map(|a| u32::from(p.attrs[a.index()]) * 2).sum();
+        let pref_sum: u32 = r.pref.iter().map(|a| u32::from(p.attrs[a.index()])).sum();
+        let me_bonus = if fit_mode == FitMode::Me { phys_sum * 2 } else { 0 };
+        (key_sum + pref_sum + me_bonus) * 10 + ca
+    } else {
+        let mult = if fit_mode == FitMode::Me { 3 } else { 1 };
+        ca.max(1) + phys_sum * mult
+    }
+}
+
     if let Some(ref rid) = f.role {
         if let Some(role) = role_by_id(rid) {
             if matches.len() > 30_000 {
-                matches.sort_by(|a, b| {
-                    db.players[b.index]
-                        .ca
-                        .unwrap_or(0)
-                        .cmp(&db.players[a.index].ca.unwrap_or(0))
+                matches.sort_by_key(|m| {
+                    std::cmp::Reverse(pre_rank_key(&db.players[m.index], ctx.fit_mode, Some(role)))
                 });
                 matches.truncate(30_000);
             }
@@ -1477,13 +1611,12 @@ pub fn scout_filter(
     if f.sort == ScoutSort::Gain {
         if let Some(tactic) = ctx.tactic {
             if !ctx.squad.is_empty() {
-                matches.sort_by(|a, b| {
-                    db.players[b.index]
-                        .ca
-                        .unwrap_or(0)
-                        .cmp(&db.players[a.index].ca.unwrap_or(0))
-                });
-                matches.truncate(3_000);
+                if matches.len() > 3_000 {
+                    matches.sort_by_key(|m| {
+                        std::cmp::Reverse(pre_rank_key(&db.players[m.index], ctx.fit_mode, None))
+                    });
+                    matches.truncate(3_000);
+                }
                 for m in &mut matches {
                     if let Some(g) = best_gain(&db.players[m.index], tactic, ctx.squad, ctx.fit_mode) {
                         m.gain = Some(g.gain);
@@ -1628,7 +1761,6 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             filter: ScoutFilter {
                 end_months: Some(6),
                 ca_min: Some(xi_ca.saturating_sub(15).max(60)),
-                age_max: Some(32),
                 sort: ScoutSort::Ca,
                 ..d()
             },
@@ -1769,19 +1901,40 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             key: "engine_physical",
             icon: "⚡",
             name: l(lang, "Físico do motor FM27", "FM27 engine physicals").to_string(),
-            desc: l(
-                lang,
-                "Velocidade, Aceleração e Resistência ≥ 13, até 30 anos: o nível da Liga Portugal pelas medianas de squirrel_plays; são os atributos que mais pesam no motor FM27.",
-                "Pace, Acceleration and Stamina ≥ 13, up to 30 years old: Liga Portugal level by squirrel_plays' league medians; the attributes the FM27 match engine rewards most.",
-            )
-            .to_string(),
+            desc: {
+                let min_phys = if xi_ca >= 145 {
+                    14
+                } else if xi_ca >= 115 {
+                    13
+                } else if xi_ca >= 95 {
+                    12
+                } else {
+                    11
+                };
+                match lang {
+                    Lang::Pt => format!(
+                        "Velocidade, Aceleração e Resistência ≥ {min_phys}, até 30 anos (ajustado ao nível do teu XI): os atributos que mais pesam no motor FM27."
+                    ),
+                    Lang::En => format!(
+                        "Pace, Acceleration and Stamina ≥ {min_phys}, up to 30 years old (scaled to your XI level): the attributes the FM27 match engine rewards most."
+                    ),
+                }
+            },
             filter: ScoutFilter {
                 age_max: Some(30),
                 attrs: [Attr::Pac, Attr::Acc, Attr::Sta]
                     .into_iter()
                     .map(|k| ScoutAttrFilter {
                         k: Some(k),
-                        min: Some(13),
+                        min: Some(if xi_ca >= 145 {
+                            14
+                        } else if xi_ca >= 115 {
+                            13
+                        } else if xi_ca >= 95 {
+                            12
+                        } else {
+                            11
+                        }),
                     })
                     .collect(),
                 sort: ScoutSort::Ca,
@@ -1851,6 +2004,48 @@ pub fn scout_presets(ctx: &ScoutContext<'_>, lang: Lang) -> Vec<ScoutPreset> {
             need_squad: true,
             need_my_club: false,
             weak_spot: true,
+        },
+        ScoutPreset {
+            key: "syc_expiring_fit",
+            icon: "🎯",
+            name: l(lang, "Reforços em fim de contrato", "Expiring tactical upgrades").to_string(),
+            desc: l(
+                lang,
+                "Contrato a acabar em ≤ 6 meses, ordenado pelo ganho tático real (sem corte alto de CA).",
+                "Contracts ending within 6 months, ranked by real tactical gain (skipping harsh CA cutoffs).",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                end_months: Some(6),
+                ca_min: Some(xi_ca.saturating_sub(25).max(50)),
+                sort: ScoutSort::Gain,
+                ..d()
+            },
+            need_squad: true,
+            need_my_club: false,
+            weak_spot: false,
+        },
+        ScoutPreset {
+            key: "syc_zero_cost_youth",
+            icon: "🌱",
+            name: l(lang, "Jovens baratos e profissionais", "Low-cost high-prof youth").to_string(),
+            desc: l(
+                lang,
+                "Até 21 anos, valor muito baixo e Profissionalismo ≥ 14 (ineficiência de mercado).",
+                "Up to 21, very low value and Professionalism ≥ 14 (market inefficiency).",
+            )
+            .to_string(),
+            filter: ScoutFilter {
+                age_max: Some(21),
+                value_max: Some((cheap / 4).max(250_000)),
+                pa_min: Some(xi_ca.saturating_add(15).clamp(120, 145)),
+                prof_min: Some(14),
+                sort: ScoutSort::Likely,
+                ..d()
+            },
+            need_squad: false,
+            need_my_club: false,
+            weak_spot: false,
         },
     ]
 }

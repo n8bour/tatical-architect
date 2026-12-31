@@ -5,6 +5,7 @@
 //!   IP/OOP roles, positions, XI fit).
 //! - Best XI (`render_team_best_xi`): slot suitability, better alt role, clickable recommended
 //!   PIs, backup & U21 successor, and all systems ranked for the squad.
+//! - Sell (`sell::render_team_sell`): open bids, sell-on clauses and the sale plan.
 //! - Opponent (`render_team_opponent`): CSV/HTML import or FM Bridge next opponent, 9-sector
 //!   comparison vs own XI, top 3 dangerous players + OIs, and 1-click game plan apply.
 
@@ -30,6 +31,7 @@ mod ingest;
 mod match_plan;
 mod opp_suggestions;
 mod opponent;
+mod sell;
 mod sell_peak;
 mod squad;
 
@@ -63,6 +65,7 @@ pub enum SquadSortCol {
     Wage,
     ContractEnd,
     Sell,
+    Pvi,
     Pers(&'static str),
     Hid(&'static str),
 }
@@ -77,6 +80,12 @@ pub struct TeamViewState {
     pub pos_filter: Option<PosGroup>,
     /// "Sell candidates" chip: only players with a sell signal.
     pub sell_only: bool,
+    /// "First team" chip: hide B / Reserve / Youth players (`team_slot > 0`).
+    pub first_team_only: bool,
+    /// Sell tab: also list the players to keep.
+    pub sale_all: bool,
+    /// Sell tab: the player whose buyers and steps are open.
+    pub sale_open: Option<String>,
     pub search_query: String,
     pub search_input: Option<Entity<InputState>>,
     pub selected_player_id: Option<String>,
@@ -141,12 +150,15 @@ impl TeamViewState {
 /// Syncs `animated_pitch` with the current `state.tactic`, `state.squad`, and `state.lang`.
 pub(crate) fn sync_animated_pitch(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let lang = app.state.lang;
-    let model = sim_model(&app.state.match_tactic(), lang);
+    let model = app
+        .state
+        .has_tactic()
+        .then(|| sim_model(&app.state.match_tactic(), lang));
     let squad = app.state.squad.clone();
     app.animated_pitch.update(cx, |v, cx| {
         v.lang = lang;
         v.sync_squad(&squad);
-        v.set_model(Some(model));
+        v.set_model(model);
         cx.notify();
     });
 }
@@ -161,7 +173,7 @@ pub(crate) fn apply_tactic_to_app(
 ) {
     app.state.tactic = tactic;
     app.selected_slot = Some(0);
-    app.scout_ui.signings = None;
+    app.scout_ui.club_changed();
     if open_analyser {
         app.section = NavSection::Tactic;
         app.tactic_tab = TacticTab::Analyse;
@@ -172,7 +184,8 @@ pub(crate) fn apply_tactic_to_app(
 }
 
 /// Replaces `state.squad` (and `my_club` when `club` is non-empty), drops XI picks of players
-/// no longer in the squad, and auto-picks the XI when it ends up empty. Callers persist.
+/// no longer in the squad, and auto-picks the XI of a loaded tactic when it ends up empty.
+/// Callers persist.
 pub(crate) fn replace_squad(
     app: &mut ArchitectApp,
     players: Vec<Player>,
@@ -181,15 +194,18 @@ pub(crate) fn replace_squad(
     cx: &mut Context<ArchitectApp>,
 ) {
     let ids: HashSet<String> = players.iter().map(|p| p.id.clone()).collect();
+    let untouched = app.state.is_auto_tactic();
     app.state.squad = players;
     app.training_ui.live_te = None;
+    app.training_ui.live_training.clear();
     app.team_ui.sell_only = false;
-    app.scout_ui.signings = None;
+    app.scout_ui.club_changed();
     app.scout_ui.invalidate_cache();
     app.state.squad_source = source;
     if let Some(club) = club.filter(|c| !c.is_empty()) {
         app.state.my_club = club;
     }
+    crate::views::scouting::refresh_league_context(app);
     for s in &mut app.state.tactic.slots {
         if s.pid.as_ref().is_some_and(|pid| !ids.contains(pid)) {
             s.pid = None;
@@ -197,6 +213,9 @@ pub(crate) fn replace_squad(
     }
     if app.state.tactic.slots.iter().all(|s| s.pid.is_none()) && app.state.squad.len() >= 11 {
         auto_pick_xi(&mut app.state.tactic, &app.state.squad, app.state.fit_mode);
+    }
+    if untouched {
+        app.state.auto_tactic = Some(app.state.tactic.clone());
     }
     sync_animated_pitch(app, cx);
 }
@@ -215,13 +234,39 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
         .iter()
         .filter_map(|p| p.uniq.as_deref().or(p.meta.uid.as_deref()).map(|u| (u, p)))
         .collect();
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    for p in extras {
+        let key = p.name.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            *name_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let by_unique_name: HashMap<String, &Player> = extras
+        .iter()
+        .filter_map(|p| {
+            let key = p.name.trim().to_ascii_lowercase();
+            (!key.is_empty() && name_counts.get(&key) == Some(&1)).then_some((key, p))
+        })
+        .collect();
     let ow = overwrite;
     let mut matched = 0;
     for p in squad {
-        let Some(old) = p.uniq.as_deref().and_then(|u| by_uid.get(u)) else {
+        let id_key = p.uniq.as_deref().or(p.meta.uid.as_deref());
+        let old = id_key
+            .and_then(|u| by_uid.get(u).copied())
+            .or_else(|| {
+                if id_key.is_none() {
+                    let key = p.name.trim().to_ascii_lowercase();
+                    by_unique_name.get(&key).copied()
+                } else {
+                    None
+                }
+            });
+        let Some(old) = old else {
             continue;
         };
         matched += 1;
+        take(&mut p.uid, &old.uid, Option::is_none, false);
         take(&mut p.ca, &old.ca, Option::is_none, ow);
         take(&mut p.pa, &old.pa, Option::is_none, ow);
         take(&mut p.pa_range, &old.pa_range, Option::is_none, ow);
@@ -236,12 +281,16 @@ pub(crate) fn fill_save_extras(squad: &mut [Player], extras: &[Player], overwrit
         take(&mut p.nat, &old.nat, Option::is_none, ow);
         take(&mut p.loan, &old.loan, Option::is_none, ow);
         take(&mut p.loan_from, &old.loan_from, Option::is_none, ow);
+        take(&mut p.team_slot, &old.team_slot, Option::is_none, ow);
         take(&mut p.pos_r, &old.pos_r, BTreeMap::is_empty, false);
         take(&mut p.nat_pos, &old.nat_pos, Vec::is_empty, false);
         take(&mut p.height, &old.height, Option::is_none, false);
         take(&mut p.foot, &old.foot, Option::is_none, false);
         take(&mut p.lf, &old.lf, Option::is_none, false);
         take(&mut p.rf, &old.rf, Option::is_none, false);
+        take(&mut p.stats, &old.stats, Option::is_none, false);
+        take(&mut p.traits, &old.traits, Vec::is_empty, false);
+        take(&mut p.sharpness, &old.sharpness, Option::is_none, ow);
     }
     matched
 }
@@ -313,6 +362,71 @@ pub(crate) fn ingest_squad_text(
     };
 
     let count = parsed.players.len();
+    // Stats/traits-only FM custom view imports enrich the existing squad without replacing attributes.
+    if !to_opp
+        && !app.state.squad.is_empty()
+        && parsed.players.iter().all(|p| p.a.len() < 10)
+        && parsed
+            .players
+            .iter()
+            .any(|p| p.stats.is_some() || !p.traits.is_empty())
+    {
+        let mut updated = 0usize;
+        for imp in &parsed.players {
+            let imp_uid = imp
+                .uniq
+                .as_deref()
+                .or(imp.uid.as_deref())
+                .or(imp.meta.uid.as_deref());
+            let imp_name = imp.name.trim().to_lowercase();
+            let target = app.state.squad.iter_mut().find(|sp| {
+                if let Some(u) = imp_uid {
+                    let su = sp
+                        .uniq
+                        .as_deref()
+                        .or(sp.uid.as_deref())
+                        .or(sp.meta.uid.as_deref());
+                    if su == Some(u) {
+                        return true;
+                    }
+                }
+                !imp_name.is_empty() && sp.name.trim().to_lowercase() == imp_name
+            });
+            if let Some(sp) = target {
+                if let Some(st) = &imp.stats {
+                    sp.stats = Some(st.clone());
+                }
+                for tr in &imp.traits {
+                    if !sp.traits.contains(tr) {
+                        sp.traits.push(tr.clone());
+                    }
+                }
+                if sp.wage.is_none() && imp.wage.is_some() {
+                    sp.wage = imp.wage;
+                }
+                if sp.value.is_none() && imp.value.is_some() {
+                    sp.value = imp.value;
+                }
+                if sp.end.is_none() && imp.end.is_some() {
+                    sp.end = imp.end.clone();
+                }
+                if sp.status.is_none() && imp.status.is_some() {
+                    sp.status = imp.status.clone();
+                }
+                updated += 1;
+            }
+        }
+        app.state.persist();
+        app.state.set_toast(
+            match lang {
+                Lang::Pt => format!("Estatísticas/características atualizadas para {updated} jogadores."),
+                Lang::En => format!("Updated match stats / traits for {updated} squad players."),
+            },
+            ToastKind::Success,
+        );
+        cx.notify();
+        return;
+    }
     if to_opp {
         let prev_key = app.state.opponent_key.clone();
         if app
@@ -447,6 +561,7 @@ pub fn render_team_tab(
         TeamTab::BestXi => render_team_best_xi(app, cx).into_any_element(),
         TeamTab::Opponent => render_team_opponent(app, cx).into_any_element(),
         TeamTab::Generator => render_generator(app, cx).into_any_element(),
+        TeamTab::Sell => sell::render_team_sell(app, cx),
     }
 }
 

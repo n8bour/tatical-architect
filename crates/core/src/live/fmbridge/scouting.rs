@@ -184,17 +184,31 @@ impl<T: BridgeTransport> FmbClient<T> {
         self.status(true);
         let c = self.context()?;
         let team_pairs = FmbIds::team_pairs(c.team);
+        let training_pairs = (c.manager > 0).then(|| FmbIds::training_pairs(c));
         say(self.l("A ler a lista de jogadores", "Reading squad list"));
-        let res = self.read(&[
-            ("TeamReference", &team_pairs, FmbIds::TEAM_NAME),
-            ("TeamReference", &team_pairs, FmbIds::TEAM_PLAYERS),
-        ])?;
+        let mut reqs = vec![
+            ("TeamReference", team_pairs.as_str(), FmbIds::TEAM_NAME),
+            ("TeamReference", team_pairs.as_str(), FmbIds::TEAM_PLAYERS),
+        ];
+        if let Some(tp) = training_pairs.as_deref() {
+            reqs.push(("TeamTrainingReference", tp, FmbIds::PROP_TRAINING_PLAYERS));
+        }
+        let res = self.read(&reqs)?;
         let club = Self::text(res.first().and_then(|v| v.as_ref()));
+        // FM27's `TEAM_PLAYERS` includes players loaned out to other clubs, whereas
+        // `PROP_TRAINING_PLAYERS` lists only players currently at the club's team.
+        let active_at_club: HashSet<i64> =
+            Self::collect_person_ids(res.get(2).and_then(|v| v.as_ref()))
+                .into_iter()
+                .collect();
         let mut seen = HashSet::new();
         let mut persons = Vec::new();
         for x in Self::items(res.get(1).and_then(|v| v.as_ref())) {
             let pid = Self::pair(Some(x), FmbIds::KEY_PERSON_ID);
-            if pid != 0 && seen.insert(pid) {
+            if pid != 0
+                && (active_at_club.is_empty() || active_at_club.contains(&pid))
+                && seen.insert(pid)
+            {
                 persons.push(pid);
             }
         }
@@ -212,16 +226,21 @@ impl<T: BridgeTransport> FmbClient<T> {
             &format!("Reading {} players from FM", persons.len()),
         ));
         let club_opt = (!club.is_empty()).then_some(club.as_str());
+        let training_filtered = !active_at_club.is_empty();
         let players = self
             .read_persons(&persons, club_opt)?
             .into_iter()
-            .map(|lp| lp.player)
+            .map(|mut lp| {
+                lp.player.team_slot = Some(0);
+                lp.player
+            })
             .collect();
 
         Ok(BridgeSquadResult {
             team: c.team,
             club,
             players,
+            training_filtered,
         })
     }
 

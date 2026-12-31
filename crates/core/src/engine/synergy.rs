@@ -1,5 +1,6 @@
 //! 4-phase tactical synergy analysis: build-up, attack, defence, and transitions.
 
+use crate::data::role_profiles::role_profile;
 use crate::data::roles::role_by_id;
 use crate::data::tactics_data::{slot_info, ti_val};
 use crate::engine::parsers::surname;
@@ -141,11 +142,24 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
         .filter(|x| x.tag(RoleTag::Run) || x.tag(RoleTag::Box))
         .collect();
 
+    // The best tested FM27 tactics have no playmaker: midfielders and wide players supply the
+    // forwards, so they are rated on how well they actually create.
+    let suppliers: Vec<&SynSlot<'_>> = if creators.is_empty() {
+        out.iter()
+            .copied()
+            .filter(|x| {
+                matches!(x.si.group, PosGroup::Dm | PosGroup::Mc | PosGroup::Amc | PosGroup::MLr)
+            })
+            .collect()
+    } else {
+        creators.clone()
+    };
+
     let mut chains: Vec<f32> = Vec::new();
     let mut chain_targets: Vec<usize> = Vec::new();
     let mut first_target_label: Option<String> = None;
 
-    for &c in &creators {
+    for &c in &suppliers {
         let best = receivers
             .iter()
             .copied()
@@ -230,7 +244,7 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
                 .to_string(),
         });
     }
-    if creators.is_empty() {
+    if suppliers.is_empty() {
         issues.push(SynergyIssue {
             key: "chain".to_string(),
             phase: SynergyPhase::Att,
@@ -440,7 +454,15 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
                         && x.si.y >= 55.0
                 })
                 .collect();
-            let v = (0.4 + 0.25 * beyond.len() as f32).min(1.0);
+            let has_vertical_runner = beyond.iter().any(|x| {
+                matches!(x.role.id, "ss" | "if_ip" | "chm" | "chf")
+            });
+            let v_base = (0.4 + 0.25 * beyond.len() as f32).min(1.0);
+            let v = if has_vertical_runner && matches!(st.role.id, "f9" | "dlf") {
+                (v_base + 0.12).min(1.0)
+            } else {
+                v_base
+            };
             if beyond.len() < 2 {
                 let stl = st.label();
                 issues.push(SynergyIssue {
@@ -463,17 +485,30 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
                 });
             } else {
                 let stl = st.label();
-                let bl = beyond[0].label();
+                let runner = beyond
+                    .iter()
+                    .copied()
+                    .find(|x| matches!(x.role.id, "ss" | "if_ip" | "chm" | "chf"))
+                    .unwrap_or(beyond[0]);
+                let bl = runner.label();
+                let note = if has_vertical_runner && matches!(st.role.id, "f9" | "dlf") {
+                    match lang {
+                        Lang::Pt => format!("{stl} baixa e {bl} ataca o meio-espaço libertado (verticalidade oposta)"),
+                        Lang::En => format!("{stl} drops and {bl} surges into the vacated half-space (opposite verticality)"),
+                    }
+                } else {
+                    match lang {
+                        Lang::Pt => format!("{stl} baixa e {bl} ataca o espaço"),
+                        Lang::En => format!("{stl} drops and {bl} attacks the space"),
+                    }
+                };
                 links.push(mk_link(
                     SynergyLinkType::Front,
                     SynergyPhase::Att,
                     st,
-                    beyond[0],
+                    runner,
                     v,
-                    match lang {
-                        Lang::Pt => format!("{stl} baixa e {bl} ataca o espaço"),
-                        Lang::En => format!("{stl} drops and {bl} attacks the space"),
-                    },
+                    note,
                 ));
             }
             v
@@ -613,16 +648,63 @@ pub fn synergy_attack(t: &Tactic, players: &[Player], lang: Lang) -> SynergyAtta
         0.6
     };
 
-    // 6. Creative load
+    // Synchronized collapse: every central/wide attacker drops without running in behind
+    let front_unit: Vec<&SynSlot<'_>> = out
+        .iter()
+        .copied()
+        .filter(|x| matches!(x.si.group, PosGroup::St | PosGroup::Amc | PosGroup::AmLr))
+        .collect();
+    if front_unit.len() >= 2 && front_unit.iter().all(|x| x.tag(RoleTag::Drop)) && box_n <= 1 {
+        issues.push(SynergyIssue {
+            key: "sync_collapse".to_string(),
+            phase: SynergyPhase::Att,
+            text: lang
+                .pick(
+                    "Todos os atacantes baixam ao pé: ninguém estica a defesa em profundidade.",
+                    "Every attacker drops toward the ball: nobody stretches the defence in behind.",
+                )
+                .to_string(),
+            fix: lang
+                .pick(
+                    "Combine quem baixa (Falso 9 / DLF) com corredores verticais (Shadow Striker / Inside Forward).",
+                    "Pair a dropping link (False 9 / DLF) with vertical runners (Shadow Striker / Inside Forward).",
+                )
+                .to_string(),
+        });
+    }
+
+    // 6. Creative load (monotonic fallback when tactics have 0 or 1 dedicated Playmaker roles)
     let n_cr = creators.len();
+    let sec_cr = out
+        .iter()
+        .filter(|x| {
+            !matches!(x.si.group, PosGroup::Gk | PosGroup::Dc)
+                && !x.tag(RoleTag::Cr)
+                && role_profile(x.role.id).risk >= 0.60
+                && x.p.map_or(role_profile(x.role.id).risk >= 0.65, |p| {
+                    p.attr(Attr::Vis).unwrap_or(0.0) >= 13.5
+                        && p.attr(Attr::Pas).unwrap_or(0.0) >= 13.5
+                })
+        })
+        .count();
     let load: f32 = match n_cr {
-        0 => 0.0,
-        1 => 0.65,
+        0 => match sec_cr {
+            0 => 0.15,
+            1 => 0.45,
+            _ => 0.60,
+        },
+        1 => {
+            if sec_cr >= 1 {
+                0.78
+            } else {
+                0.65
+            }
+        }
         2 => 1.0,
         3 => 0.9,
         _ => 0.5,
     };
-    if n_cr == 1 {
+    if n_cr == 1 && sec_cr == 0 {
         let cl = creators[0].label();
         issues.push(SynergyIssue {
             key: "load".to_string(),
@@ -1012,24 +1094,6 @@ pub fn synergy_report(t: &Tactic, players: &[Player], lang: Lang) -> SynergyRepo
         }
         sum / pressers.len() as f32
     } else {
-        if ti_val(t, "loe") == 2 {
-            d_iss.push(SynergyIssue {
-                key: "press".to_string(),
-                phase: SynergyPhase::Def,
-                text: lang
-                    .pick(
-                        "Linha de pressão alta sem nenhum papel que saia a pressionar.",
-                        "A high line of engagement with no role that steps out to press.",
-                    )
-                    .to_string(),
-                fix: lang
-                    .pick(
-                        "Médio Trabalhador, Lateral Trabalhador ou Avançado Esforçado.",
-                        "Pressing Central Midfielder, Pressing Full-Back or Tracking Centre Forward.",
-                    )
-                    .to_string(),
-            });
-        }
         0.65
     };
 
@@ -1109,6 +1173,41 @@ pub fn synergy_report(t: &Tactic, players: &[Player], lang: Lang) -> SynergyRepo
                 1.0
             }
     };
+
+    // DLP midfield balance check: a 2-man MC midfield with no DM and neither holding vacates the centre
+    let dm_ip_count = t
+        .slots
+        .iter()
+        .filter(|s| slot_info(&t.ip_form, &s.ip_code).is_some_and(|si| si.group == PosGroup::Dm))
+        .count();
+    let mc_ip_slots: Vec<_> = t
+        .slots
+        .iter()
+        .filter(|s| slot_info(&t.ip_form, &s.ip_code).is_some_and(|si| si.group == PosGroup::Mc))
+        .collect();
+    if dm_ip_count == 0
+        && mc_ip_slots.len() == 2
+        && mc_ip_slots.iter().all(|s| {
+            role_profile(&s.ip).hold_pos < 0.40 && !s.pis.iter().any(|pi| pi == "Hold position")
+        })
+    {
+        d_iss.push(SynergyIssue {
+            key: "mid_pair".to_string(),
+            phase: SynergyPhase::Def,
+            text: lang
+                .pick(
+                    "Dois médios centro móveis sem médio defensivo: o corredor central fica exposto na transição.",
+                    "Two roaming central midfielders without a DM leave the central transition corridor exposed.",
+                )
+                .to_string(),
+            fix: lang
+                .pick(
+                    "Dê «Manter posição» a um médio ou use um papel de contenção atrás.",
+                    "Give one midfielder “Hold position” or switch one to a holding role.",
+                )
+                .to_string(),
+        });
+    }
 
     // 4. Flank defence
     let mut flk = 0.0_f32;

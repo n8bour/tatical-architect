@@ -1,12 +1,13 @@
 use super::*;
-use crate::data::{attr_name, l, role_by_id, ti_val};
-use crate::engine::scoring::{slot_score, training_plan, FitMode};
+use crate::data::{attr_name, default_role, group_of, l, role_by_id, slot_info, ti_val};
+use crate::engine::scoring::{best_roles_for_player, slot_score, training_plan, FitMode};
+use crate::engine::season_points::position_rating;
 use crate::types::{
     AdditionalFocusSpec, Attr, AttrLookup, AuditReport, BridgeCalendarDay, CalendarSlotEdit, IndividualTrainingRec, Lang,
     LiveTacticalEffectiveness, MentoringGroupRec, MentoringMember, OptimizedTrainingPlan, Player,
-    PosGroup, RestConditionRule, Role, ScheduleMode, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity, WeeklyDayPlan,
+    Phase, PosGroup, RestConditionRule, Role, ScheduleMode, Side, SlotAssignment, Tactic, TrainingAreaPriority, TrainingIntensity, WeeklyDayPlan,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Build the complete FM27 training optimization plan for a tactic, squad, and audit report.
 pub fn optimize_training(
@@ -60,12 +61,13 @@ pub(super) fn build_week_grid(
     let bond = if cohesion_needed { 400 } else { 300 };
 
     match mode {
-        // Pre-Season: high physical foundation (304/303) paired with Recovery (301),
-        // Tactical Shape (top(0..3)), Ball Work (200..203), Team Bonding (400), and Rest (300).
+        // Pre-Season: two Conditioning sessions (303) and no Heavy Conditioning. In Troodon's youth
+        // study (FM-Arena) physical growth levelled off around two a week. The rest is Tactical
+        // Shape, Ball Work, Team Bonding, Recovery and Rest.
         ScheduleMode::PreSeason => [
-            [304, top(0), 301],
+            [303, top(0), 301],
             [top(1), 203, 300],
-            [303, top(2), 200],
+            [top(2), 200, 300],
             [top(3), 201, 301],
             [303, 202, bond],
             [top(0), 101, 300],
@@ -120,6 +122,7 @@ pub(super) fn build_week_plan(
 
 /// Raise the areas FM's own Tactical Effectiveness report shows as least understood: since
 /// 27.2.0 delegated training also prioritises the weakest areas (FMPortugal patch notes).
+/// Keeps the +3 / +1 weighting delta and flags `< 41%` areas (FM-Arena cliff).
 pub(super) fn weight_by_live_understanding(
     areas: &mut Vec<TrainingAreaPriority>,
     te: &LiveTacticalEffectiveness,
@@ -131,9 +134,16 @@ pub(super) fn weight_by_live_understanding(
             50..60 => 1,
             _ => continue,
         };
-        let why = match lang {
-            Lang::Pt => format!("FM: compreendida a {pct}%."),
-            Lang::En => format!("FM: {pct}% understood."),
+        let why = if pct < 41 {
+            match lang {
+                Lang::Pt => format!("FM: compreendida a {pct}% (<41% quebra crítica no motor)."),
+                Lang::En => format!("FM: {pct}% understood (<41% match-engine cliff)."),
+            }
+        } else {
+            match lang {
+                Lang::Pt => format!("FM: compreendida a {pct}%."),
+                Lang::En => format!("FM: {pct}% understood."),
+            }
         };
         match areas.iter_mut().find(|a| a.key == key) {
             Some(a) => {
@@ -229,199 +239,381 @@ pub(super) fn build_rest_rules(tactic: &Tactic, players: &[Player], lang: Lang) 
         .collect()
 }
 
-pub(super) fn best_slot_for_non_starter<'a>(
+/// Lowest position ratings (1-20) at which a player trains a slot of the tactic. In the XI: "Accomplished"
+/// with the ball, as he defends there anyway. A backup: "Natural" with the ball and "Accomplished" without
+/// it. Otherwise he trains his own best position, whatever the tactic asks.
+const TRAINED_XI_MIN: f32 = 15.0;
+const TRAINED_BACKUP_MIN: f32 = 18.0;
+
+/// `position_rating`, except that without 1-20 ratings a listed position only counts as natural when
+/// FM says so.
+fn trained_rating(p: &Player, group: PosGroup, side: Side) -> f32 {
+    let rating = position_rating(p, group, side);
+    let not_natural = p.pos_r.is_empty()
+        && !p.nat_pos.is_empty()
+        && !p.nat_pos.iter().any(|n| n == group.code());
+    if not_natural { rating.min(TRAINED_XI_MIN) } else { rating }
+}
+
+/// Slot code and roles a player trains.
+struct TrainedRole {
+    slot_code: String,
+    ip_role: &'static str,
+    oop_role: &'static str,
+}
+
+/// The tactic's slot for this player: his own in the XI, else the best one he can play.
+fn tactic_role(
     player: &Player,
-    tactic: &'a Tactic,
+    tactic: &Tactic,
+    own_slot: Option<&SlotAssignment>,
     fit_mode: FitMode,
-) -> Option<&'a SlotAssignment> {
-    if tactic.slots.is_empty() {
-        return None;
-    }
-    let is_gk = player.is_only_gk();
-    tactic
-        .slots
-        .iter()
-        .filter(|s| !is_gk || s.ip_code == "GK")
-        .max_by_key(|s| slot_score(player, tactic, s, fit_mode))
-        .or_else(|| tactic.slots.iter().max_by_key(|s| slot_score(player, tactic, s, fit_mode)))
+) -> Option<TrainedRole> {
+    let rating = |form: &str, code: &str| {
+        slot_info(form, code).map_or(0.0, |m| trained_rating(player, m.group, m.side))
+    };
+    let plays_ip = |s: &&SlotAssignment, min| rating(&tactic.ip_form, &s.ip_code) >= min;
+    let backs_up = |s: &&SlotAssignment| {
+        plays_ip(s, TRAINED_BACKUP_MIN) && rating(&tactic.oop_form, &s.oop_code) >= TRAINED_XI_MIN
+    };
+    let slot = match own_slot {
+        Some(slot) => Some(slot).filter(|s| plays_ip(s, TRAINED_XI_MIN)),
+        None => tactic
+            .slots
+            .iter()
+            .filter(backs_up)
+            .max_by_key(|s| slot_score(player, tactic, s, fit_mode)),
+    }?;
+    Some(TrainedRole {
+        slot_code: slot.ip_code.clone(),
+        ip_role: role_by_id(&slot.ip)?.id,
+        oop_role: role_by_id(&slot.oop)?.id,
+    })
 }
 
-pub(super) fn fallback_slot_for_player(player: &Player) -> (String, &'static str, &'static str) {
-    if player.is_only_gk() || player.has_pos_group(PosGroup::Gk) {
-        ("GK".into(), "gk_ip", "gk_oop")
-    } else if player.has_pos_group(PosGroup::Dc) {
-        ("DC".into(), "cb_ip", "cb_oop")
-    } else if player.has_pos_group(PosGroup::DLr) {
-        ("DL".into(), "fb_ip", "fb_oop")
-    } else if player.has_pos_group(PosGroup::WbLr) {
-        ("WBL".into(), "wb_ip", "wb_oop")
-    } else if player.has_pos_group(PosGroup::Dm) {
-        ("DM".into(), "dm_ip", "dm_oop")
-    } else if player.has_pos_group(PosGroup::St) {
-        ("ST".into(), "cf_ip", "cf_oop")
-    } else if player.has_pos_group(PosGroup::AmLr) {
-        ("AML".into(), "w_ip", "w_oop")
-    } else if player.has_pos_group(PosGroup::Amc) {
-        ("AMC".into(), "am_ip", "am_oop")
+/// The player's best-rated position with the roles that suit him most there.
+fn natural_role(player: &Player, fit_mode: FitMode) -> TrainedRole {
+    let rating = |code: &str| {
+        let group = group_of(code);
+        let side = if code.ends_with('L') {
+            Side::L
+        } else if code.ends_with('R') {
+            Side::R
+        } else {
+            Side::C
+        };
+        trained_rating(player, group, side)
+    };
+    let best_role = |code: &str, phase| {
+        let group = group_of(code);
+        best_roles_for_player(player, group, phase, Some(code), false, 1, fit_mode)
+            .first()
+            .map(|r| (r.score, r.role_id))
+            .unwrap_or((0, default_role(group, phase)))
+    };
+    let code = TRAINED_POSITIONS
+        .into_iter()
+        .max_by(|a, b| {
+            let by_role = || best_role(a, Phase::Ip).0.cmp(&best_role(b, Phase::Ip).0);
+            rating(a).total_cmp(&rating(b)).then_with(by_role)
+        })
+        .expect("the list is not empty");
+    TrainedRole {
+        slot_code: code.to_string(),
+        ip_role: best_role(code, Phase::Ip).1,
+        oop_role: best_role(code, Phase::Oop).1,
+    }
+}
+
+const TRAINED_POSITIONS: [&str; 14] = [
+    "GK", "DL", "DC", "DR", "WBL", "WBR", "DM", "ML", "MC", "MR", "AML", "AMC", "AMR", "ST",
+];
+
+/// Last age at which outfield players still train physical attributes first. FM27 players report
+/// that physicals barely grow from about 25, while technical and mental attributes still do.
+const PHYSICAL_GROWTH_MAX_AGE: f32 = 24.0;
+
+/// Attribute level a role-gap focus aims for.
+const ROLE_ATTR_TARGET: u8 = 15;
+
+/// One development step: keep `focus_id` until every goal is reached, then move to the next step.
+struct FocusStage {
+    focus_id: i32,
+    goals: &'static [(Attr, u8)],
+}
+
+// Goals follow Troodon's FM27 youth study (FM-Arena, FMPortugal). The study gives no end goal for
+// Resistance, Chance Conversion or the keepers' Agility and Balance: 15 there is an app choice.
+const SHOT_STOPPING: FocusStage = FocusStage { focus_id: 29, goals: &[(Attr::Ref, 15), (Attr::Pos, 15)] };
+const AGILITY_BALANCE: FocusStage = FocusStage { focus_id: 10, goals: &[(Attr::Agi, 15), (Attr::Bal, 15)] };
+const ENDURANCE: FocusStage = FocusStage { focus_id: 12, goals: &[(Attr::Sta, 13), (Attr::Wor, 9)] };
+const RESISTANCE: FocusStage = FocusStage { focus_id: 11, goals: &[(Attr::Str, 15), (Attr::Jum, 15)] };
+const QUICKNESS: FocusStage = FocusStage { focus_id: 9, goals: &[(Attr::Pac, 15), (Attr::Acc, 15)] };
+const CHANCE_CONVERSION: FocusStage = FocusStage { focus_id: 13, goals: &[(Attr::Fin, 15), (Attr::Cmp, 15)] };
+
+/// Additional Focus picked for one player.
+pub(super) struct FocusPick {
+    pub spec: &'static AdditionalFocusSpec,
+    /// Attributes to watch, with current values.
+    pub attrs: Vec<(Attr, u8)>,
+    pub reason: String,
+}
+
+/// Attribute as FM shows it (whole 1-20 value); unknown attributes count as an average 10.
+fn shown_attr(player: &Player, attr: Attr) -> u8 {
+    player.attr(attr).unwrap_or(10.0).round().clamp(0.0, 20.0) as u8
+}
+
+fn focus_spec(id: i32) -> &'static AdditionalFocusSpec {
+    additional_focus(id).expect("focus id exists in ADDITIONAL_FOCUSES")
+}
+
+/// The first development step whose goals the player has not reached yet and that he accepts.
+fn current_stage(
+    player: &Player,
+    ip_role: &Role,
+    is_gk: bool,
+    rejected: &BTreeSet<i32>,
+) -> Option<&'static FocusStage> {
+    let in_group = |g: PosGroup| ip_role.groups.contains(&g);
+    let is_key = |a: Attr| ip_role.key.contains(&a);
+    let growing = !is_gk && player.age.unwrap_or(PHYSICAL_GROWTH_MAX_AGE) <= PHYSICAL_GROWTH_MAX_AGE;
+    let runs_a_lot = [PosGroup::DLr, PosGroup::WbLr, PosGroup::Dm].into_iter().any(in_group);
+    let aerial = in_group(PosGroup::Dc) || (in_group(PosGroup::St) && is_key(Attr::Jum));
+
+    let ladder: [(bool, &'static FocusStage); 6] = [
+        (is_gk, &SHOT_STOPPING),
+        (is_gk, &AGILITY_BALANCE),
+        (growing && runs_a_lot, &ENDURANCE),
+        (growing && aerial, &RESISTANCE),
+        (growing, &QUICKNESS),
+        (growing && is_key(Attr::Fin), &CHANCE_CONVERSION),
+    ];
+    ladder
+        .into_iter()
+        .filter(|&(applies, stage)| applies && !rejected.contains(&stage.focus_id))
+        .map(|(_, stage)| stage)
+        .find(|stage| stage.goals.iter().any(|&(a, goal)| shown_attr(player, a) < goal))
+}
+
+fn stage_pick(player: &Player, stage: &FocusStage, lang: Lang) -> FocusPick {
+    let goals = stage
+        .goals
+        .iter()
+        .map(|&(a, goal)| format!("{} {goal}", attr_name(a, lang)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    FocusPick {
+        spec: focus_spec(stage.focus_id),
+        attrs: stage.goals.iter().map(|&(a, _)| (a, shown_attr(player, a))).collect(),
+        reason: format!("{} {goals}", l(lang, "Muda ao chegar a:", "Changes at:")),
+    }
+}
+
+/// How much the role needs `attr`: 2 for key attributes, 1 for preferred ones, else 0.
+fn role_need(attr: Attr, ip_role: &Role) -> u8 {
+    if ip_role.key.contains(&attr) {
+        2
     } else {
-        ("MC".into(), "cm_ip", "cm_oop")
+        u8::from(ip_role.pref.contains(&attr))
     }
 }
 
-pub(super) fn weak_role_attrs(player: &Player, ip_role: &Role, oop_role: &Role) -> Vec<(Attr, u8)> {
-    let mut seen = HashSet::new();
-    let mut list: Vec<(Attr, f32)> = ip_role
-        .key
+/// The technical or mental focus with the largest average gap on the attributes the role needs.
+/// Averaging over all its attributes penalizes focuses that also train what the role ignores.
+/// Only the in-possession role counts: the out-of-possession one matters far less in FM27 and
+/// would send strikers to defensive focuses. Aerial (28) is left out: it only trains Heading and
+/// Bravery.
+fn role_gap_pick(
+    player: &Player,
+    ip_role: &Role,
+    rejected: &BTreeSet<i32>,
+    lang: Lang,
+) -> Option<FocusPick> {
+    let gap = |spec: &AdditionalFocusSpec| {
+        let total: u32 = spec
+            .attrs
+            .iter()
+            .map(|&a| {
+                let missing = ROLE_ATTR_TARGET.saturating_sub(shown_attr(player, a));
+                u32::from(missing) * u32::from(role_need(a, ip_role))
+            })
+            .sum();
+        total as f32 / spec.attrs.len() as f32
+    };
+    let (spec, _) = ADDITIONAL_FOCUSES
         .iter()
-        .chain(oop_role.key.iter())
-        .copied()
-        .filter(|a| seen.insert(*a))
-        .filter_map(|a| player.attr(a).map(|v| (a, v)))
-        .collect();
-    list.sort_by(|a, b| a.1.total_cmp(&b.1));
-    list.truncate(2);
-    list.into_iter()
-        .map(|(a, v)| (a, v.round().clamp(0.0, 20.0) as u8))
-        .collect()
+        .filter(|f| (13..=27).contains(&f.id) && !rejected.contains(&f.id))
+        .map(|f| (f, gap(f)))
+        .filter(|&(_, g)| g > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(FocusPick {
+        spec,
+        attrs: spec
+            .attrs
+            .iter()
+            .filter(|&&a| role_need(a, ip_role) > 0)
+            .map(|&a| (a, shown_attr(player, a)))
+            .collect(),
+        reason: l(
+            lang,
+            "Maior lacuna para o papel; muda quando outra for maior.",
+            "Largest gap for the role; changes when another gap is larger.",
+        )
+        .to_string(),
+    })
 }
 
+/// The accepted focus in `ids` whose attributes are lowest on average.
+fn weakest_pick(
+    player: &Player,
+    ids: &[i32],
+    rejected: &BTreeSet<i32>,
+    reason: &str,
+) -> Option<FocusPick> {
+    let mean = |spec: &AdditionalFocusSpec| {
+        let total: u32 = spec.attrs.iter().map(|&a| u32::from(shown_attr(player, a))).sum();
+        total as f32 / spec.attrs.len() as f32
+    };
+    let spec = ids
+        .iter()
+        .filter(|id| !rejected.contains(id))
+        .map(|&id| focus_spec(id))
+        .min_by(|a, b| mean(a).total_cmp(&mean(b)))?;
+    Some(FocusPick {
+        spec,
+        attrs: spec.attrs.iter().map(|&a| (a, shown_attr(player, a))).collect(),
+        reason: reason.to_string(),
+    })
+}
+
+/// Picks the focus for the player's current development stage, so the advice moves on as
+/// attributes and age change. `None` only when the player rejected every fitting focus: in the
+/// FM27 tests, players without a focus lost Jumping Reach and Work Rate.
 pub(super) fn pick_additional_focus(
     player: &Player,
     ip_role: &Role,
-    oop_role: &Role,
-) -> &'static AdditionalFocusSpec {
-    let none_focus = additional_focus(-1).expect("None focus (-1) exists");
+    rejected: &BTreeSet<i32>,
+    lang: Lang,
+) -> Option<FocusPick> {
     let is_gk = ip_role.groups.contains(&PosGroup::Gk) || player.is_only_gk();
+    if let Some(stage) = current_stage(player, ip_role, is_gk, rejected) {
+        return Some(stage_pick(player, stage, lang));
+    }
     if is_gk {
-        let agi_bal = (player.attr(Attr::Agi).unwrap_or(10.0)
-            + player.attr(Attr::Bal).unwrap_or(10.0))
-            / 2.0;
-        let str_jum = (player.attr(Attr::Str).unwrap_or(10.0)
-            + player.attr(Attr::Jum).unwrap_or(10.0))
-            / 2.0;
-        if agi_bal >= 15.0 && str_jum >= 15.0 {
-            return none_focus;
-        }
-        return if agi_bal <= str_jum {
-            additional_focus(10).expect("Agility & Balance focus (10) exists")
-        } else {
-            additional_focus(11).expect("Resistance focus (11) exists")
-        };
+        let why = l(lang, "Área de guarda-redes mais fraca agora.", "Weakest goalkeeping area now.");
+        return weakest_pick(player, &[30, 31, 32], rejected, why);
     }
-
-    let mut best: Option<(&'static AdditionalFocusSpec, f32)> = None;
-    for focus in ADDITIONAL_FOCUSES {
-        if !(9..=28).contains(&focus.id) || focus.attrs.is_empty() {
-            continue;
-        }
-        let mut raw = 0.0_f32;
-        for &attr in focus.attrs {
-            let role_weight = if ip_role.key.contains(&attr) || oop_role.key.contains(&attr) {
-                2.0
-            } else if ip_role.pref.contains(&attr) || oop_role.pref.contains(&attr) {
-                1.2
-            } else {
-                0.25
-            };
-            let val = player.attr(attr).unwrap_or(10.0);
-            let deficit = (14.5 - val).clamp(0.0, 8.0);
-            let meta_bonus = if matches!(attr, Attr::Pac | Attr::Acc | Attr::Sta) && val < 16.0 {
-                0.75
-            } else {
-                0.0
-            };
-            raw += deficit * role_weight + meta_bonus * role_weight.min(1.2);
-        }
-        let score = raw / (focus.attrs.len() as f32).sqrt();
-        if best.is_none_or(|(_, b_score)| score > b_score) {
-            best = Some((focus, score));
-        }
-    }
-
-    match best {
-        Some((focus, score)) if score > 0.1 => focus,
-        _ => none_focus,
-    }
+    role_gap_pick(player, ip_role, rejected, lang).or_else(|| {
+        let why = l(
+            lang,
+            "Sem lacunas no papel: mantém os atributos físicos.",
+            "No role gaps: keeps physical attributes up.",
+        );
+        weakest_pick(player, &[11, 12], rejected, why)
+    })
 }
 
+/// `Automatic` lets the rest rules decide (double when fit, nothing when tired). Only players at
+/// high injury risk get a fixed lighter load.
 pub(super) fn pick_intensity(player: &Player) -> TrainingIntensity {
     let age = player.age.unwrap_or(24.0);
     let inj = player.hid.get("inj").copied().unwrap_or(10.0);
-    let headroom = match (player.pa, player.ca) {
-        (Some(pa), Some(ca)) => pa - ca,
-        _ => 0.0,
-    };
-
     if inj >= 15.0 || age >= 32.0 {
         TrainingIntensity::Half
-    } else if age <= 23.0 && headroom >= 10.0 && inj <= 11.0 {
-        TrainingIntensity::Double
     } else {
         TrainingIntensity::Automatic
     }
 }
 
-pub(super) fn build_individual_rec(
+/// Age-gated youth development guidance (EBFM / Cleon):
+/// - Ages 15–17: full training weeks beat short senior sub cameos.
+/// - Ages 18–21: regular 90-min competitive starts unlock PA.
+/// - Ages 22–23 with headroom >= 10: final physical growth window before 24.
+pub(super) fn youth_dev_advice(player: &Player, is_starter: bool, lang: Lang) -> Option<String> {
+    let age = player.age?;
+    let headroom = match (player.pa, player.ca) {
+        (Some(pa), Some(ca)) => pa - ca,
+        _ => 12.0,
+    };
+    if age < 18.0 {
+        Some(
+            l(
+                lang,
+                "15–17: Semanas completas de treino evoluem mais que 15 min a sair do banco (EBFM/Cleon).",
+                "15–17: Full training weeks develop faster than short sub cameos (EBFM/Cleon).",
+            )
+            .to_string(),
+        )
+    } else if age <= 21.0 {
+        if is_starter {
+            Some(
+                l(
+                    lang,
+                    "18–21: Jogos de 90 min como titular desbloqueiam o PA — vigie fadiga com condição baixa.",
+                    "18–21: Regular 90-min starts unlock PA — watch fatigue at low condition.",
+                )
+                .to_string(),
+            )
+        } else {
+            Some(
+                l(
+                    lang,
+                    "18–21: Precisa de jogos regulares de 90 min (Sub-21/B ou empréstimo com boas infraestruturas) para atingir o PA.",
+                    "18–21: Needs regular 90-min starts (U21/B team or loan with good facilities) to reach PA.",
+                )
+                .to_string(),
+            )
+        }
+    } else if age <= 23.0 && headroom >= 10.0 {
+        Some(
+            l(
+                lang,
+                "22–23: Última janela forte de evolução física antes dos 24 — priorize minutos competitivos.",
+                "22–23: Final physical growth window before 24 — prioritize competitive 90-min matches.",
+            )
+            .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+fn build_individual_rec(
     player: &Player,
     is_starter: bool,
-    slot_code: String,
-    ip_role_id: &'static str,
-    oop_role_id: &'static str,
+    role: TrainedRole,
     lang: Lang,
 ) -> IndividualTrainingRec {
-    let ip_role = role_by_id(ip_role_id)
+    let ip_role = role_by_id(role.ip_role)
         .or_else(|| role_by_id(if player.is_only_gk() { "gk_ip" } else { "cm_ip" }))
         .expect("fallback IP role exists");
-    let oop_role = role_by_id(oop_role_id)
+    let oop_role = role_by_id(role.oop_role)
         .or_else(|| role_by_id(if player.is_only_gk() { "gk_oop" } else { "cm_oop" }))
         .expect("fallback OOP role exists");
 
     let (oop_training_id, oop_training_label) = oop_role_to_training_id(oop_role.id);
-    let focus = pick_additional_focus(player, ip_role, oop_role);
-    let weak_attrs = weak_role_attrs(player, ip_role, oop_role);
-    let intensity = pick_intensity(player);
-
-    let weak_txt = if weak_attrs.is_empty() {
-        l(lang, "equilibrado", "balanced").to_string()
-    } else {
-        weak_attrs
-            .iter()
-            .map(|&(a, v)| format!("{} {v}", attr_name(a, lang)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    let focus_label = lang.pick(focus.pt, focus.en);
-    let starter_tag = if is_starter {
-        l(lang, "Titular", "Starter")
-    } else {
-        l(lang, "Suplente", "Rotation")
-    };
-    let intensity_note = match intensity {
-        TrainingIntensity::Double => l(lang, "Dupla (jovem c/ margem PA)", "Double (high PA headroom)"),
-        TrainingIntensity::Half => l(lang, "Meia (idade/propensão lesões)", "Half (age/injury risk)"),
-        _ => l(lang, "Automática", "Automatic"),
-    };
-    let reason = format!(
-        "{starter_tag} {slot_code} · {}: {focus_label} ({weak_txt}) · {intensity_note}",
-        l(lang, "Foco", "Focus")
-    );
+    let focus = pick_additional_focus(player, ip_role, &BTreeSet::new(), lang)
+        .expect("a player who rejected nothing always gets a focus");
+    let dev_advice = youth_dev_advice(player, is_starter, lang);
 
     IndividualTrainingRec {
         player_id: player.id.clone(),
         player_name: player.name.clone(),
         is_starter,
-        slot_code,
+        slot_code: role.slot_code,
         ip_role_id: ip_role.id,
         oop_role_id: oop_role.id,
         oop_training_id,
         oop_training_label,
-        focus_id: focus.id,
-        focus_en: focus.en,
-        focus_pt: focus.pt,
-        weak_attrs,
-        intensity,
-        reason,
+        focus_id: focus.spec.id,
+        focus_en: focus.spec.en,
+        focus_pt: focus.spec.pt,
+        focus_attrs: focus.attrs,
+        intensity: pick_intensity(player),
+        reason: focus.reason,
+        dev_advice,
+        feedback_note: None,
     }
 }
 
@@ -446,20 +638,9 @@ pub(super) fn build_individual_recs(
         if !starter_ids.insert(player.id.as_str()) {
             continue;
         }
-        let ip_id = role_by_id(&slot.ip)
-            .map(|r| r.id)
-            .unwrap_or(if player.is_only_gk() { "gk_ip" } else { "cm_ip" });
-        let oop_id = role_by_id(&slot.oop)
-            .map(|r| r.id)
-            .unwrap_or(if player.is_only_gk() { "gk_oop" } else { "cm_oop" });
-        recs.push(build_individual_rec(
-            player,
-            true,
-            slot.ip_code.clone(),
-            ip_id,
-            oop_id,
-            lang,
-        ));
+        let role = tactic_role(player, tactic, Some(slot), fit_mode)
+            .unwrap_or_else(|| natural_role(player, fit_mode));
+        recs.push(build_individual_rec(player, true, role, lang));
     }
 
     // Remaining squad sorted by PA headroom descending, then CA descending, then name.
@@ -482,21 +663,9 @@ pub(super) fn build_individual_recs(
     });
 
     for player in bench {
-        let (slot_code, ip_id, oop_id) = match best_slot_for_non_starter(player, tactic, fit_mode) {
-            Some(slot) => {
-                let ip_id = role_by_id(&slot.ip)
-                    .map(|r| r.id)
-                    .unwrap_or(if player.is_only_gk() { "gk_ip" } else { "cm_ip" });
-                let oop_id = role_by_id(&slot.oop)
-                    .map(|r| r.id)
-                    .unwrap_or(if player.is_only_gk() { "gk_oop" } else { "cm_oop" });
-                (slot.ip_code.clone(), ip_id, oop_id)
-            }
-            None => fallback_slot_for_player(player),
-        };
-        recs.push(build_individual_rec(
-            player, false, slot_code, ip_id, oop_id, lang,
-        ));
+        let role = tactic_role(player, tactic, None, fit_mode)
+            .unwrap_or_else(|| natural_role(player, fit_mode));
+        recs.push(build_individual_rec(player, false, role, lang));
     }
 
     recs
@@ -586,13 +755,27 @@ pub fn build_mentoring(
                 unsafe_mentors.push(p.name.clone());
                 continue;
             }
-            let quality = prof.unwrap_or(11.0) * 0.40
-                + det.unwrap_or(11.0) * 0.25
-                + amb.unwrap_or(10.0) * 0.15
+            // EBFM: Professionalism drives development ~2x Determination; squad hierarchy boosts influence.
+            let is_senior_leader = p.attr(Attr::Ldr).unwrap_or(0.0) >= 15.0
+                || p.status.as_deref().is_some_and(|st| {
+                    let s = st.to_lowercase();
+                    s.contains("star") || s.contains("important") || s.contains("key")
+                        || s.contains("estrela") || s.contains("importante")
+                });
+            let hierarchy_bonus = if is_senior_leader { 0.5 } else { 0.0 };
+            let quality = prof.unwrap_or(11.0) * 0.52
+                + amb.unwrap_or(10.0) * 0.16
+                + det.unwrap_or(11.0) * 0.14
                 + pre.unwrap_or(10.0) * 0.10
-                + tem.unwrap_or(10.0) * 0.05
-                + loy.unwrap_or(10.0) * 0.05;
-            if quality >= 12.0 && prof.is_none_or(|v| v >= 11.0) && det.is_none_or(|v| v >= 11.0) {
+                + tem.unwrap_or(10.0) * 0.04
+                + loy.unwrap_or(10.0) * 0.04
+                + hierarchy_bonus;
+            let det_ok = if prof.is_some_and(|v| v >= 16.0) {
+                det.is_none_or(|v| v >= 10.0)
+            } else {
+                det.is_none_or(|v| v >= 11.0)
+            };
+            if quality >= 12.0 && prof.is_none_or(|v| v >= 11.0) && det_ok {
                 unit_mentors.entry(unit).or_default().push((p, quality));
             }
             continue;

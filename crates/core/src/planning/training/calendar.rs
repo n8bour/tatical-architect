@@ -35,11 +35,13 @@ pub fn build_calendar_week_edits(
                 2 => 201,
                 _ => 202,
             };
-            let extra = match (plan.mode, normal_day_idx % 2) {
-                (ScheduleMode::PreSeason, 0) => 303,
-                (ScheduleMode::PreSeason, _) => bond,
-                (ScheduleMode::NoMatch, 0) => 302,
-                (_, 0) => bond,
+            let extra = match (plan.mode, normal_day_idx) {
+                // Two Conditioning sessions a week, as in `build_week_grid`.
+                (ScheduleMode::PreSeason, 0 | 2) => 303,
+                (ScheduleMode::PreSeason, 1 | 3) => bond,
+                (ScheduleMode::PreSeason, _) => 300,
+                (ScheduleMode::NoMatch, i) if i % 2 == 0 => 302,
+                (_, i) if i % 2 == 0 => bond,
                 _ => 300,
             };
             normal_day_idx += 1;

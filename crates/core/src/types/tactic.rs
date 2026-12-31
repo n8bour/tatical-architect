@@ -83,6 +83,27 @@ pub struct Tactic {
     pub saved_at: Option<String>,
 }
 
+impl Tactic {
+    /// `source` of a tactic read from the save, whose instructions in FM are not known.
+    pub const SAVE_SOURCE: &'static str = "save";
+
+    /// `source` of a tactic read from the running game, with its instructions.
+    pub const LIVE_SOURCE: &'static str = "fm";
+
+    pub fn is_from_save(&self) -> bool {
+        self.source == Self::SAVE_SOURCE
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.source == Self::LIVE_SOURCE
+    }
+
+    /// Whether an unset team instruction means "not known" instead of "on default".
+    pub fn is_from_game(&self) -> bool {
+        self.is_from_save() || self.is_live()
+    }
+}
+
 /// Changes to the base tactic for the next match only, made on the Opponent screen. FM's
 /// Team Instructions › Set For › Next Match puts the previous instructions back after the match;
 /// the app drops the plan when the opponent changes.
@@ -123,6 +144,83 @@ pub struct PlayerMeta {
     pub foot: Option<String>,
     #[serde(default, deserialize_with = "de_opt_string_or_num")]
     pub height: Option<String>,
+}
+
+/// Per-90 and match-performance statistics imported from an FM custom view (Mustermann / FM Stag Moneyball).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayerMatchStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mins: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub av_rat: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goals_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub np_xg_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xa_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_passes_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prog_passes_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dribbles_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tackles_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interceptions_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearances_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poss_won_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poss_lost_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressures_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crosses_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xgp_90: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conceded_90: Option<f32>,
+}
+
+impl PlayerMatchStats {
+    pub fn has_any(&self) -> bool {
+        self.mins.is_some()
+            || self.apps.is_some()
+            || self.av_rat.is_some()
+            || self.goals_90.is_some()
+            || self.np_xg_90.is_some()
+            || self.xa_90.is_some()
+            || self.key_passes_90.is_some()
+            || self.prog_passes_90.is_some()
+            || self.pass_pct.is_some()
+            || self.dribbles_90.is_some()
+            || self.tackles_90.is_some()
+            || self.interceptions_90.is_some()
+            || self.hdr_pct.is_some()
+            || self.headers_90.is_some()
+            || self.clearances_90.is_some()
+            || self.poss_won_90.is_some()
+            || self.poss_lost_90.is_some()
+            || self.pressures_90.is_some()
+            || self.crosses_90.is_some()
+            || self.save_pct.is_some()
+            || self.xgp_90.is_some()
+            || self.conceded_90.is_some()
+    }
 }
 
 /// Squad / opponent player with full attributes, position proficiencies, and optional fmsave fields.
@@ -180,6 +278,16 @@ pub struct Player {
     pub club: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nat_pos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<PlayerMatchStats>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traits: Vec<String>,
+    /// Match sharpness in percent, as of the last save read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
+    /// FM team slot within the club (`0` = first team, `> 0` = B/Reserves/Youth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_slot: Option<u8>,
 }
 
 /// Shared read-only view over player attributes/positions/foot so scoring formulas work
@@ -193,6 +301,10 @@ pub trait AttrLookup {
     fn foot_side(&self) -> Option<Foot>;
     fn height_cm(&self) -> Option<f32>;
     fn age_years(&self) -> Option<f32>;
+    /// FM 1–20 positional proficiency rating if known.
+    fn pos_rating(&self, _group: PosGroup, _side: Side) -> Option<f32> {
+        None
+    }
 }
 
 impl AttrLookup for Player {
@@ -204,7 +316,10 @@ impl AttrLookup for Player {
     #[inline]
     fn has_pos_group(&self, group: PosGroup) -> bool {
         let code = group.code();
-        self.pos.iter().any(|p| p == code)
+        self.pos.iter().any(|p| {
+            p.strip_prefix(code)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
     }
 
     #[inline]
@@ -254,6 +369,27 @@ impl AttrLookup for Player {
     #[inline]
     fn age_years(&self) -> Option<f32> {
         self.age
+    }
+
+    fn pos_rating(&self, group: PosGroup, side: Side) -> Option<f32> {
+        let direct = ScoutPosKey::ALL.into_iter().find_map(|key| {
+            let (g, s) = key.group_and_side();
+            let same = g == group && s.is_none_or(|s| s == side);
+            same.then(|| self.pos_r.get(ScoutPosKey::NAMES[key as usize]).copied())
+                .flatten()
+        });
+        if direct.is_some() {
+            return direct;
+        }
+        match group {
+            PosGroup::St => self
+                .pos_r
+                .get("st")
+                .or_else(|| self.pos_r.get("sc"))
+                .copied(),
+            PosGroup::Dm => self.pos_r.get("dmc").copied(),
+            _ => None,
+        }
     }
 }
 

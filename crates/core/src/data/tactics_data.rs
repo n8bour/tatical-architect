@@ -9,8 +9,9 @@ use crate::types::{
 };
 use TweakMove::{Down, Set, Up};
 
-/// All 17 formations with normalized coordinates: x 0(left)..100(right), y 0(own goal)..100(opp goal).
-pub const FORMATIONS: [Formation; 17] = [
+/// Every formation with normalized coordinates: x 0(left)..100(right), y 0(own goal)..100(opp goal).
+/// `tested::TESTED_SHAPES` says which of the newest ones attack and which defend.
+pub const FORMATIONS: [Formation; 24] = [
     Formation {
         name: "4-3-3 DM Wide",
         slots: [
@@ -281,6 +282,118 @@ pub const FORMATIONS: [Formation; 17] = [
             FormationSlot { code: "MCR", x: 68.0, y: 44.0 },
             FormationSlot { code: "MR", x: 90.0, y: 44.0 },
             FormationSlot { code: "ST", x: 50.0, y: 72.0 },
+        ],
+    },
+    Formation {
+        name: "2-3-2-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 36.0, y: 20.0 },
+            FormationSlot { code: "DCR", x: 64.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "AMCL", x: 36.0, y: 66.0 },
+            FormationSlot { code: "AMCR", x: 64.0, y: 66.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "2-5-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 36.0, y: 20.0 },
+            FormationSlot { code: "DCR", x: 64.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MCL", x: 36.0, y: 52.0 },
+            FormationSlot { code: "MCR", x: 64.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "2-4-1-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 36.0, y: 20.0 },
+            FormationSlot { code: "DCR", x: 64.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MCL", x: 38.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "AMCR", x: 62.0, y: 66.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "3-4-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 28.0, y: 20.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 18.0 },
+            FormationSlot { code: "DCR", x: 72.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MC", x: 50.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "3-3-1-3 DM",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 28.0, y: 20.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 18.0 },
+            FormationSlot { code: "DCR", x: 72.0, y: 20.0 },
+            FormationSlot { code: "DM", x: 50.0, y: 36.0 },
+            FormationSlot { code: "ML", x: 10.0, y: 52.0 },
+            FormationSlot { code: "MR", x: 90.0, y: 52.0 },
+            FormationSlot { code: "AMCR", x: 62.0, y: 66.0 },
+            FormationSlot { code: "STL", x: 34.0, y: 84.0 },
+            FormationSlot { code: "ST", x: 50.0, y: 86.0 },
+            FormationSlot { code: "STR", x: 66.0, y: 84.0 },
+        ],
+    },
+    Formation {
+        name: "5-2-3 WB",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DCL", x: 30.0, y: 18.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 16.0 },
+            FormationSlot { code: "DCR", x: 70.0, y: 18.0 },
+            FormationSlot { code: "WBL", x: 8.0, y: 28.0 },
+            FormationSlot { code: "WBR", x: 92.0, y: 28.0 },
+            FormationSlot { code: "DML", x: 38.0, y: 36.0 },
+            FormationSlot { code: "DMR", x: 62.0, y: 36.0 },
+            FormationSlot { code: "AML", x: 14.0, y: 62.0 },
+            FormationSlot { code: "AMC", x: 50.0, y: 60.0 },
+            FormationSlot { code: "AMR", x: 86.0, y: 62.0 },
+        ],
+    },
+    Formation {
+        name: "5-2-3",
+        slots: [
+            FormationSlot { code: "GK", x: 50.0, y: 4.0 },
+            FormationSlot { code: "DL", x: 8.0, y: 22.0 },
+            FormationSlot { code: "DCL", x: 30.0, y: 18.0 },
+            FormationSlot { code: "DC", x: 50.0, y: 16.0 },
+            FormationSlot { code: "DCR", x: 70.0, y: 18.0 },
+            FormationSlot { code: "DR", x: 92.0, y: 22.0 },
+            FormationSlot { code: "DML", x: 38.0, y: 36.0 },
+            FormationSlot { code: "DMR", x: 62.0, y: 36.0 },
+            FormationSlot { code: "AML", x: 14.0, y: 62.0 },
+            FormationSlot { code: "AMC", x: 50.0, y: 60.0 },
+            FormationSlot { code: "AMR", x: 86.0, y: 62.0 },
         ],
     },
 ];
@@ -573,12 +686,36 @@ pub fn ti_val(tactic: &Tactic, key: &str) -> usize {
     }
 }
 
+/// The option FM has for this instruction, or `None` when the tactic came from the game without it and
+/// the user has not set it.
+pub fn known_ti(tactic: &Tactic, key: &str) -> Option<usize> {
+    let unread = tactic.is_from_game() && !tactic.ti.contains_key(key);
+    (!unread).then(|| ti_val(tactic, key))
+}
+
+/// Sets a team instruction. The default is normally stored as "not set", but in a tactic from the
+/// game that would mean "not known".
+pub fn set_ti(tactic: &mut Tactic, key: &str, val: usize) {
+    if !tactic.is_from_game() && ti_by_key(key).is_some_and(|d| d.def == val) {
+        tactic.ti.remove(key);
+    } else {
+        tactic.ti.insert(key.to_string(), val);
+    }
+}
+
+/// Puts every team instruction on its default.
+pub fn reset_tis(tactic: &mut Tactic) {
+    for def in &TEAM_INSTRUCTIONS {
+        set_ti(tactic, def.key, def.def);
+    }
+}
+
 pub fn ti_label(key: &str, val: usize) -> Option<&'static str> {
     ti_by_key(key)?.opts.get(val).copied()
 }
 
-/// All 24 Player Instructions.
-pub const PLAYER_INSTRUCTIONS: [PlayerInstructionDef; 24] = [
+/// All 25 Player Instructions.
+pub const PLAYER_INSTRUCTIONS: [PlayerInstructionDef; 25] = [
     PlayerInstructionDef { name: "Shoot more", group_pt: "Remate", desc_pt: "Remata mais vezes, incluindo de fora da área.", tip_pt: "Remates de Longe ≥ 15 e Técnica alta.", fm27: false },
     PlayerInstructionDef { name: "Shoot less", group_pt: "Remate", desc_pt: "Procura o passe em vez do remate.", tip_pt: "Quem desperdiça posses a rematar.", fm27: false },
     PlayerInstructionDef { name: "Dribble more", group_pt: "Drible", desc_pt: "Conduz e procura o um-para-um.", tip_pt: "Drible + Agilidade altos.", fm27: false },
@@ -587,6 +724,7 @@ pub const PLAYER_INSTRUCTIONS: [PlayerInstructionDef; 24] = [
     PlayerInstructionDef { name: "Take fewer risks", group_pt: "Passe", desc_pt: "Passes seguros.", tip_pt: "Centrais/médios com Passe fraco.", fm27: false },
     PlayerInstructionDef { name: "Cross from byline", group_pt: "Cruzamento", desc_pt: "Vai à linha antes de cruzar.", tip_pt: "Wingers rápidos.", fm27: false },
     PlayerInstructionDef { name: "Cross from deep", group_pt: "Cruzamento", desc_pt: "Cruza mais cedo, de trás.", tip_pt: "Alas e extremos interiores com bom Cruzamento.", fm27: false },
+    PlayerInstructionDef { name: "Cross to far post", group_pt: "Cruzamento", desc_pt: "Cruza para o segundo poste.", tip_pt: "Extremo de pé trocado, com bons cabeceadores do outro lado.", fm27: false },
     PlayerInstructionDef { name: "Roam from position", group_pt: "Movimento", desc_pt: "Liberdade para sair da posição.", tip_pt: "Só para jogadores com Decisões/Sem Bola altos; aumenta a complexidade.", fm27: false },
     PlayerInstructionDef { name: "Stay wider", group_pt: "Movimento", desc_pt: "Fica mais aberto.", tip_pt: "Equilibra flancos assimétricos.", fm27: false },
     PlayerInstructionDef { name: "Sit narrower", group_pt: "Movimento", desc_pt: "Fecha para dentro.", tip_pt: "Ajuda a superioridade central.", fm27: false },

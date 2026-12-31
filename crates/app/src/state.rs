@@ -14,11 +14,14 @@ use ta_backend::{
 };
 use ta_core::data::t;
 use ta_core::engine::{new_tactic, FitMode};
-use ta_core::planning::training::{builtin_app_schedule_templates, fm_schedule_to_template};
+use ta_core::planning::training::{
+    builtin_app_schedule_templates, fm_schedule_to_template, TrainingFeedback,
+};
 use ta_core::types::{
     AppBackup, AutoSavePrefs, BridgeError, BridgeFmSchedule, BridgeSeasonScan, BridgeStatus,
-    BridgeTransport, Lang, MatchPlan, OptimizedTrainingPlan, PersistedState, Player, ScoutDb,
-    SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic, TrainingScheduleTemplate,
+    BridgeTransport, Lang, LeagueContext, MatchPlan, OptimizedTrainingPlan, PersistedState, Player,
+    ScoutDb, SellOnWatch, SeasonScheduleRules, ShortlistEntry, SquadPack, Tactic,
+    TrainingScheduleTemplate,
 };
 
 /// `FmbClient` transport over the backend's TCP bridge (`127.0.0.1:27029`).
@@ -161,14 +164,16 @@ pub enum TeamTab {
     BestXi,
     Generator,
     Opponent,
+    Sell,
 }
 
 impl TeamTab {
-    pub const ALL: [TeamTab; 4] = [
+    pub const ALL: [TeamTab; 5] = [
         TeamTab::Squad,
         TeamTab::BestXi,
         TeamTab::Generator,
         TeamTab::Opponent,
+        TeamTab::Sell,
     ];
 
     pub fn index(self) -> usize {
@@ -185,6 +190,7 @@ impl TeamTab {
             TeamTab::BestXi => lang.pick("Melhor XI", "Best XI"),
             TeamTab::Generator => lang.pick("Gerador", "Generator"),
             TeamTab::Opponent => lang.pick("Adversário", "Opponent"),
+            TeamTab::Sell => lang.pick("Vender", "Sell"),
         }
     }
 }
@@ -266,12 +272,49 @@ pub enum ToastKind {
     Error,
 }
 
+/// Optional clickable action shown inside a toast notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastAction {
+    Navigate {
+        label: String,
+        section: NavSection,
+        team_tab: Option<TeamTab>,
+        tactic_tab: Option<TacticTab>,
+    },
+    OpenSetPieceApply {
+        label: String,
+    },
+}
+
+impl ToastAction {
+    pub fn navigate(
+        label: impl Into<String>,
+        section: NavSection,
+        team_tab: Option<TeamTab>,
+        tactic_tab: Option<TacticTab>,
+    ) -> Self {
+        Self::Navigate {
+            label: label.into(),
+            section,
+            team_tab,
+            tactic_tab,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Navigate { label, .. } | Self::OpenSetPieceApply { label } => label.as_str(),
+        }
+    }
+}
+
 /// Transient notification toast.
 #[derive(Debug, Clone)]
 pub struct ToastState {
     pub message: String,
     pub kind: ToastKind,
     pub created_at: Instant,
+    pub action: Option<ToastAction>,
 }
 
 impl ToastState {
@@ -280,7 +323,13 @@ impl ToastState {
             message: message.into(),
             kind,
             created_at: Instant::now(),
+            action: None,
         }
+    }
+
+    pub fn with_action(mut self, action: ToastAction) -> Self {
+        self.action = Some(action);
+        self
     }
 }
 
@@ -302,11 +351,13 @@ pub struct StoredAppData {
     pub imported_schedules: Vec<TrainingScheduleTemplate>,
     #[serde(default)]
     pub season_schedule_rules: SeasonScheduleRules,
+    /// What players rejected in their individual training.
+    pub training_feedback: TrainingFeedback,
 }
 
-/// The browser build's starting tactic (`newTactic()`): 4-3-3 DM Wide → 4-1-4-1 DM Wide,
-/// Balanced, default roles per slot.
-pub fn default_tactic(lang: Lang) -> Tactic {
+/// A blank board for users who build a tactic by hand: 4-3-3 DM Wide → 4-1-4-1 DM Wide,
+/// Balanced, default roles per slot, no instructions.
+pub fn blank_tactic(lang: Lang) -> Tactic {
     new_tactic("4-3-3 DM Wide", "4-1-4-1 DM Wide", lang)
 }
 
@@ -324,8 +375,14 @@ pub struct AppState {
     pub setpiece_guide_seen: bool,
 
     // Domain data
+    /// Has no slots until the user generates, picks or opens one (see `has_tactic`).
     pub tactic: Tactic,
     pub saved_tactics: Vec<Tactic>,
+    /// The first team's tactics in the save read last (runtime only).
+    pub save_tactics: Vec<Tactic>,
+    /// The tactic the app opened from the save by itself, as it opened it (runtime only). While
+    /// `tactic` equals it, the user has not touched it and the next save read may replace it.
+    pub auto_tactic: Option<Tactic>,
     pub squad: Vec<Player>,
     pub squad_source: String,
     pub opponent: Vec<Player>,
@@ -334,12 +391,16 @@ pub struct AppState {
     pub opponent_key: String,
     /// Next-match changes made on the Opponent screen; only valid for `opponent_key`.
     pub match_plan: MatchPlan,
+    /// Sell-on clauses of players sold, remembered from the bids in the saves.
+    pub sell_ons: Vec<SellOnWatch>,
     pub my_club: String,
     /// FM27 sheet in PT: `false` keeps the in-game (English) names, `true` translates them.
     pub sheet_names_pt: bool,
 
     // Scouting DB & shortlist
     pub scout_db: Option<ScoutDb>,
+    /// Derived domestic league benchmarks & relative squad strength (runtime only).
+    pub league_ctx: Option<LeagueContext>,
     pub shortlist: HashSet<i64>,
     pub shortlist_entries: Vec<ShortlistEntry>,
 
@@ -359,6 +420,7 @@ pub struct AppState {
     // Training schedule library & season planner (persisted + live session)
     pub imported_schedules: Vec<TrainingScheduleTemplate>,
     pub season_schedule_rules: SeasonScheduleRules,
+    pub training_feedback: TrainingFeedback,
     pub training_fm_schedules: Vec<BridgeFmSchedule>,
     pub training_season_scan: Option<BridgeSeasonScan>,
     pub training_season_status: Option<String>,
@@ -377,8 +439,8 @@ impl AppState {
     }
 
     /// Loads preferences & saved tactics from a specific `StateStore` while starting every
-    /// app launch on a clean session state (empty squad, opponent, club, shortlist, and default
-    /// tactic). Full session data can still be restored explicitly via `import_backup_path`.
+    /// app launch on a clean session state (no squad, tactic, opponent, club or shortlist).
+    /// Full session data can still be restored explicitly via `import_backup_path`.
     pub fn load_from(store: StateStore) -> Self {
         let mut state = Self::fresh(store);
         if let Ok(Some(stored)) = state.store.load::<StoredAppData>() {
@@ -401,17 +463,21 @@ impl AppState {
             collapsed_panels: HashSet::new(),
             fit_mode: FitMode::default(),
             setpiece_guide_seen: false,
-            tactic: default_tactic(Lang::En),
+            tactic: Tactic::default(),
             saved_tactics: Vec::new(),
+            save_tactics: Vec::new(),
+            auto_tactic: None,
             squad: Vec::new(),
             squad_source: String::new(),
             opponent: Vec::new(),
             opponent_source: String::new(),
             opponent_key: String::new(),
             match_plan: MatchPlan::default(),
+            sell_ons: Vec::new(),
             my_club: String::new(),
             sheet_names_pt: false,
             scout_db: None,
+            league_ctx: None,
             shortlist: HashSet::new(),
             shortlist_entries: Vec::new(),
             auto_save_poll: false,
@@ -432,6 +498,7 @@ impl AppState {
             bridge_person_ids: HashMap::new(),
             imported_schedules: Vec::new(),
             season_schedule_rules: SeasonScheduleRules::default(),
+            training_feedback: TrainingFeedback::default(),
             training_fm_schedules: Vec::new(),
             training_season_scan: None,
             training_season_status: None,
@@ -440,6 +507,14 @@ impl AppState {
             toast: None,
             last_dropped_files: Vec::new(),
         }
+    }
+
+    pub fn is_auto_tactic(&self) -> bool {
+        self.auto_tactic.as_ref() == Some(&self.tactic)
+    }
+
+    pub fn has_tactic(&self) -> bool {
+        !self.tactic.slots.is_empty()
     }
 
     /// Restores user preferences, paths, and saved tactic library on app launch while leaving
@@ -460,7 +535,7 @@ impl AppState {
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
-        self.tactic = default_tactic(self.lang);
+        self.training_feedback = stored.training_feedback;
         self.saved_tactics = p.saved;
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.auto_save_poll = p.auto.save;
@@ -484,10 +559,9 @@ impl AppState {
         self.setpiece_guide_seen = stored.setpiece_guide_seen;
         self.imported_schedules = stored.imported_schedules;
         self.season_schedule_rules = stored.season_schedule_rules;
+        self.training_feedback = stored.training_feedback;
 
-        if !p.tactic.slots.is_empty() {
-            self.tactic = p.tactic;
-        }
+        self.tactic = p.tactic;
         self.saved_tactics = p.saved;
         self.squad = p.squad.players;
         self.squad_source = p.squad.source;
@@ -500,6 +574,7 @@ impl AppState {
             MatchPlan::default()
         };
         self.my_club = p.my_club.unwrap_or_default();
+        self.sell_ons = p.sell_ons;
         self.sheet_names_pt = p.sheet_names.as_deref() == Some("pt");
         self.shortlist_entries = p.shortlist;
         self.shortlist = stored.shortlist_uids.into_iter().collect();
@@ -548,6 +623,7 @@ impl AppState {
             shortlist: self.shortlist_entries.clone(),
             sq_mode: None,
             match_plan: self.match_plan.clone(),
+            sell_ons: self.sell_ons.clone(),
         };
 
         let mut collapsed_panels: Vec<String> = self.collapsed_panels.iter().cloned().collect();
@@ -565,6 +641,7 @@ impl AppState {
             setpiece_guide_seen: self.setpiece_guide_seen,
             imported_schedules: self.imported_schedules.clone(),
             season_schedule_rules: self.season_schedule_rules.clone(),
+            training_feedback: self.training_feedback.clone(),
         }
     }
 
@@ -678,6 +755,21 @@ impl AppState {
         self.toast = Some(ToastState::new(message, kind));
     }
 
+    /// Shows an interactive toast carrying an action button.
+    pub fn set_toast_action(
+        &mut self,
+        message: impl Into<String>,
+        kind: ToastKind,
+        action: ToastAction,
+    ) {
+        let message = message.into();
+        let message = match self.lang {
+            Lang::En => t(Lang::En, &message),
+            Lang::Pt => message,
+        };
+        self.toast = Some(ToastState::new(message, kind).with_action(action));
+    }
+
     pub fn clear_toast(&mut self) {
         self.toast = None;
     }
@@ -760,7 +852,7 @@ impl AppState {
                     ..
                 }) = serde_json::from_value::<AppBackup>(val.clone())
                 {
-                    if let Some(t) = tactic.filter(|t| !t.slots.is_empty()) {
+                    if let Some(t) = tactic {
                         self.tactic = t;
                     }
                     if let Some(s) = squad {
@@ -808,6 +900,7 @@ impl AppState {
                     setpiece_guide_seen: self.setpiece_guide_seen,
                     imported_schedules: self.imported_schedules.clone(),
                     season_schedule_rules: self.season_schedule_rules.clone(),
+                    training_feedback: self.training_feedback.clone(),
                 });
                 self.persist();
                 Ok(self
@@ -958,8 +1051,9 @@ mod tests {
     fn state_persists_and_imports_legacy_backup() {
         let store = temp_store("persist");
         let mut st = AppState::load_from(store.clone());
-        assert_eq!(st.tactic.slots.len(), 11);
+        assert!(!st.has_tactic());
 
+        st.tactic = super::blank_tactic(Lang::En);
         st.lang = Lang::En;
         st.dark_mode = false;
         st.my_club = "SL Benfica".into();
@@ -975,6 +1069,7 @@ mod tests {
         assert!(!reloaded.dark_mode);
         assert!(reloaded.my_club.is_empty());
         assert!(reloaded.squad.is_empty());
+        assert!(!reloaded.has_tactic());
         assert!(reloaded.squad_source.is_empty());
         assert!(reloaded.opponent.is_empty());
         assert!(reloaded.shortlist.is_empty());
@@ -991,6 +1086,7 @@ mod tests {
         let msg = st2.import_backup_path(&backup_path).unwrap();
         assert!(!msg.is_empty());
         assert_eq!(st2.my_club, "SL Benfica");
+        assert_eq!(st2.tactic, st.tactic);
 
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }

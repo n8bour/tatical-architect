@@ -10,7 +10,7 @@ use std::collections::HashSet;
 /// One week of Freedom78's season blueprint (FMPortugal, 44 `.fmf` schedules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freedom78Week {
-    /// `Preseason W1..W4`.
+    /// `Preseason W3` or `Preseason W4`.
     Preseason(u8),
     /// `<phase> <theme 1..4> - <theme name> - <variant>`.
     Cycle {
@@ -21,26 +21,45 @@ pub enum Freedom78Week {
 }
 
 /// Pick the Freedom78 schedule for a week.
-/// - Preseason weeks run W1→W4 in order; a preseason longer than 4 weeks stays on W4.
-/// - Season phase from the week's month: Development (Jun–Nov), Consolidation (Dec–Feb),
-///   Season Run-In (Mar–May).
+/// - Preseason: W3 with two or more friendlies, W4 otherwise. W1 and W2 are never picked. W2 is 16
+///   conditioning and 5 recovery sessions (read live on 27.2.1); W1 is physical work only per its
+///   author's guide (FM Scout). FM27's session impact bars show conditioning lowering happiness and
+///   condition and raising injury risk (FMPortugal pre-season guide, 26 Dec 2026).
+/// - Season phase:
+///   - European-calendar leagues (opener in Jun–Oct, or unknown): Development (Jun–Nov),
+///     Consolidation (Dec–Feb), Season Run-In (Mar–May).
+///   - Calendar-year / Southern-Hemisphere leagues (opener in Jan–May or Nov–Dec, e.g. Brazil,
+///     MLS, Scandinavia, J-League): Development (weeks 0–15), Consolidation (weeks 16–26),
+///     Season Run-In (week 27+).
 /// - Theme cycles 1→4 from the first competitive week, so rescans keep the same theme per week.
 /// - Variant from the week's fixtures: none → No Match, one → Sat Match, two or more → Wed Sat Matches.
 pub fn freedom78_week(
     week_days: i64,
     preseason: bool,
-    preseason_idx: usize,
     first_comp_monday: Option<i64>,
     fixture_count: usize,
 ) -> Freedom78Week {
     if preseason {
-        return Freedom78Week::Preseason(preseason_idx.min(3) as u8 + 1);
+        return Freedom78Week::Preseason(if fixture_count >= 2 { 3 } else { 4 });
     }
-    let (_, month, _) = days_to_ymd(week_days);
-    let phase = match month {
-        12 | 1 | 2 => "Consolidation",
-        3..=5 => "Season Run-In",
-        _ => "Development",
+    let phase = match first_comp_monday.map(|d| days_to_ymd(d).1) {
+        Some(m @ (1..=5 | 11..=12)) => {
+            let _ = m;
+            let weeks_in = (week_days - first_comp_monday.unwrap()).max(0) / 7;
+            match weeks_in {
+                0..16 => "Development",
+                16..27 => "Consolidation",
+                _ => "Season Run-In",
+            }
+        }
+        _ => {
+            let (_, month, _) = days_to_ymd(week_days);
+            match month {
+                12 | 1 | 2 => "Consolidation",
+                3..=5 => "Season Run-In",
+                _ => "Development",
+            }
+        }
     };
     let anchor = first_comp_monday.unwrap_or(week_days);
     let theme = ((week_days - anchor) / 7).rem_euclid(4) as u8 + 1;
@@ -110,6 +129,49 @@ pub fn builtin_app_schedule_templates(plan: &OptimizedTrainingPlan) -> Vec<Train
             recommended_mode: Some(mode),
         })
         .collect()
+}
+
+/// Dedicated Youth Development weekly presets (EBFM / Cleon): attribute- and physical-growth heavy
+/// with minimal tactical-familiarity overhead so youth squads prioritize Quickness/Ball Work.
+pub fn builtin_youth_schedule_templates() -> Vec<TrainingScheduleTemplate> {
+    let one_match: [[i32; 3]; 7] = [
+        [303, 200, 300],
+        [304, 203, 300],
+        [201, 202, 300],
+        [303, 200, 300],
+        [203, 106, 300],
+        [101, 300, 300],
+        [301, 300, 300],
+    ];
+    let no_match: [[i32; 3]; 7] = [
+        [304, 200, 302],
+        [303, 203, 300],
+        [201, 202, 302],
+        [304, 200, 300],
+        [303, 203, 300],
+        [201, 202, 300],
+        [300, 300, 300],
+    ];
+    vec![
+        TrainingScheduleTemplate {
+            id: "preset:youth_1match".to_string(),
+            name: "Youth Dev 1 Match (Physical/Ball Work)".to_string(),
+            category: "Youth Dev".to_string(),
+            source: ScheduleTemplateSource::AppPreset,
+            fm_schedule: None,
+            grid: Some(one_match),
+            recommended_mode: Some(ScheduleMode::OneMatch),
+        },
+        TrainingScheduleTemplate {
+            id: "preset:youth_nomatch".to_string(),
+            name: "Youth Dev No Match (Max Growth)".to_string(),
+            category: "Youth Dev".to_string(),
+            source: ScheduleTemplateSource::AppPreset,
+            fm_schedule: None,
+            grid: Some(no_match),
+            recommended_mode: Some(ScheduleMode::NoMatch),
+        },
+    ]
 }
 
 /// Convert a live FM27 `BridgeFmSchedule` into a `TrainingScheduleTemplate` with inferred mode.
@@ -545,7 +607,6 @@ pub fn plan_season_schedules(
         .map(|&(d, _)| d)
         .min();
     let first_comp_monday = first_comp_days.map(|d| d - weekday_mon0_from_days(d) as i64);
-    let mut preseason_idx = 0_usize;
 
     let mut weeks = Vec::new();
     let mut w_days = start_mon_days;
@@ -590,16 +651,12 @@ pub fn plan_season_schedules(
                 let week = freedom78_week(
                     w_days,
                     is_preseason,
-                    preseason_idx,
                     first_comp_monday,
                     week_fixtures.len(),
                 );
                 find_freedom78_template(templates, week)
             })
             .flatten();
-        if is_preseason {
-            preseason_idx += 1;
-        }
         let (chosen, is_overridden) = match override_tpl.or(blueprint_tpl) {
             Some(tpl) => (Some(tpl), override_tpl.is_some()),
             None => {

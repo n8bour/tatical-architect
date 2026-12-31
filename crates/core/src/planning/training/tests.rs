@@ -3,7 +3,7 @@ use crate::engine::scoring::FitMode;
 use crate::types::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
     
-    use crate::data::{ROLES, TEMPLATES};
+    use crate::data::{role_by_id, ROLES, TEMPLATES};
     use crate::engine::audit::audit_tactic;
     use crate::engine::hungarian::{auto_pick_xi, tactic_from_template};
     use crate::types::{BridgeCalendarSlot, BridgeCoachCategory, Phase, ScoutHid, ScoutPers};
@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         }
     }
 
-    fn test_squad_and_tactic() -> (Tactic, Vec<Player>) {
+    pub(super) fn test_squad_and_tactic() -> (Tactic, Vec<Player>) {
         let mut squad = vec![
             make_player("gk1", "Keeper One", &["GK"], 28.0, 140.0, 142.0),
             make_player("dl1", "Left Back", &["D_LR", "D_LR:L"], 26.0, 138.0, 140.0),
@@ -104,6 +104,62 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         (tactic, squad)
     }
 
+    /// Focus id for a player of `age` whose listed attributes override an all-`base` profile.
+    fn focus_for(pos: &str, role: &str, age: f32, base: f32, attrs: &[(Attr, f32)]) -> i32 {
+        let mut p = make_player("p", "P", &[pos], age, 120.0, 150.0);
+        for v in p.a.values_mut() {
+            *v = base;
+        }
+        p.a.extend(attrs.iter().copied());
+        let ip = crate::data::role_by_id(role).unwrap();
+        pick_additional_focus(&p, ip, &Default::default(), Lang::En).unwrap().spec.id
+    }
+
+    #[test]
+    fn focus_moves_to_the_next_stage_as_attributes_and_age_change() {
+        use Attr::*;
+        let quick = [(Pac, 15.0), (Acc, 15.0)];
+
+        // Keeper: Shot Stopping -> Agility and Balance -> weakest goalkeeping area.
+        let stops = [(Ref, 15.0), (Pos, 15.0)];
+        assert_eq!(focus_for("GK", "gk_ip", 30.0, 12.0, &[]), 29);
+        assert_eq!(focus_for("GK", "gk_ip", 30.0, 12.0, &stops), 10);
+        assert_eq!(focus_for("GK", "gk_ip", 30.0, 16.0, &[(Kic, 8.0), (Thr, 8.0)]), 32);
+
+        // Young striker: Quickness -> Chance Conversion.
+        assert_eq!(focus_for("ST", "cf_ip", 19.0, 12.0, &[]), 9);
+        assert_eq!(focus_for("ST", "cf_ip", 19.0, 12.0, &quick), 13);
+        // One attribute short still counts as unfinished.
+        assert_eq!(focus_for("ST", "cf_ip", 19.0, 12.0, &[(Pac, 15.0), (Acc, 14.0)]), 9);
+
+        // Young centre-back and target forward: Resistance first, then Quickness.
+        let strong = [(Str, 15.0), (Jum, 15.0)];
+        assert_eq!(focus_for("DC", "cb_ip", 20.0, 12.0, &[]), 11);
+        assert_eq!(focus_for("DC", "cb_ip", 20.0, 12.0, &strong), 9);
+        assert_eq!(focus_for("ST", "tf", 20.0, 12.0, &[]), 11);
+
+        // Young full-back: Endurance only until Stamina 13 and Work Rate 9.
+        assert_eq!(focus_for("D_LR", "fb_ip", 20.0, 12.0, &[]), 12);
+        assert_eq!(focus_for("D_LR", "fb_ip", 20.0, 12.0, &[(Sta, 13.0)]), 9);
+
+        // The same striker leaves the physical stages after 24.
+        assert_eq!(focus_for("ST", "cf_ip", 24.0, 12.0, &[]), 9);
+        assert!((13..=27).contains(&focus_for("ST", "cf_ip", 25.0, 12.0, &[])));
+    }
+
+    #[test]
+    fn senior_focus_follows_role_gaps_and_never_aerial_or_none() {
+        use Attr::*;
+        // Heading and Bravery are a centre-back's worst attributes, yet Aerial is never advised.
+        assert_ne!(focus_for("DC", "cb_ip", 28.0, 14.0, &[(Hea, 6.0), (Bra, 6.0)]), 28);
+        assert_eq!(focus_for("DC", "cb_ip", 28.0, 15.0, &[(Mar, 8.0)]), 27);
+        // A senior striker's poor defending never outranks his in-possession role.
+        let poor_defending = [(Pos, 5.0), (Mar, 5.0), (Tck, 5.0), (Wor, 7.0), (Fin, 11.0)];
+        assert_eq!(focus_for("ST", "cf_ip", 29.0, 14.0, &poor_defending), 22);
+        // No gaps left: keep the weaker physical pair up instead of "None".
+        assert_eq!(focus_for("MC", "cm_ip", 28.0, 16.0, &[(Sta, 12.0)]), 12);
+    }
+
     #[test]
     fn rest_rules_cap_good_condition_at_normal_for_pressing_with_injury_prone_squad() {
         let (mut tactic, mut squad) = test_squad_and_tactic();
@@ -130,12 +186,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
     }
 
     #[test]
-    fn additional_focuses_25_and_calendar_sessions_valid() {
-        assert_eq!(ADDITIONAL_FOCUSES.len(), 25);
+    fn additional_focuses_29_and_calendar_sessions_valid() {
+        assert_eq!(ADDITIONAL_FOCUSES.len(), 29);
         let focus_ids: HashSet<i32> = ADDITIONAL_FOCUSES.iter().map(|f| f.id).collect();
-        assert_eq!(focus_ids.len(), 25);
+        assert_eq!(focus_ids.len(), 29);
         assert!(focus_ids.contains(&-1));
-        for id in 5..=28 {
+        for id in 5..=32 {
             assert!(focus_ids.contains(&id), "missing focus id {id}");
             let f = additional_focus(id).unwrap();
             assert!(!f.en.is_empty() && !f.pt.is_empty() && !f.attrs.is_empty());
@@ -222,14 +278,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert!(plan.individual[..11].iter().all(|r| r.is_starter));
         assert!(plan.individual[11..].iter().all(|r| !r.is_starter));
 
-        // Youth high-PA -> Double intensity
+        // Fit youngster -> Automatic, so the rest rules set the load
         let wonderkid = plan
             .individual
             .iter()
             .find(|r| r.player_id == "mc3")
             .unwrap();
-        assert_eq!(wonderkid.intensity, TrainingIntensity::Double);
-        assert_eq!(wonderkid.intensity.fm_id(), 2);
+        assert_eq!(wonderkid.intensity, TrainingIntensity::Automatic);
 
         // Injury-prone or age >= 32 veteran -> Half intensity
         let fragile = plan
@@ -261,6 +316,49 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         }
         assert!(!plan.mentoring_groups.is_empty());
         assert!(plan.mentoring_groups.len() <= MAX_MENTORING_GROUPS);
+    }
+
+    #[test]
+    fn players_train_only_positions_they_play() {
+        let (mut tactic, mut squad) = test_squad_and_tactic();
+        let winger = |id: &str| {
+            let mut p = make_player(id, id, &["AM_LR:R"], 22.0, 120.0, 140.0);
+            let ratings = [("amr", 20.0), ("dm", 3.0), ("stc", 16.0)];
+            p.pos_r = ratings.map(|(k, v)| (k.to_string(), v)).into();
+            p
+        };
+        squad.extend([winger("misplaced"), winger("spare")]);
+        // A shape without wingers, and one of them picked as a defensive midfielder.
+        tactic = crate::engine::retarget_tactic(&tactic, "3-5-2", "5-3-2 WB", Lang::En);
+        let dm = tactic.slots.iter_mut().find(|s| s.ip_code == "DM").unwrap();
+        dm.pid = Some("misplaced".into());
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
+        let mode = ScheduleMode::OneMatch;
+        let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
+        for id in ["misplaced", "spare"] {
+            let rec = plan.individual.iter().find(|r| r.player_id == id).unwrap();
+            assert_eq!(rec.slot_code, "AMR", "{id}");
+        }
+    }
+
+    #[test]
+    fn backups_train_neither_a_strange_defending_role_nor_a_second_position() {
+        let (tactic, mut squad) = test_squad_and_tactic();
+        // The wide midfielders of this shape defend as wing-backs.
+        let tactic = crate::engine::retarget_tactic(&tactic, "3-4-3 DM", "5-2-3 WB", Lang::En);
+        let mut wide = make_player("wide", "wide", &["M_LR:R"], 22.0, 120.0, 140.0);
+        wide.pos_r = BTreeMap::from([("mr".to_string(), 20.0), ("wbr".to_string(), 1.0)]);
+        // As read live from FM: positions without ratings, and which of them are natural.
+        let mut live = make_player("live", "live", &["D_LR:R", "MC"], 22.0, 120.0, 140.0);
+        live.nat_pos = vec!["MC".into()];
+        squad.extend([wide, live]);
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
+        let mode = ScheduleMode::OneMatch;
+        let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
+        let rec = |id: &str| plan.individual.iter().find(|r| r.player_id == id).unwrap();
+        assert_eq!(rec("wide").slot_code, "MR");
+        assert!(role_by_id(rec("wide").oop_role_id).unwrap().groups.contains(&PosGroup::MLr));
+        assert_eq!(rec("live").slot_code, "MC");
     }
 
     #[test]
@@ -339,6 +437,40 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         ids.dedup();
         assert_eq!(ids.len(), 6, "a player appears in two groups");
         assert!(!ids.contains(&"m1"), "lowest-priority mentee is left out");
+    }
+
+    #[test]
+    fn preseason_weeks_hold_two_conditioning_sessions_and_no_heavy_one() {
+        let (tactic, squad) = test_squad_and_tactic();
+        let audit = audit_tactic(&tactic, &squad, FitMode::Pure, Lang::En);
+        let mode = ScheduleMode::PreSeason;
+        let plan = optimize_training(&tactic, &squad, &audit, mode, FitMode::Pure, None, Lang::En);
+        let free_week: Vec<BridgeCalendarDay> = (9..=15)
+            .map(|d| BridgeCalendarDay {
+                date: format!("2029-07-{d:02}"),
+                day_name: String::new(),
+                is_match_day: false,
+                slots: (0..3)
+                    .map(|slot_idx| BridgeCalendarSlot {
+                        slot_idx,
+                        can_edit: true,
+                        session_id: -5,
+                        session_name: String::new(),
+                        category_id: 0,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let planned: Vec<i32> = plan.week.iter().flat_map(|d| d.sessions).collect();
+        let applied: Vec<i32> = build_calendar_week_edits(&free_week, &plan)
+            .iter()
+            .map(|e| e.new_session_id)
+            .collect();
+        for sessions in [planned, applied] {
+            assert_eq!(sessions.len(), 21);
+            assert_eq!(sessions.iter().filter(|&&s| s == 303).count(), 2);
+            assert!(!sessions.contains(&304));
+        }
     }
 
     #[test]
@@ -981,6 +1113,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         };
         let fixtures = vec![
             fix("2026-07-11", true),
+            fix("2026-07-15", true),
             fix("2026-07-18", true),
             fix("2026-08-08", false), // first competitive match: week of 2026-08-03
             fix("2026-08-12", false),
@@ -999,9 +1132,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
                 .unwrap()
         };
 
-        // Five preseason weeks: W1→W4 in order, then W4 again.
-        assert!(name_of("2026-06-29").starts_with("Preseason W1"));
-        assert!(name_of("2026-07-06").starts_with("Preseason W2"));
+        // Preseason: W3 with two friendlies, W4 otherwise, never the fitness-only W1 and W2.
+        assert!(name_of("2026-06-29").starts_with("Preseason W4"));
+        assert!(name_of("2026-07-06").starts_with("Preseason W4"));
         assert!(name_of("2026-07-13").starts_with("Preseason W3"));
         assert!(name_of("2026-07-20").starts_with("Preseason W4"));
         assert!(name_of("2026-07-27").starts_with("Preseason W4"));
@@ -1075,4 +1208,55 @@ use std::collections::{BTreeMap, HashMap, HashSet};
         assert_eq!(weight(&after, "buildup"), weight(&before, "buildup") + 3);
         assert_eq!(weight(&after, "chance"), weight(&before, "chance"));
         assert!(after.areas.windows(2).all(|w| w[0].weight >= w[1].weight));
+    }
+
+    #[test]
+    fn calendar_year_freedom78_youth_templates_mentoring_and_dev_advice() {
+        // Calendar-year league (e.g. Brazil/MLS): opener 2026-02-02
+        let opener = ymd_to_days(2026, 2, 2);
+        let phase_of = |w_off: i64| match freedom78_week(opener + w_off * 7, false, Some(opener), 1) {
+            Freedom78Week::Cycle { phase, .. } => phase,
+            _ => panic!("expected cycle week"),
+        };
+        assert_eq!(phase_of(0), "Development");
+        assert_eq!(phase_of(18), "Consolidation");
+        assert_eq!(phase_of(30), "Season Run-In");
+
+        // Youth templates have valid session IDs
+        let youth_tpls = builtin_youth_schedule_templates();
+        assert_eq!(youth_tpls.len(), 2);
+        for tpl in &youth_tpls {
+            for day in tpl.grid.unwrap() {
+                for sid in day {
+                    assert!(training_session(sid).is_some(), "invalid youth session {sid}");
+                }
+            }
+        }
+
+        // High-Prof (18) + Det (10) mentor is accepted and outranks Prof (12) + Det (18)
+        let mut high_prof = make_player("hp", "High Prof", &["DC"], 30.0, 130.0, 130.0);
+        high_prof.pers.insert("professionalism".into(), 18.0);
+        high_prof.a.insert(Attr::Det, 10.0);
+
+        let mut high_det = make_player("hd", "High Det", &["DC"], 30.0, 130.0, 130.0);
+        high_det.pers.insert("professionalism".into(), 12.0);
+        high_det.a.insert(Attr::Det, 18.0);
+
+        let m1 = make_player("m1", "Kid 1", &["DC"], 18.0, 105.0, 160.0);
+        let m2 = make_player("m2", "Kid 2", &["DC"], 19.0, 108.0, 158.0);
+        let (groups, unsafe_m) = build_mentoring(&[high_prof, high_det, m1, m2], &[], Lang::En);
+        assert!(unsafe_m.is_empty());
+        assert_eq!(groups.len(), 1);
+        let picked_mentor = groups[0].members.iter().find(|m| m.is_mentor).unwrap();
+        assert_eq!(picked_mentor.player_id, "hp");
+
+        // Age-gated youth development advice (16 vs 19 vs 28)
+        let p16 = make_player("y16", "Teen", &["MC"], 16.0, 100.0, 155.0);
+        let p19 = make_player("y19", "Prospect", &["MC"], 19.0, 115.0, 160.0);
+        let p28 = make_player("s28", "Prime", &["MC"], 28.0, 145.0, 145.0);
+        let a16 = youth_dev_advice(&p16, false, Lang::En).unwrap();
+        let a19 = youth_dev_advice(&p19, false, Lang::En).unwrap();
+        assert!(a16.contains("15–17"));
+        assert!(a19.contains("18–21"));
+        assert!(youth_dev_advice(&p28, true, Lang::En).is_none());
     }

@@ -12,7 +12,7 @@ use ta_backend::os::{pick_open_file, pick_save_file};
 use ta_core::data::l;
 use ta_core::engine::audit::audit_tactic;
 use ta_core::planning::training::{
-    export_schedule_templates_json, parse_schedule_templates_json,
+    export_schedule_templates_json, heed_feedback, parse_schedule_templates_json,
 };
 use ta_core::live::fmbridge::{player_person_id, FmbClient};
 use ta_core::planning::{
@@ -20,7 +20,8 @@ use ta_core::planning::{
 };
 use ta_core::types::{
     BridgeContext, BridgeError,
-    BridgeTrainingApplySummary, IndividualTrainingRec, Lang, OptimizedTrainingPlan, Player, RestConditionRule, SeasonWeekPlan, TrainingScheduleTemplate,
+    BridgeTrainingApplySummary, IndividualTrainingRec, Lang, LiveTraining, OptimizedTrainingPlan, Player,
+    RestConditionRule, SeasonWeekPlan, TrainingScheduleTemplate,
 };
 
 
@@ -92,6 +93,40 @@ pub(super) fn finish_apply_summary(
     }
     app.training_ui.last_result = Some(summary);
     app.state.set_toast(msg, kind);
+}
+
+/// Applies `recs` and returns what FM held just before and after. Complaints FM shows before the
+/// change belong to the old training, so both reads must reach `take_live_training` in order.
+fn apply_individual<T: ta_core::types::BridgeTransport>(
+    client: &mut FmbClient<T>,
+    recs: &[IndividualTrainingRec],
+    squad: &[Player],
+    lang: Lang,
+) -> Result<(BridgeTrainingApplySummary, Vec<LiveTraining>), BridgeError> {
+    let before = client.read_player_training(squad)?;
+    let mut summary = client.apply_individual_training(recs, squad, |_| {})?;
+    let after = read_back_focuses(client, squad, &mut summary, lang);
+    Ok((summary, std::iter::once(before).chain(after).collect()))
+}
+
+/// Re-reads individual training after an apply. A failed read is reported in `summary`.
+fn read_back_focuses<T: ta_core::types::BridgeTransport>(
+    client: &mut FmbClient<T>,
+    squad: &[Player],
+    summary: &mut BridgeTrainingApplySummary,
+    lang: Lang,
+) -> Option<LiveTraining> {
+    match client.read_player_training(squad) {
+        Ok(live) => Some(live),
+        Err(err) => {
+            summary.failed += 1;
+            summary.notes.push(format!(
+                "{}: {err}",
+                l(lang, "Focos não confirmados no FM", "Focuses not confirmed in FM")
+            ));
+            None
+        }
+    }
 }
 
 pub(super) fn merge_summary(
@@ -737,6 +772,7 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
     let mode = app.training_ui.mode;
     let fit_mode = app.state.fit_mode;
     let live_te = app.training_ui.live_te_for(&tactic).cloned();
+    let feedback = app.state.training_feedback.clone();
     let lang = app.state.lang;
     app.training_ui.bridge_running = true;
     app.state.set_busy(
@@ -762,9 +798,11 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                     }
                 };
                 let audit = audit_tactic(&tactic, &squad, fit_mode, lang);
-                let plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, live_te.as_ref(), lang);
+                let mut plan = optimize_training(&tactic, &squad, &audit, mode, fit_mode, live_te.as_ref(), lang);
+                heed_feedback(&mut plan.individual, &squad, &feedback, lang);
                 let mut client = BackendBridgeTransport::client(lang);
                 let c = client.context()?;
+                let mut live_reads = Vec::new();
 
                 let mut total = BridgeTrainingApplySummary {
                     section: l(lang, "Aplicar Tudo (Treino)", "Apply All (Training)").to_string(),
@@ -790,7 +828,11 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                     0.35,
                 );
                 if !plan.individual.is_empty() {
-                    let ind_res = client.apply_individual_training(&plan.individual, &squad, |_| {});
+                    let ind_res = apply_individual(&mut client, &plan.individual, &squad, lang)
+                        .map(|(summary, reads)| {
+                            live_reads = reads;
+                            summary
+                        });
                     merge_summary(
                         &mut total,
                         l(lang, "Individual", "Individual"),
@@ -905,7 +947,7 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
                     }
                 }
 
-                Ok::<_, BridgeError>((total, coach_out))
+                Ok::<_, BridgeError>((total, coach_out, live_reads))
             }
         });
 
@@ -926,7 +968,10 @@ pub(super) fn spawn_apply_all(app: &mut ArchitectApp, cx: &mut Context<Architect
             this.training_ui.bridge_running = false;
             this.state.clear_busy();
             match res {
-                Ok((summary, coach_out)) => {
+                Ok((summary, coach_out, live_reads)) => {
+                    for live in live_reads {
+                        take_live_training(this, live);
+                    }
                     if let Some((live, cplan)) = coach_out {
                         this.training_ui.live_coaches = Some(live);
                         this.training_ui.coach_plan = Some(cplan);
@@ -1137,11 +1182,14 @@ pub(super) fn spawn_apply_individual(
         "Applying individual training in FM…",
         move |lang| {
             let mut client = BackendBridgeTransport::client(lang);
-            let mut summary = client.apply_individual_training(&recs, &squad, |_| {})?;
+            let (mut summary, live_reads) = apply_individual(&mut client, &recs, &squad, lang)?;
             summary.section = l(lang, "Treino Individual", "Individual Training").to_string();
-            Ok(summary)
+            Ok((summary, live_reads))
         },
-        |this, summary, _| {
+        |this, (summary, live_reads), _| {
+            for live in live_reads {
+                take_live_training(this, live);
+            }
             let lang = this.state.lang;
             finish_apply_summary(this, summary, lang);
         },

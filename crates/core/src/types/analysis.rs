@@ -204,9 +204,30 @@ pub struct IndividualTrainingRec {
     pub focus_id: i32,
     pub focus_en: &'static str,
     pub focus_pt: &'static str,
-    pub weak_attrs: Vec<(Attr, u8)>,
+    /// Attributes to watch while this focus is set, with the player's current values.
+    pub focus_attrs: Vec<(Attr, u8)>,
     pub intensity: TrainingIntensity,
+    /// Why this focus now, and what makes it change.
     pub reason: String,
+    /// Age-gated youth development guidance (EBFM / Cleon: 15–17 training vs 18+ 90-min starts).
+    pub dev_advice: Option<String>,
+    /// What the player complained about in FM and what changed because of it.
+    pub feedback_note: Option<String>,
+}
+
+impl IndividualTrainingRec {
+    pub fn set_focus(
+        &mut self,
+        spec: &'static AdditionalFocusSpec,
+        attrs: Vec<(Attr, u8)>,
+        reason: String,
+    ) {
+        self.focus_id = spec.id;
+        self.focus_en = spec.en;
+        self.focus_pt = spec.pt;
+        self.focus_attrs = attrs;
+        self.reason = reason;
+    }
 }
 
 /// FM27 Rest/Condition intensity tier rule (`tier` 0..=4 from Very Low to Peak).
@@ -322,7 +343,33 @@ pub struct OpponentReport {
     pub strengths: Vec<OpponentSector>,
     pub weaknesses: Vec<OpponentSector>,
     pub dangers: Vec<OpponentDanger>,
+    pub oi_notes: Vec<String>,
     pub club: Option<String>,
+    pub own: OwnTeam,
+}
+
+/// The user's side of the match-up: averages of the XI and how the formation covers the flanks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnTeam {
+    pub back_passing: Option<f32>,
+    pub long_shots: Option<f32>,
+    pub energy: Option<f32>,
+    pub cb_pace: Option<f32>,
+    /// The attackers match their centre-backs for pace or in the air.
+    pub beats_cbs: Option<bool>,
+    /// The wide attackers match their full-backs.
+    pub beats_fbs: Option<bool>,
+    pub left: OwnFlank,
+    pub right: OwnFlank,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnFlank {
+    /// Wide players the in-possession formation puts on this side.
+    pub players: usize,
+    pub attack: Option<f32>,
+    /// Name of the best attacker on this side.
+    pub best: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

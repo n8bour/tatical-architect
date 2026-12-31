@@ -1,7 +1,7 @@
 //! Tactic › Set Pieces: takers, captains, corner routines (attack/defend diagrams),
 //! one-click TI tips and FM Bridge "apply in FM" (explicit click, off-thread).
 
-use crate::state::{BackendBridgeTransport, NavSection, TacticTab, ToastKind};
+use crate::state::{BackendBridgeTransport, NavSection, TacticTab, ToastAction, ToastKind};
 use crate::views::fm_bridge_ui::{bridge_ready, fm_button, spawn_refresh_bridge_status};
 use crate::views::team::sync_animated_pitch;
 use crate::widgets::common::{
@@ -17,7 +17,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use ta_core::data::{attr_name, l, pt_terms, t_name, ti_by_key, ti_name, ti_opt_name, ti_val};
+use ta_core::data::{
+    attr_name, known_ti, l, pt_terms, set_ti, t_name, ti_by_key, ti_name, ti_opt_name,
+};
 use ta_core::data::setpiece_routines::{SET_PIECES_OVERVIEW_EN, SET_PIECES_OVERVIEW_PT, SET_PIECE_CATEGORIES};
 use ta_core::engine::{fm27_set_piece_notes, set_piece_plan};
 use ta_core::engine::{rank_routines_in, routine_pool, RoutineEval};
@@ -280,9 +282,15 @@ fn spawn_apply_set_pieces(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>
     }
     let squad = app.state.squad.clone();
     let Some(plan) = set_piece_plan(&app.state.tactic, &squad, &app.state.opponent, app.state.fit_mode, lang) else {
-        app.state.set_toast(
+        app.state.set_toast_action(
             l(lang, "Escolha o XI primeiro (Tática › Analisar).", "Pick the XI first (Tactic › Analyse)."),
             ToastKind::Warn,
+            ToastAction::navigate(
+                l(lang, "Abrir Analisar", "Open Analyse"),
+                NavSection::Tactic,
+                None,
+                Some(TacticTab::Analyse),
+            ),
         );
         cx.notify();
         return;
@@ -374,7 +382,16 @@ fn spawn_apply_set_pieces(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>
                                 ". Penáltis, lançamentos longos e capitães: siga a ficha.",
                                 ". Penalties, long throws and captains: follow the sheet.",
                             ));
-                            this.state.set_toast(msg, ToastKind::Success);
+                            this.state.set_toast_action(
+                                msg,
+                                ToastKind::Success,
+                                ToastAction::navigate(
+                                    l(lang, "Abrir Bolas Paradas", "Open Set Pieces"),
+                                    NavSection::Tactic,
+                                    None,
+                                    Some(TacticTab::SetPieces),
+                                ),
+                            );
                         }
                         Err(e) => this.state.set_toast(e, ToastKind::Error),
                     }
@@ -617,7 +634,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
     for (i, tp) in r.tips.iter().enumerate() {
         let def = tp.ti.and_then(ti_by_key);
         let on = match (def, tp.value) {
-            (Some(d), Some(v)) => ti_val(&app.state.tactic, d.key) == v,
+            (Some(d), Some(v)) => known_ti(&app.state.tactic, d.key) == Some(v),
             _ => false,
         };
         let mut body = div()
@@ -640,13 +657,7 @@ pub fn render_setpieces(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> i
                         .xsmall()
                         .label(label.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(d) = ti_by_key(key) {
-                                if v == d.def {
-                                    this.state.tactic.ti.remove(key);
-                                } else {
-                                    this.state.tactic.ti.insert(key.to_string(), v);
-                                }
-                            }
+                            set_ti(&mut this.state.tactic, key, v);
                             sync_animated_pitch(this, cx);
                             this.state.persist();
                             this.state.set_toast(label.clone(), ToastKind::Success);
@@ -1066,11 +1077,22 @@ pub fn render_setpiece_guide(app: &ArchitectApp, cx: &mut Context<ArchitectApp>)
         )
         .child(footer);
 
-    Some(overlay(card, &theme))
+    Some(overlay(
+        card,
+        &theme,
+        cx.listener(|this, _, _, cx| {
+            close_guide(this);
+            cx.notify();
+        }),
+    ))
 }
 
-/// Dimmed full-window backdrop with the card centred in it.
-fn overlay(card: Div, theme: &gpui_kit::component::theme::Theme) -> AnyElement {
+/// Dimmed full-window backdrop with the card centred in it. Clicking outside runs `on_backdrop`.
+fn overlay(
+    card: Div,
+    theme: &gpui_kit::component::theme::Theme,
+    on_backdrop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     div()
         .id("sp-guide-backdrop")
         .absolute()
@@ -1080,7 +1102,11 @@ fn overlay(card: Div, theme: &gpui_kit::component::theme::Theme) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(card)
+        .on_click(on_backdrop)
+        .child(
+            card.id("sp-guide-card")
+                .on_click(|_, _, cx| cx.stop_propagation()),
+        )
         .into_any_element()
 }
 
@@ -1288,5 +1314,12 @@ fn render_apply_popup(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> Opt
         )
         .child(div().id("sp-apply-body").flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(footer);
-    Some(overlay(card, &theme))
+    Some(overlay(
+        card,
+        &theme,
+        cx.listener(|this, _, _, cx| {
+            close_apply(this);
+            cx.notify();
+        }),
+    ))
 }

@@ -2,7 +2,7 @@
 //! readable role/instruction/mentality hints), exports its strings, and creates a
 //! fresh tactic from the file name + mentality hint.
 
-use crate::state::{NavSection, TacticTab, ToastKind};
+use crate::state::{blank_tactic, NavSection, TacticTab, ToastKind};
 use crate::views::team::apply_tactic_to_app;
 use crate::widgets::common::{badge_pill, page_title, with_alpha, BadgeTone, RADIUS};
 use crate::ArchitectApp;
@@ -91,7 +91,11 @@ fn apply_hints(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
     let Some(r) = &app.import_ui.report else { return };
     let ment = r.matches.mentality.iter().find_map(|m| Mentality::from_name(m));
     let name = stem(&r.name);
-    let mut t = new_tactic(&app.state.tactic.ip_form, &app.state.tactic.oop_form, lang);
+    let mut t = if app.state.has_tactic() {
+        new_tactic(&app.state.tactic.ip_form, &app.state.tactic.oop_form, lang)
+    } else {
+        blank_tactic(lang)
+    };
     if let Some(m) = ment {
         t.ment = m;
     }

@@ -372,8 +372,8 @@ pub(super) fn render_season_planner_card(
         .toggle_style(blueprint_on)
         .tooltip(l(
             lang,
-            "Escolhe o horário de cada semana dos 44 horários Freedom78 (FMPortugal): pré-época W1–W4, fase pela data (Desenvolvimento, Consolidação, Reta Final), tema 1→4 em ciclo e variante pelos jogos da semana. Precisa dos .fmf importados no FM; as regras abaixo cobrem as semanas sem horário Freedom78.",
-            "Picks each week from Freedom78's 44 schedules (FMPortugal): preseason W1–W4, phase from the date (Development, Consolidation, Run-In), theme cycling 1→4, and variant from the week's fixtures. Needs the .fmf files imported in FM; the rules below cover weeks with no Freedom78 schedule.",
+            "Escolhe o horário de cada semana dos 44 horários Freedom78 (FMPortugal): pré-época W3 ou W4 (W1 e W2 são só treino físico e recuperação), fase pela data (Desenvolvimento, Consolidação, Reta Final), tema 1→4 em ciclo e variante pelos jogos da semana. Precisa dos .fmf importados no FM; as regras abaixo cobrem as semanas sem horário Freedom78.",
+            "Picks each week from Freedom78's 44 schedules (FMPortugal): preseason W3 or W4 (W1 and W2 are only fitness and recovery work), phase from the date (Development, Consolidation, Run-In), theme cycling 1→4, and variant from the week's fixtures. Needs the .fmf files imported in FM; the rules below cover weeks with no Freedom78 schedule.",
         ))
         .on_click(cx.listener(|this, _, _, cx| {
             let rules = &mut this.state.season_schedule_rules;
@@ -521,6 +521,26 @@ pub(super) fn render_season_planner_card(
         .min_w_0()
         .gap_3()
         .child(actions_row)
+        .when(app.training_ui.season_team == TrainingTeam::Youth, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(border)
+                    .bg(with_alpha(muted_bg, 0.7))
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(l(
+                        lang,
+                        "Formação (EBFM/Cleon): replique a forma da equipa principal para familiaridade, mas priorize horários físicos/bola em vez de preparação tática.",
+                        "Youth pipeline (EBFM/Cleon): mirror the first-team shape for familiarity, but prioritize physical/ball-work schedules over tactical prep.",
+                    )),
+            )
+        })
         .when_some(app.state.training_season_status.as_ref(), |d, status| {
             let is_err = app.training_ui.season_status_is_err;
             d.child(

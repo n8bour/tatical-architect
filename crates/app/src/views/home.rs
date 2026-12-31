@@ -2,6 +2,8 @@
 //! findings to fix first, best system suggestion, opponent summary, and saved tactics.
 
 use crate::state::{NavSection, TacticTab, TeamTab, ToastKind};
+use crate::views::fm_bridge_ui::refresh_tactic_button;
+use crate::views::tactic_start::start_tactic;
 use crate::views::team::{
     apply_tactic_to_app, import_squad_from_picker, load_sample_squad, spawn_next_opponent_from_fm,
 };
@@ -19,7 +21,57 @@ use ta_core::data::{
 };
 use ta_core::engine::insights::opponent_report;
 use ta_core::engine::scoring::suggest_tactics;
-use ta_core::types::{Lang, Severity};
+use ta_core::types::{Lang, Severity, Tactic};
+
+/// Buttons that open each tactic of a list; `None` when it is empty.
+fn tactics_card(
+    app: &ArchitectApp,
+    id: &'static str,
+    title: &'static str,
+    tactics: &[Tactic],
+    load: fn(&mut ArchitectApp, Tactic, &mut Context<ArchitectApp>),
+    cx: &mut Context<ArchitectApp>,
+) -> Option<AnyElement> {
+    if tactics.is_empty() {
+        return None;
+    }
+    let mut row = div().h_flex().flex_wrap().gap_2();
+    for (idx, tactic) in tactics.iter().take(8).enumerate() {
+        let tactic = tactic.clone();
+        row = row.child(
+            Button::new((id, idx))
+                .outline()
+                .small()
+                .label(tactic.name.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    load(this, tactic.clone(), cx);
+                    show_loaded_tactic(this, cx);
+                })),
+        );
+    }
+    let card = collapsible_card(
+        id,
+        title,
+        None,
+        app.state.is_panel_collapsed(id),
+        cx.listener(move |this, _, _, cx| {
+            this.state.toggle_panel(id);
+            cx.notify();
+        }),
+        row,
+        cx,
+    );
+    Some(card.into_any_element())
+}
+
+fn show_loaded_tactic(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    app.section = NavSection::Tactic;
+    app.tactic_tab = TacticTab::Analyse;
+    let loaded = app.state.lang.pick("Tática carregada", "Tactic loaded");
+    let name = &app.state.tactic.name;
+    app.state.set_toast(format!("{loaded}: {name}"), ToastKind::Info);
+    cx.notify();
+}
 
 fn step_card(
     step_num: usize,
@@ -95,13 +147,14 @@ fn severity_badge(sev: Severity, cx: &App) -> Div {
 /// Renders the live Home dashboard.
 pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl IntoElement {
     let lang = app.state.lang;
+    let refresh_tactic = refresh_tactic_button(app, "home-step2-fm", cx);
     let theme = cx.theme();
     let tactic = &app.state.tactic;
     let squad = &app.state.squad;
     let opp = &app.state.opponent;
 
     let fit_mode = app.state.fit_mode;
-    let audit = app.cache.audit(tactic, squad, fit_mode, lang);
+    let audit = app.cache.audit(tactic, squad, fit_mode, app.state.league_ctx.as_ref(), lang);
     let top_findings: Vec<_> = audit
         .findings
         .iter()
@@ -116,7 +169,8 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         None
     };
 
-    let opp_rep = if !opp.is_empty() {
+    let has_tactic = app.state.has_tactic();
+    let opp_rep = if has_tactic && !opp.is_empty() {
         Some(opponent_report(tactic, squad, opp, fit_mode, lang))
     } else {
         None
@@ -272,36 +326,48 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     // ------------------------------------------------------------------------
     // Step 2: Tactic
     // ------------------------------------------------------------------------
-    let tactic_body = div()
-        .h_flex()
-        .items_center()
-        .gap_3()
-        .child(score_ring(audit.overall, 60.0, cx))
-        .child(
-            div()
-                .v_flex()
-                .gap(px(2.0))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .truncate()
-                        .child(t_name(tactic, lang)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} → {} · {}",
-                            tactic.ip_form,
-                            tactic.oop_form,
-                            mentality_name(tactic.ment, lang)
-                        )),
-                ),
-        );
+    let no_tactic_text = l(
+        lang,
+        "Ainda não há tática: gera uma ou escolhe um modelo.",
+        "No tactic yet: generate one or choose a template.",
+    );
+    let tactic_body = if !has_tactic {
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(no_tactic_text)
+    } else {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_3()
+            .child(score_ring(audit.overall, 60.0, cx))
+            .child(
+                div()
+                    .v_flex()
+                    .gap(px(2.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(t_name(tactic, lang)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} → {} · {}",
+                                tactic.ip_form,
+                                tactic.oop_form,
+                                mentality_name(tactic.ment, lang)
+                            )),
+                    ),
+            )
+    };
 
     let has_xi_squad = squad.len() >= 11;
     let tactic_actions = div()
@@ -325,33 +391,40 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
             Button::new("home-step2-analyse")
                 .small()
                 .toggle_style(!has_xi_squad)
-                .label(l(lang, "Analisar", "Analyse"))
+                .label(if has_tactic {
+                    l(lang, "Analisar", "Analyse")
+                } else {
+                    l(lang, "Escolher tática", "Choose tactic")
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.section = NavSection::Tactic;
                     this.tactic_tab = TacticTab::Analyse;
                     cx.notify();
                 })),
         )
-        .child(
-            Button::new("home-step2-sim")
-                .outline()
-                .small()
-                .label(l(lang, "▶ Ver em campo", "▶ Animated pitch"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.section = NavSection::Tactic;
-                    this.tactic_tab = TacticTab::AnimatedPitch;
-                    cx.notify();
-                })),
-        );
+        .when(has_tactic, |d| {
+            d.child(
+                Button::new("home-step2-sim")
+                    .outline()
+                    .small()
+                    .label(l(lang, "▶ Ver em campo", "▶ Animated pitch"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.section = NavSection::Tactic;
+                        this.tactic_tab = TacticTab::AnimatedPitch;
+                        cx.notify();
+                    })),
+            )
+        })
+        .child(refresh_tactic);
 
     // ------------------------------------------------------------------------
     // Step 3: Opponent
     // ------------------------------------------------------------------------
     let opp_done = !opp.is_empty();
-    let opp_body = if let Some(rep) = &opp_rep {
-        let club_name = rep
-            .club
-            .clone()
+    let opp_body = if opp_done {
+        let club_name = opp_rep
+            .as_ref()
+            .and_then(|rep| rep.club.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| app.state.opponent_source.clone());
         div()
@@ -432,7 +505,7 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         ))
         .child(step_card(
             2,
-            true,
+            has_tactic,
             l(lang, "Tática", "Tactic"),
             tactic_body,
             tactic_actions,
@@ -451,7 +524,14 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     // Left column: What to fix first
     // ------------------------------------------------------------------------
     let mut fix_list = div().v_flex().gap_2();
-    if top_findings.is_empty() {
+    if !has_tactic {
+        fix_list = fix_list.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(no_tactic_text),
+        );
+    } else if top_findings.is_empty() {
         fix_list = fix_list.child(
             div()
                 .text_xs()
@@ -504,30 +584,32 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
             fix_list = fix_list.child(item);
         }
     }
-    fix_list = fix_list.child(
-        div().pt_1().child(
-            Button::new("home-full-diagnosis")
-                .outline()
-                .small()
-                .label(l(lang, "Ver diagnóstico completo", "View full diagnosis"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.section = NavSection::Tactic;
-                    this.tactic_tab = TacticTab::Analyse;
-                    cx.notify();
-                })),
-        ),
-    );
+    if has_tactic {
+        fix_list = fix_list.child(
+            div().pt_1().child(
+                Button::new("home-full-diagnosis")
+                    .outline()
+                    .small()
+                    .label(l(lang, "Ver diagnóstico completo", "View full diagnosis"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.section = NavSection::Tactic;
+                        this.tactic_tab = TacticTab::Analyse;
+                        cx.notify();
+                    })),
+            ),
+        );
+    }
 
     let fix_card = collapsible_card(
         "home-card-fix",
         l(lang, "O que corrigir primeiro", "What to fix first"),
-        Some(
+        has_tactic.then(|| {
             match lang {
                 Lang::Pt => format!("Pontuação global: {}/100", audit.overall),
                 Lang::En => format!("Overall score: {}/100", audit.overall),
             }
-            .into(),
-        ),
+            .into()
+        }),
         app.state.is_panel_collapsed("home-fix"),
         cx.listener(|this, _, _, cx| {
             this.state.toggle_panel("home-fix");
@@ -749,46 +831,22 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
     // ------------------------------------------------------------------------
     // Saved tactics bar
     // ------------------------------------------------------------------------
-    let saved_section = if app.state.saved_tactics.is_empty() {
-        None
-    } else {
-        let mut row = div().h_flex().flex_wrap().gap_2();
-        for (idx, saved) in app.state.saved_tactics.iter().take(8).enumerate() {
-            let label = saved.name.clone();
-            let tac = saved.clone();
-            row = row.child(
-                Button::new(("home-saved", idx))
-                    .outline()
-                    .small()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let name = tac.name.clone();
-                        apply_tactic_to_app(this, tac.clone(), true, cx);
-                        this.state.set_toast(
-                            format!(
-                                "{}: {}",
-                                this.state.lang.pick("Tática carregada", "Tactic loaded"),
-                                name
-                            ),
-                            ToastKind::Info,
-                        );
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(collapsible_card(
-            "home-card-saved",
-            l(lang, "Táticas guardadas", "Saved tactics"),
-            None,
-            app.state.is_panel_collapsed("home-saved"),
-            cx.listener(|this, _, _, cx| {
-                this.state.toggle_panel("home-saved");
-                cx.notify();
-            }),
-            row,
-            cx,
-        ))
-    };
+    let from_save_section = tactics_card(
+        app,
+        "home-from-save",
+        l(lang, "Táticas do save", "Tactics in your save"),
+        &app.state.save_tactics,
+        start_tactic,
+        cx,
+    );
+    let saved_section = tactics_card(
+        app,
+        "home-saved",
+        l(lang, "Táticas guardadas", "Saved tactics"),
+        &app.state.saved_tactics,
+        |app, tactic, cx| apply_tactic_to_app(app, tactic, false, cx),
+        cx,
+    );
 
     div()
         .v_flex()
@@ -797,5 +855,6 @@ pub fn render_home(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> impl I
         .child(header)
         .child(steps_row)
         .child(main_grid)
+        .when_some(from_save_section, |d, card| d.child(card))
         .when_some(saved_section, |d, card| d.child(card))
 }

@@ -194,7 +194,17 @@ pub fn slot_score(p: &impl AttrLookup, t: &Tactic, slot: &SlotAssignment, mode: 
         (None, Some(o)) => o.score as f32,
         (None, None) => return 0,
     };
-    let pf = slot_pos_factor(p, (a.group, a.side), (b.group, b.side));
+    let pf = match mode {
+        FitMode::Me => {
+            use crate::engine::season_points::{combined_loss, position_loss};
+            let loss = combined_loss(
+                position_loss(p, a.group, a.side),
+                position_loss(p, b.group, b.side),
+            );
+            (1.0 - loss * 0.1).max(0.1)
+        }
+        FitMode::Pure => slot_pos_factor(p, (a.group, a.side), (b.group, b.side)),
+    };
     let ff = ip_role.map(|r| foot_factor(p, &a, r)).unwrap_or(1.0);
     (base * pf * ff).round().clamp(0.0, 100.0) as u8
 }
@@ -701,11 +711,9 @@ mod fit_mode_tests {
     fn role_score_me_uses_the_group_the_role_is_played_from() {
         let chm = ROLES.iter().find(|r| r.id == "chm").unwrap();
         let mut p = Player::default();
-        for spec in me_weights_for(PosGroup::Mc).chain(me_weights_for(PosGroup::Amc)) {
-            p.a.insert(spec.attr, 1.0);
-        }
-        p.a.insert(Attr::Pac, 20.0);
-        p.a.insert(Attr::Dri, 20.0);
+        // Good only at what counts for an attacking midfielder.
+        p.a.extend(me_weights_for(PosGroup::Amc).map(|w| (w.attr, 20.0)));
+        p.a.extend(me_weights_for(PosGroup::Mc).map(|w| (w.attr, 1.0)));
         let amc = role_score(&p, chm, PosGroup::Amc, FitMode::Me)
             .unwrap()
             .score;

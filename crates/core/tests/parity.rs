@@ -344,8 +344,8 @@ fn parity_01_02_roles_attrs_unique_ids_and_all_groups() {
 }
 
 #[test]
-fn parity_03_all_17x17_formation_pairs_match_11_distinct_and_gk() {
-    assert_eq!(FORMATIONS.len(), 17);
+fn parity_03_all_formation_pairs_match_11_distinct_and_gk() {
+    assert_eq!(FORMATIONS.len(), 24);
     for a in &FORMATIONS {
         assert_eq!(a.slots.len(), 11);
         for b in &FORMATIONS {
@@ -764,6 +764,12 @@ fn parity_15_generator_3_squads_x_3_expectations() {
                     let b = slot_info(&t.oop_form, &s.oop_code).unwrap();
                     assert!(valid_role(&s.ip, a.group, Phase::Ip, Some(&a.code), a.wide_cb));
                     assert!(valid_role(&s.oop, b.group, Phase::Oop, Some(&b.code), b.wide_cb));
+                    let simple = match b.group {
+                        PosGroup::Gk => "swk",
+                        g => ta_core::data::default_role(g, Phase::Oop),
+                    };
+                    assert_eq!(s.oop, simple, "{} out of possession", b.code);
+                    assert!(!matches!(s.ip.as_str(), "nncb" | "nngk"), "{} is {}", a.code, s.ip);
                 }
                 assert!(
                     !cand.audit.findings.iter().any(|q| q.sev == Severity::Crit),
@@ -814,7 +820,7 @@ fn parity_18_generator_synergy_on_beats_off() {
             );
             assert!(on.fit_avg as i16 >= off.fit_avg as i16 - 3, "fit dropped {f} {ex:?}");
             assert!(sb.box_n >= 3, "box_n < 3 in {f} {ex:?}: {}", sb.box_n);
-            assert!((1..=3).contains(&sb.creators), "creators out of 1..=3 in {f} {ex:?}");
+            assert!(sb.creators <= 3, "too many creators in {f} {ex:?}: {}", sb.creators);
         }
     }
 }
@@ -941,7 +947,7 @@ fn parity_21_scouting_columns_5k_presets_filters_and_100k_benchmark() {
             "expiring" => {
                 assert!(!res.is_empty());
                 assert!(res.iter().all(|m| {
-                    months_until(&db.players[m.index].end, &date).is_some_and(|mo| mo <= 6.0)
+                    months_until(&db.players[m.index].end, &date).is_some_and(|mo| mo <= 6)
                 }));
             }
             "free" => {
@@ -1481,6 +1487,9 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     for item in &orep.plan {
         check("opp:plan", &item.why);
     }
+    for note in &orep.oi_notes {
+        check("opp:oi_note", note);
+    }
     for tw in ta_core::planning::opponent_tweaks(&tac0, &orep, Lang::En) {
         check("opp:tweak:name", &tw.name);
         check("opp:tweak:why", &tw.why);
@@ -1525,8 +1534,146 @@ fn i18n_en_zero_portuguese_leaks_across_all_core_outputs() {
     )
     .unwrap();
     check("gen:ment_why", &gen_res.main.ment_why);
+    check("gen:plan_summary", &gen_res.main.plan_summary);
     for (k, why) in &gen_res.main.reasons {
         check(&format!("gen:ti:{k}"), why);
+    }
+    let cp_res = generate_tactic(
+        &me,
+        &GeneratorConfig {
+            expect: Expectation::Mid,
+            style: ta_core::types::PlanStyle::ControlledPossession,
+            ..GeneratorConfig::default()
+        },
+        Lang::En,
+        |_| {},
+    )
+    .unwrap();
+    check("gen_cp:ment_why", &cp_res.main.ment_why);
+    check("gen_cp:plan_summary", &cp_res.main.plan_summary);
+    for (k, why) in &cp_res.main.reasons {
+        check(&format!("gen_cp:ti:{k}"), why);
+    }
+
+    // League-calibrated generator + audit (Dominant & Underdog)
+    for (tag, strength, rank, our_ca, avg_ca) in [
+        ("dom", ta_core::types::RelativeStrength::Dominant, 1, 155.0_f32, 140.0_f32),
+        ("und", ta_core::types::RelativeStrength::Underdog, 19, 128.0_f32, 145.0_f32),
+    ] {
+        let lg = ta_core::types::LeagueContext {
+            name: "Premier League".into(),
+            source: ta_core::types::LeagueSource::SaveTable,
+            club_count: 20,
+            strength_rank: rank,
+            table_position: Some(rank as u16),
+            table_played: 10,
+            our_ca,
+            league_avg_ca: avg_ca,
+            strength_pct: if rank == 1 { 100 } else { 5 },
+            strength,
+            board_expect: Some(strength.suggested_expectation()),
+            league_pace: 13.0,
+            league_fw_pace: 13.2,
+            league_cb_pace: 12.2,
+            league_cb_air: 12.8,
+            league_st_air: 12.8,
+            league_tech: 12.5,
+            league_energy: 12.8,
+            league_dri: 12.5,
+            league_iq: 12.2,
+            league_stamina: 12.8,
+            league_gk_shot: 12.5,
+            league_def: 12.5,
+            starter_points: None,
+        };
+        check(&format!("lg:{tag}:src"), lg.source.label(Lang::En));
+        check(&format!("lg:{tag}:str"), lg.strength.label(Lang::En));
+        let lres = generate_tactic(
+            &me,
+            &GeneratorConfig {
+                expect: lg.suggested_expectation(),
+                league: Some(lg.clone()),
+                ..GeneratorConfig::default()
+            },
+            Lang::En,
+            |_| {},
+        )
+        .unwrap();
+        check(&format!("gen_lg_{tag}:ment_why"), &lres.main.ment_why);
+        check(&format!("gen_lg_{tag}:plan_summary"), &lres.main.plan_summary);
+        for (k, why) in &lres.main.reasons {
+            check(&format!("gen_lg_{tag}:ti:{k}"), why);
+        }
+        for (code, entries) in &lres.main.pi_reasons {
+            for (pi, why) in entries {
+                check(&format!("gen_lg_{tag}:pi:{code}:{pi}"), why);
+            }
+        }
+        for f in &lres.main.audit.findings {
+            check(&format!("gen_lg_{tag}:audit:title"), &f.title);
+            check(&format!("gen_lg_{tag}:audit:text"), &f.text);
+            if let Some(fix) = &f.fix {
+                check(&format!("gen_lg_{tag}:audit:fix"), fix);
+            }
+        }
+    }
+
+    // Moneyball profile labels & badges
+    let mb = ta_core::planning::moneyball_profile(&me[0], None, Lang::En);
+    for s in &mb.slices {
+        check("moneyball:slice", &s.label);
+    }
+    for b in &mb.badges {
+        check("moneyball:badge", &b.label);
+        check("moneyball:badge_desc", &b.desc);
+    }
+
+    // Player trait conflict findings
+    let mut tr_me = me.clone();
+    let mut tr_tac = tac0.clone();
+    tr_tac.ti.insert("tempo".into(), 4);
+    for (i, s) in tr_tac.slots.iter().enumerate() {
+        if let Some(p) = tr_me.iter_mut().find(|p| Some(p.id.as_str()) == s.pid.as_deref()) {
+            p.traits = match i {
+                0 => vec!["holds_up_ball".into()],
+                1 => vec!["gets_forward".into()],
+                2 => vec!["shoots_from_distance".into()],
+                3 => vec!["comes_deep".into()],
+                _ => vec!["runs_with_ball_often".into()],
+            };
+        }
+    }
+    for f in ta_core::engine::audit_player_traits(&tr_tac, &tr_me, Lang::En) {
+        check("traits:title", &f.title);
+        check("traits:text", &f.text);
+        if let Some(fix) = &f.fix {
+            check("traits:fix", fix);
+        }
+    }
+
+    // Youth development advice strings
+    let mut age_me = me.clone();
+    if age_me.len() >= 3 {
+        age_me[0].age = Some(16.0);
+        age_me[1].age = Some(19.0);
+        age_me[2].age = Some(22.0);
+        age_me[2].ca = Some(110.0);
+        age_me[2].pa = Some(140.0);
+    }
+    let tr_au = audit_tactic(&tac0, &age_me, ta_core::types::FitMode::Pure, Lang::En);
+    let tr_opt = ta_core::planning::optimize_training(
+        &tac0,
+        &age_me,
+        &tr_au,
+        ta_core::types::ScheduleMode::OneMatch,
+        ta_core::types::FitMode::Pure,
+        None,
+        Lang::En,
+    );
+    for rec in &tr_opt.individual {
+        if let Some(adv) = &rec.dev_advice {
+            check("training:dev_advice", adv);
+        }
     }
     for kind in GameStateKind::ALL {
         let gp = game_plan(&gen_res.main.tactic, &me, kind, &them, ta_core::types::FitMode::Pure, Lang::En);
@@ -1612,9 +1759,6 @@ fn i18n_pt_terms_translates_all_roles_tis_pis_mentalities_and_preserves_sheet_en
     assert_eq!(t_name(&tac, Lang::Pt), "Nova tática");
     assert_eq!(t_name(&tac, Lang::En), "New tactic");
 
-    // Verify all 17 formations exist cleanly
-    assert_eq!(
-        FORMATIONS.iter().filter(|f| formation_slots(f.name).is_some()).count(),
-        17
-    );
+    // Verify every formation resolves by name
+    assert!(FORMATIONS.iter().all(|f| formation_slots(f.name).is_some()));
 }

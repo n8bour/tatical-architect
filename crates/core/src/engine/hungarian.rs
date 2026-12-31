@@ -3,6 +3,7 @@
 use crate::data::roles::{default_role, valid_role};
 use crate::data::tactics_data::{formation_slots, slot_info};
 use crate::engine::scoring::{slot_score, FitMode};
+use crate::engine::season_points::{role_fit_points, slot_points, typical_points};
 use crate::types::{Lang, Mentality, Phase, Player, SlotAssignment, Tactic, Template};
 use std::collections::BTreeMap;
 
@@ -248,6 +249,20 @@ pub fn tactic_from_template(tp: &Template) -> Tactic {
     t
 }
 
+/// What picking `p` for a slot costs: missing slot score, or season points in match-engine mode.
+/// Points count from a typical player there, so a short squad leaves empty the slot it lacks.
+fn pick_cost(p: &Player, t: &Tactic, s: &SlotAssignment, mode: FitMode) -> f64 {
+    let score = slot_score(p, t, s, mode);
+    let metas = slot_info(&t.ip_form, &s.ip_code).zip(slot_info(&t.oop_form, &s.oop_code));
+    match (mode, metas) {
+        (FitMode::Me, Some((ip, oop))) => {
+            let over_typical = slot_points(p, &ip, &oop) - typical_points(ip.group);
+            -(over_typical + role_fit_points(score as f32)) as f64
+        }
+        _ => (100 - score as i32) as f64,
+    }
+}
+
 /// Assign the best-fitting distinct starting XI from `players` using the Hungarian solver.
 pub fn auto_pick_xi(t: &mut Tactic, players: &[Player], mode: FitMode) {
     if players.is_empty() || t.slots.is_empty() {
@@ -263,7 +278,7 @@ pub fn auto_pick_xi(t: &mut Tactic, players: &[Player], mode: FitMode) {
             row.extend(
                 players
                     .iter()
-                    .map(|p| (100 - slot_score(p, t, s, mode) as i32) as f64),
+                    .map(|p| pick_cost(p, t, s, mode)),
             );
             row.resize(n_cols, 1000.0);
             row

@@ -3,11 +3,12 @@
 //! instructions editor and the FM bridge actions (apply / create new tactic in FM).
 
 use crate::state::{NavSection, TacticTab, ToastKind};
-use crate::views::fm_bridge_ui::{fm_button, spawn_bridge_tactic};
+use crate::views::fm_bridge_ui::{fm_button, refresh_tactic_button, spawn_bridge_tactic};
 use crate::views::tactic_sheet::spawn_print_sheet;
+use crate::views::tactic_start::{start_from_template, template_items};
 use crate::views::team::{apply_tactic_to_app, sync_animated_pitch};
 use crate::widgets::common::{
-    attr_color, badge_pill, page_title, pal, panel, panel_title, score_color,
+    attr_color, badge_pill, help_tip, page_title, pal, panel, panel_title, score_color,
     score_ring, select_menu_on, suitability_bar, with_alpha, BadgeTone, RADIUS,
 };
 use crate::widgets::coverage_map::{coverage_legend, coverage_map};
@@ -25,15 +26,13 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use ta_backend::{pick_open_file, pick_save_file};
 use ta_core::data::{
-    attr_name, group_name, group_of, l, mentality_info, mentality_name, pair_synergy,
+    reset_tis, attr_name, group_name, group_of, l, mentality_info, mentality_name, pair_synergy,
     pi_block_reason, pi_name, role_by_id, role_name, roles_for, slot_info, t as tr, t_name,
     ti_by_key, ti_name, ti_opt_name, ti_val, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS,
-    TEMPLATES,
 };
 use ta_core::engine::{
     auto_pick_xi, best_roles_for_player, new_tactic, recommend_pis, retarget_tactic,
     role_score, slot_score, synergy_part_name, synergy_phase_name,
-    tactic_from_template,
 };
 use ta_core::engine::coverage::{compute_zone_coverage, CoveragePhase, ZoneCoverageReport};
 use ta_core::types::{
@@ -75,12 +74,7 @@ fn commit_tactic(this: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
 }
 
 fn set_ti(this: &mut ArchitectApp, key: &'static str, v: usize, cx: &mut Context<ArchitectApp>) {
-    let Some(d) = ti_by_key(key) else { return };
-    if v == d.def {
-        this.state.tactic.ti.remove(key);
-    } else {
-        this.state.tactic.ti.insert(key.to_string(), v);
-    }
+    ta_core::data::set_ti(&mut this.state.tactic, key, v);
     commit_tactic(this, cx);
 }
 
@@ -361,7 +355,7 @@ pub fn render_tactic_analyse(
     let t = &app.state.tactic;
     let squad = &app.state.squad;
     let pmap: HashMap<&str, &Player> = squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let audit = app.cache.audit(t, squad, fit_mode, lang);
+    let audit = app.cache.audit(t, squad, fit_mode, app.state.league_ctx.as_ref(), lang);
     let syn = app.cache.synergy(t, squad, lang);
 
     // ------------------------------------------------------------------ header
@@ -370,6 +364,7 @@ pub fn render_tactic_analyse(
         .h_flex()
         .flex_wrap()
         .gap_2()
+        .child(refresh_tactic_button(app, "an-fm-refresh", cx))
         .child(fm_button(
             app,
             "an-fm-new",
@@ -532,7 +527,14 @@ pub fn render_tactic_analyse(
                         "Click a player on the pitch to change roles, player and player instructions.",
                     ),
                     &theme,
-                )),
+                ))
+                .when(t.is_from_save(), |d| {
+                    d.child(div().text_xs().text_color(theme.warning).child(l(
+                        lang,
+                        "Lida do save, que não dá as instruções: aparecem aqui no normal. Para as teres, abre esta tática no FM e clica em Atualizar tática do FM. Aplicar no FM envia só as instruções de equipa que definires aqui; num jogador a quem deres instruções, substitui todas as dele.",
+                        "Read from your save, which doesn't give the instructions: they show as default here. To get them, select this tactic in FM and click Refresh tactic from FM. Apply in FM sends only the team instructions you set here; for a player you give instructions to, it replaces all of his.",
+                    )))
+                }),
         )
         .child(actions);
 
@@ -584,15 +586,6 @@ pub fn render_tactic_analyse(
     let ment_items: Vec<(SharedString, bool)> = Mentality::ALL
         .iter()
         .map(|&m| (SharedString::from(mentality_name(m, lang)), m == t.ment))
-        .collect();
-    let tpl_items: Vec<(SharedString, bool)> = TEMPLATES
-        .iter()
-        .map(|tp| {
-            (
-                SharedString::from(format!("{} · {}", tr(lang, tp.name_pt), tp.ip)),
-                false,
-            )
-        })
         .collect();
 
     let mut form_panel = panel(cx).w_full().gap_3().child(field(
@@ -657,19 +650,9 @@ pub fn render_tactic_analyse(
                     select_menu(
                         "an-template",
                         l(lang, "Escolher modelo…", "Choose template…"),
-                        tpl_items,
+                        template_items(lang),
                         &entity,
-                        |ix, this, cx| {
-                            let tp = &TEMPLATES[ix];
-                            let lang = this.state.lang;
-                            let mut nt = tactic_from_template(tp);
-                            nt.name = tr(lang, tp.name_pt);
-                            if this.state.squad.len() >= 11 {
-                                auto_pick_xi(&mut nt, &this.state.squad, this.state.fit_mode);
-                            }
-                            apply_tactic_to_app(this, nt, false, cx);
-                            this.selected_slot = None;
-                        },
+                        |ix, this, cx| start_from_template(this, ix, cx),
                     ),
                     &theme,
                 )),
@@ -829,12 +812,42 @@ pub fn render_tactic_analyse(
                 .child(score_ring(audit.overall, 88.0, cx))
                 .child(bars),
         )
-        .child(muted(cx_line, &theme));
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(muted(cx_line, &theme)))
+                .child(help_tip(
+                    "an-complexity-tip",
+                    l(
+                        lang,
+                        "A complexidade mede quantas instruções saem do padrão (cada passo soma carga mental). Acima da capacidade do XI a equipa demora mais a assimilar.",
+                        "Complexity measures how far instructions move away from default (each step adds mental load). Above the XI's cap the squad takes longer to absorb it.",
+                    ),
+                    cx,
+                )),
+        );
 
     let mut findings_panel = panel(cx)
         .w_full()
         .gap_3()
-        .child(panel_title(l(lang, "Diagnóstico", "Diagnosis"), cx).mb_0());
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(panel_title(l(lang, "Diagnóstico", "Diagnosis"), cx).mb_0()))
+                .child(help_tip(
+                    "an-diagnosis-tip",
+                    l(
+                        lang,
+                        "Verifica largura, presença na área, rest-defence, coerência das instruções e encaixe físico/mental do XI.",
+                        "Checks width, box presence, rest-defence, instruction coherence, and the XI's physical/mental fit.",
+                    ),
+                    cx,
+                )),
+        );
     for f in &audit.findings {
         findings_panel = findings_panel.child(
             div()
@@ -1319,11 +1332,28 @@ fn render_synergy(
         .w_full()
         .gap_3()
         .child(
-            panel_title(
-                l(lang, "Sinergia entre papéis — todas as fases", "Role synergy — every phase"),
-                cx,
-            )
-            .mb_0(),
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().flex_1().min_w_0().child(
+                        panel_title(
+                            l(lang, "Sinergia entre papéis — todas as fases", "Role synergy — every phase"),
+                            cx,
+                        )
+                        .mb_0(),
+                    ),
+                )
+                .child(help_tip(
+                    "an-synergy-tip",
+                    l(
+                        lang,
+                        "Avalia ligações entre papéis (construção, criação→finalização, flancos e cobertura). Não lê as linhas verdes de parceria do FM entre jogadores específicos.",
+                        "Scores role-level links (build-up, creator→finisher, flanks, and cover). It does not read FM's green partnership lines between specific players.",
+                    ),
+                    cx,
+                )),
         )
         .child(
             div()
@@ -1680,7 +1710,7 @@ fn render_ti_editor(
                         .xsmall()
                         .label(l(lang, "Repor default", "Reset to default"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.tactic.ti.clear();
+                            reset_tis(&mut this.state.tactic);
                             let lang = this.state.lang;
                             this.state.set_toast(
                                 l(lang, "Instruções repostas", "Instructions reset"),

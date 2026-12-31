@@ -138,6 +138,30 @@ pub const ADDITIONAL_FOCUSES: &[AdditionalFocusSpec] = &[
         attrs: &[Attr::Hea, Attr::Bra],
     },
     AdditionalFocusSpec {
+        id: 29,
+        en: "GK Shot Stopping",
+        pt: "GR: Defesa de Remates",
+        attrs: &[Attr::Ref, Attr::Ant, Attr::Pos, Attr::Agi],
+    },
+    AdditionalFocusSpec {
+        id: 30,
+        en: "GK Handling",
+        pt: "GR: Jogo de Mãos",
+        attrs: &[Attr::Aer, Attr::Han, Attr::Cnt, Attr::Bal],
+    },
+    AdditionalFocusSpec {
+        id: 31,
+        en: "GK Sweeping",
+        pt: "GR: Saídas",
+        attrs: &[Attr::Ovo, Attr::Com, Attr::Cmd, Attr::Tro],
+    },
+    AdditionalFocusSpec {
+        id: 32,
+        en: "GK Distribution",
+        pt: "GR: Distribuição",
+        attrs: &[Attr::Kic, Attr::Thr, Attr::Fir, Attr::Pas, Attr::Cmp, Attr::Vis],
+    },
+    AdditionalFocusSpec {
         id: 5,
         en: "Free Kick Taking",
         pt: "Livres",

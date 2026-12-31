@@ -91,7 +91,7 @@ impl SettingsInputs {
                 let val = entity.read(cx).value().to_string();
                 if this.state.my_club != val {
                     this.state.my_club = val;
-                    this.scout_ui.signings = None;
+                    this.scout_ui.club_changed();
                     this.scout_ui.invalidate_cache();
                     this.state.persist();
                     cx.notify();
@@ -801,8 +801,8 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(lang.pick(
-                            "No motor FM27, Velocidade e Aceleração pesam mais; o modo Motor FM27 aplica esses pesos às pontuações de papel.",
-                            "Pace and Acceleration weigh more in FM27's engine; the FM27 match engine mode applies those weights to role scores.",
+                            "No motor FM27, Velocidade e Aceleração pesam mais; o modo Motor FM27 aplica esses pesos às pontuações de papel e escolhe o XI das táticas testadas e o XI automático por pontos estimados por época.",
+                            "Pace and Acceleration weigh more in FM27's engine; the FM27 match engine mode applies those weights to role scores, and picks the XI of tested tactics and Auto XI by estimated points a season.",
                         )),
                 )
                 .child(
@@ -925,7 +925,7 @@ pub fn render_settings(app: &ArchitectApp, cx: &mut Context<ArchitectApp>) -> im
                                         this.settings_inputs.sync_from_state(this, window, cx);
                                         this.training_ui.live_te = None;
                                         this.team_ui.clear_opponent_ui();
-                                        this.scout_ui.signings = None;
+                                        this.scout_ui.club_changed();
                                         this.scout_ui.invalidate_cache();
                                         sync_animated_pitch(this, cx);
                                         this.state.set_toast(msg, ToastKind::Success);

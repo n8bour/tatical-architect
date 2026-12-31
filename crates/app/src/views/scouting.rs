@@ -9,8 +9,8 @@ use crate::widgets::common::{
     panel, score_color, sort_header, truncate_graphemes,
 };
 use crate::widgets::profile::{
-    attr_sheet, foot_text, position_map, profile_facts, profile_header, profile_heading,
-    profile_overlay, score_bar_row, traits_sheet,
+    attr_sheet, foot_text, moneyball_and_traits_section, position_map, profile_facts,
+    profile_header, profile_heading, profile_overlay, score_bar_row, traits_sheet,
 };
 use crate::views::scout_clause::{clause_fact, clause_switch};
 use crate::views::scout_focus::{self, FocusModal};
@@ -35,9 +35,10 @@ use ta_backend::{
 };
 use ta_core::data::{role_name, t};
 use ta_core::planning::{
-    apply_release_clauses, best_gain, best_roles, game_date_from_info, infer_game_date,
-    join_likelihood,
-    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_scout_db,
+    apply_release_clauses, best_gain, best_roles, compute_league_context, game_date_from_info,
+    infer_game_date, join_likelihood,
+    merge_live_players_into_scout_db, parse_club_budget, parse_nations, parse_sale_offers,
+    parse_save_league, parse_scout_db,
     reach_likelihood,
     scout_filter, scout_presets, Similar, JOIN_INTERESTED,
 };
@@ -48,6 +49,16 @@ use ta_core::types::{
 };
 
 const PAGE_SIZE: usize = 50;
+
+/// Returns `(page, total_pages, start, end)` for a scouting results list, clamped so
+/// `start <= end && end <= total_matches` always holds.
+fn scout_page_window(total_matches: usize, raw_page: usize) -> (usize, usize, usize, usize) {
+    let total_pages = total_matches.div_ceil(PAGE_SIZE).max(1);
+    let page = raw_page.min(total_pages - 1);
+    let start = page.saturating_mul(PAGE_SIZE).min(total_matches);
+    let end = start.saturating_add(PAGE_SIZE).min(total_matches);
+    (page, total_pages, start, end)
+}
 
 /// Persistent `InputState` handles for Scouting search text fields.
 pub struct ScoutingInputs {
@@ -199,6 +210,8 @@ pub struct ScoutingViewState {
     pub focus_modal: Option<FocusModal>,
     /// "Signings package" modal (see `scout_signings`).
     pub signings: Option<SigningsModal>,
+    /// My Team › Sell: sale plan of the loaded save.
+    pub sale: Option<std::rc::Rc<ta_core::planning::SalePlan>>,
     pub last_err: Option<String>,
     /// A scouting DB load is running (prevents overlapping loads).
     pub loading: bool,
@@ -236,6 +249,7 @@ impl Default for ScoutingViewState {
             open_player_id: None,
             focus_modal: None,
             signings: None,
+            sale: None,
             last_err: None,
             loading: false,
             loaded_key: None,
@@ -260,12 +274,19 @@ impl Default for ScoutingViewState {
 impl ScoutingViewState {
     pub fn invalidate_cache(&mut self) {
         self.cache_dirty = true;
+        self.sale = None;
+    }
+
+    /// The squad or the user's club changed: drop what was worked out for them.
+    pub fn club_changed(&mut self) {
+        self.signings = None;
+        self.sale = None;
     }
 
     /// `state.scout_db` was replaced: drop everything derived from it.
     pub fn db_changed(&mut self, current_date: Option<&str>) {
         self.cache_dirty = true;
-        self.signings = None;
+        self.club_changed();
         self.nation_counts = None;
         self.names_tried = false;
         self.names_loading = false;
@@ -385,12 +406,51 @@ fn resolve_my_club_in_db<'a>(
     (non_empty(my_club), None)
 }
 
+/// Save id of the user's club in the loaded database.
+pub fn my_club_uid(app: &ArchitectApp) -> Option<String> {
+    let db = app.state.scout_db.as_ref()?;
+    let club = resolve_my_club_in_db(db, &app.state.my_club, &app.state.squad).0?.to_lowercase();
+    let me = db.players.iter().find(|p| p.club_lower == club)?;
+    Some(me.club_uid.clone())
+}
+
+/// Recomputes `state.league_ctx` from the loaded `scout_db` and current club/squad.
+/// When a league context appears or changes and the user hasn't manually overridden the
+/// Generator's objective, auto-syncs `gen_ui.config.expect` to the detected strength tier.
+pub fn refresh_league_context(app: &mut ArchitectApp) {
+    let prev_name = app.state.league_ctx.as_ref().map(|l| (l.name.clone(), l.strength_rank, l.club_count));
+    let ctx = app.state.scout_db.as_ref().and_then(|db| {
+        let uid = my_club_uid(app).unwrap_or_default();
+        compute_league_context(db, &uid, &app.state.squad, app.state.lang)
+    });
+    if let Some(ref lg) = ctx {
+        let key = (lg.name.clone(), lg.strength_rank, lg.club_count);
+        if prev_name.as_ref() != Some(&key) && !app.gen_ui.expect_manual {
+            app.gen_ui.config.expect = lg.suggested_expectation();
+        }
+    }
+    app.state.league_ctx = ctx;
+}
+
+/// Updates the remembered sell-on clauses from a newly loaded save.
+fn remember_sell_ons(app: &mut ArchitectApp) {
+    // A guessed date (CSV import) cannot tell an older save from a newer one.
+    if app.state.scout_db.as_ref().is_none_or(|db| db.date_guess) {
+        return;
+    }
+    let Some(uid) = my_club_uid(app) else { return };
+    if let Some(db) = &app.state.scout_db {
+        ta_core::planning::track_sell_ons(&mut app.state.sell_ons, db, &uid);
+        app.state.persist();
+    }
+}
+
 /// Builds a `ScoutContext` from current app state and loaded `ScoutDb`.
 pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     let squad = &app.state.squad;
     let pm: HashMap<&str, &ta_core::types::Player> =
         squad.iter().map(|p| (p.id.as_str(), p)).collect();
-    let xi_cas: Vec<f32> = app
+    let mut xi_cas: Vec<f32> = app
         .state
         .tactic
         .slots
@@ -398,6 +458,12 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
         .filter_map(|s| s.pid.as_deref().and_then(|id| pm.get(id)))
         .filter_map(|p| p.ca)
         .collect();
+    if xi_cas.is_empty() {
+        // No XI picked yet: the 11 best players stand in for it.
+        xi_cas = squad.iter().filter_map(|p| p.ca).collect();
+        xi_cas.sort_by(|a, b| b.total_cmp(a));
+        xi_cas.truncate(11);
+    }
     let xi_ca = if xi_cas.is_empty() {
         120
     } else {
@@ -437,7 +503,7 @@ pub fn build_scout_ctx<'a>(app: &'a ArchitectApp) -> ScoutContext<'a> {
     ScoutContext {
         date,
         my_club,
-        tactic: Some(&app.state.tactic),
+        tactic: app.state.has_tactic().then_some(&app.state.tactic),
         squad,
         xi_ca,
         cheap_value,
@@ -530,6 +596,8 @@ pub fn spawn_parse_exported_scout_db(
                 db.nations = parse_nations(&raw.nations);
                 apply_release_clauses(&mut db, &raw.clauses);
                 db.club_budget = parse_club_budget(&raw.budget);
+                db.offers = parse_sale_offers(&raw.offers);
+                db.league = parse_save_league(&raw.league);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -557,6 +625,8 @@ pub fn spawn_parse_exported_scout_db(
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
+                    remember_sell_ons(this);
+                    refresh_league_context(this);
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -578,6 +648,14 @@ pub fn spawn_parse_exported_scout_db(
         });
     })
     .detach();
+}
+
+/// First visit this session: picks up the binary cache of the current save, if any.
+pub fn load_cached_db_once(app: &mut ArchitectApp, cx: &mut Context<ArchitectApp>) {
+    if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
+        app.scout_ui.auto_load_tried = true;
+        spawn_load_scout_db(app, ScoutLoad::CacheOnly, cx);
+    }
 }
 
 /// Loads the entire save DB via `ta_backend::export_save_db` + `parse_scout_db` off-thread
@@ -632,6 +710,8 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                 db.nations = parse_nations(&raw.nations);
                 apply_release_clauses(&mut db, &raw.clauses);
                 db.club_budget = parse_club_budget(&raw.budget);
+                db.offers = parse_sale_offers(&raw.offers);
+                db.league = parse_save_league(&raw.league);
                 if let Some(d) = game_date_from_info(&raw.info) {
                     db.date = Some(d);
                     db.date_guess = false;
@@ -662,6 +742,8 @@ pub fn spawn_load_scout_db(app: &mut ArchitectApp, mode: ScoutLoad, cx: &mut Con
                     this.scout_ui.loaded_key = Some(key);
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
+                    remember_sell_ons(this);
+                    refresh_league_context(this);
                     if mode != ScoutLoad::CacheOnly {
                         this.state.set_toast(
                             format!(
@@ -749,6 +831,7 @@ pub fn spawn_ingest_scout_path(
                     this.scout_ui.loaded_key = None;
                     this.scout_ui.page = 0;
                     this.scout_ui.db_changed(date.as_deref());
+                    remember_sell_ons(this);
                     this.state.set_toast(
                         format!(
                             "{} {}",
@@ -780,12 +863,10 @@ fn spawn_live_refresh_scout_players(app: &mut ArchitectApp, cx: &mut Context<Arc
             return;
         };
         let matches = &app.scout_ui.cached_matches;
-        let total_matches = matches.len();
-        let total_pages = (total_matches + PAGE_SIZE - 1).div_ceil(PAGE_SIZE).max(1);
-        let page = app.scout_ui.page.min(total_pages.saturating_sub(1));
-        let start = page * PAGE_SIZE;
-        let end = (start + PAGE_SIZE).min(total_matches);
-        matches[start..end]
+        let (_, _, start, end) = scout_page_window(matches.len(), app.scout_ui.page);
+        matches
+            .get(start..end)
+            .unwrap_or(&[])
             .iter()
             .filter_map(|m| db.players.get(m.index))
             .map(to_shortlist_entry)
@@ -965,11 +1046,7 @@ pub fn render_scouting(
     refresh_scout_cache_if_needed(app);
     scout_nations::prepare(app, cx);
     scout_similar::prepare(app);
-    // First visit this session: pick up the binary cache of the current save, if any.
-    if app.state.scout_db.is_none() && !app.scout_ui.auto_load_tried {
-        app.scout_ui.auto_load_tried = true;
-        spawn_load_scout_db(app, ScoutLoad::CacheOnly, cx);
-    }
+    load_cached_db_once(app, cx);
 
     let lang = app.state.lang;
     let theme = cx.theme().clone();
@@ -1048,8 +1125,8 @@ pub fn render_scouting(
     let presets = scout_presets(&ctx, lang);
     let matches = &app.scout_ui.cached_matches;
     let total_matches = matches.len();
-    let total_pages = (total_matches + PAGE_SIZE - 1).div_ceil(PAGE_SIZE).max(1);
-    let page = app.scout_ui.page.min(total_pages.saturating_sub(1));
+    let (page, total_pages, page_start, page_end) =
+        scout_page_window(total_matches, app.scout_ui.page);
     let shortlist_ids: HashSet<&str> = app
         .state
         .shortlist_entries
@@ -1201,7 +1278,9 @@ pub fn render_scouting(
         let key = pre.key.to_string();
         let filt = pre.filter.clone();
         let active = app.scout_ui.preset == pre.key;
-        let disabled = (pre.need_squad && app.state.squad.is_empty())
+        // Presets that need the squad rank by gain over the tactic's current starters.
+        let can_rank_gain = !app.state.squad.is_empty() && app.state.has_tactic();
+        let disabled = (pre.need_squad && !can_rank_gain)
             || (pre.need_my_club && ctx.my_rep.is_none());
         preset_row = preset_row.child(
             Button::new(("scout-preset", i))
@@ -1354,6 +1433,7 @@ pub fn render_scouting(
         .child(num_filter(app, NumField::ProfMin, cx))
         .child(num_filter(app, NumField::DetMin, cx))
         .child(num_filter(app, NumField::ConsMin, cx))
+        .child(num_filter(app, NumField::ImpMin, cx))
         .child(num_filter(app, NumField::InjMax, cx))
         .child(num_filter(app, NumField::LikelyMin, cx));
 
@@ -1606,9 +1686,12 @@ pub fn render_scouting(
             );
         }
     } else {
-        let start = page * PAGE_SIZE;
-        let end = (start + PAGE_SIZE).min(total_matches);
-        for (offset, m) in matches[start..end].iter().enumerate() {
+        for (offset, m) in matches
+            .get(page_start..page_end)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+        {
             let Some(p) = db.players.get(m.index) else {
                 continue;
             };
@@ -1718,8 +1801,8 @@ pub fn render_scouting(
                                     .xsmall()
                                     .disabled(page == 0)
                                     .label("‹")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.scout_ui.page = this.scout_ui.page.saturating_sub(1);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.scout_ui.page = page.saturating_sub(1);
                                         cx.notify();
                                     })),
                             )
@@ -1735,8 +1818,8 @@ pub fn render_scouting(
                                     .xsmall()
                                     .disabled(page + 1 >= total_pages)
                                     .label("›")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.scout_ui.page += 1;
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.scout_ui.page = (page + 1).min(total_pages - 1);
                                         cx.notify();
                                     })),
                             ),
@@ -1934,10 +2017,12 @@ fn render_player_profile_modal(
     );
 
     let is_gk = p.is_only_gk() || p.pos_r[ScoutPosKey::Gk as usize] >= 15;
+    let p_full = p.to_player();
     let main = div()
         .v_flex()
         .child(attr_sheet(|a| Some(p.attrs[a.index()]).filter(|&v| v > 0), is_gk, lang, cx))
-        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t));
+        .when_some(traits_sheet(|k| p.pers_val(k), |k| p.hid_val(k), lang, cx), |d, t| d.child(t))
+        .child(moneyball_and_traits_section(&p_full, Some(db), None, lang, cx));
 
     let mut roles_box = div()
         .v_flex()
@@ -2029,4 +2114,35 @@ fn render_player_profile_modal(
         }),
         cx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scout_page_window, PAGE_SIZE};
+
+    #[test]
+    fn page_window_counts_exact_pages_and_never_inverts_slice_bounds() {
+        assert_eq!(scout_page_window(0, 0), (0, 1, 0, 0));
+        assert_eq!(scout_page_window(0, 5), (0, 1, 0, 0));
+        assert_eq!(scout_page_window(1, 0), (0, 1, 0, 1));
+        assert_eq!(scout_page_window(PAGE_SIZE, 0), (0, 1, 0, PAGE_SIZE));
+        assert_eq!(scout_page_window(PAGE_SIZE, 1), (0, 1, 0, PAGE_SIZE));
+        assert_eq!(scout_page_window(PAGE_SIZE + 1, 1), (1, 2, PAGE_SIZE, PAGE_SIZE + 1));
+        // Previously `(52 + 49).div_ceil(50) == 3`, causing `matches[100..52]` panic on page 2.
+        assert_eq!(scout_page_window(PAGE_SIZE + 2, 2), (1, 2, PAGE_SIZE, PAGE_SIZE + 2));
+        assert_eq!(scout_page_window(PAGE_SIZE * 2, 1), (1, 2, PAGE_SIZE, PAGE_SIZE * 2));
+        assert_eq!(scout_page_window(PAGE_SIZE * 2, 99), (1, 2, PAGE_SIZE, PAGE_SIZE * 2));
+        assert_eq!(
+            scout_page_window(PAGE_SIZE * 2 + 1, 2),
+            (2, 3, PAGE_SIZE * 2, PAGE_SIZE * 2 + 1)
+        );
+        for total in [0, 1, 2, 49, 50, 51, 52, 99, 100, 101] {
+            for raw in [0, 1, 2, 3, 10, usize::MAX] {
+                let (page, total_pages, start, end) = scout_page_window(total, raw);
+                assert!(total_pages >= 1);
+                assert!(page < total_pages);
+                assert!(start <= end && end <= total);
+            }
+        }
+    }
 }

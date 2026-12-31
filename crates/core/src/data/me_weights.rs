@@ -1,18 +1,14 @@
 //! FM27 match-engine attribute weights, per position.
 //!
-//! Source: FMPortugal "The most important attributes in FM27" (Dec 2026), which collects DeliciousFM's
-//! 1.9M-match test (points per 38 games from 5 to 20, per position, only results beyond the 95% margin),
-//! Purity's and caiograco's 3-4-2-1 tests and the value curves per attribute. Marking, Positioning, Passing,
-//! Technique, Tackling, Crossing, Vision and Decisions showed no effect and take no part in the bonus.
-//! Attributes not listed for a position do not take part in its match-engine bonus.
+//! Source: DeliciousFM "FM27 Attribute Index (Final)" (22 Dec 2026): league points per 38 games when
+//! one real player's attribute goes from 5 to 20 and he stays in position for 90 minutes, 40,960
+//! matches per role, margin under one point. On 55 real player swaps it was 0.75 points off on
+//! average, against 1.34 for their earlier index (0.61 is match noise). Only values outside the
+//! margin are listed; Marking, Tackling, First Touch and Off The Ball are close to zero everywhere.
 //!
-//! Measured: the per-position weights (DeliciousFM table), GK Agility/Reflexes, Work Rate adding
-//! nothing above 12, Jumping Reach barely counting up to ~9. App estimates, not in the tests: the
-//! 0.5 factor above the soft knee, Stamina's knee at 12, the `OUTFIELD_COMMON` weights and caps
-//! (the article ranks those attributes but gives no per-position values), the 1.0 weights for GK
-//! Aerial Reach, Concentration and Handling (the article only says they are far behind) and the 2.0
-//! weights for Dribbling (AM) and Finishing (ST), which Purity's test confirms without a comparable
-//! number.
+//! The curves come from FMPortugal's collection and caiograco's thresholds: Work Rate adds nothing
+//! above 12, Jumping Reach barely counts up to ~9. App estimates: the 0.5 factor above the soft knee
+//! and Stamina's knee at 12.
 
 use crate::types::{Attr, PosGroup};
 
@@ -63,80 +59,116 @@ const PAC: Curve = SoftAbove(12.0);
 const ACC: Curve = SoftAbove(12.0);
 const JUM: Curve = Floor(9.0);
 const STA: Curve = SoftAbove(12.0);
+const ANT: Curve = Cap(16.0);
+/// Attributes that pay mostly in their first points.
+const LOW: Curve = Cap(12.0);
 
-/// Goalkeepers: Agility +6.6, Reflexes +4.4; Aerial Reach, Concentration and Handling far behind.
 const GK: &[MeWeight] = &[
-    w(Attr::Agi, 6.6, Linear),
-    w(Attr::Ref, 4.4, Linear),
-    w(Attr::Aer, 1.0, Linear),
-    w(Attr::Cnt, 1.0, Linear),
-    w(Attr::Han, 1.0, Linear),
+    w(Attr::Agi, 10.6, Linear),
+    w(Attr::Ref, 8.6, Linear),
+    w(Attr::Aer, 2.3, Linear),
+    w(Attr::Acc, 1.5, ACC),
+    w(Attr::Cnt, 1.4, Linear),
+    w(Attr::Ant, 1.1, ANT),
+    w(Attr::Han, 1.1, Linear),
 ];
 const DC: &[MeWeight] = &[
-    w(Attr::Jum, 8.8, JUM),
-    w(Attr::Acc, 7.8, ACC),
-    w(Attr::Pac, 6.6, PAC),
+    w(Attr::Acc, 4.3, ACC),
+    w(Attr::Pac, 4.0, PAC),
+    w(Attr::Jum, 4.0, JUM),
+    w(Attr::Ant, 1.7, ANT),
+    w(Attr::Bal, 1.6, LOW),
+    w(Attr::Sta, 1.6, STA),
+    w(Attr::Str, 1.2, LOW),
+    w(Attr::Cnt, 1.1, LOW),
+    w(Attr::Wor, 1.0, LOW),
+    w(Attr::Pas, 0.9, Linear),
 ];
 const FB: &[MeWeight] = &[
-    w(Attr::Acc, 5.8, ACC),
-    w(Attr::Wor, 4.8, Cap(12.0)),
-    w(Attr::Jum, 4.5, JUM),
+    w(Attr::Pac, 4.4, PAC),
+    w(Attr::Sta, 3.5, STA),
+    w(Attr::Acc, 3.3, ACC),
+    w(Attr::Jum, 2.2, JUM),
+    w(Attr::Ant, 2.1, ANT),
+    w(Attr::Bal, 0.9, LOW),
+    w(Attr::Cro, 0.8, Linear),
+    w(Attr::Cnt, 0.8, LOW),
 ];
 const DM: &[MeWeight] = &[
-    w(Attr::Acc, 7.6, ACC),
-    w(Attr::Pac, 5.8, PAC),
-    w(Attr::Ant, 3.8, Cap(16.0)),
+    w(Attr::Pac, 3.9, PAC),
+    w(Attr::Acc, 3.3, ACC),
+    w(Attr::Sta, 2.9, STA),
+    w(Attr::Jum, 2.5, JUM),
+    w(Attr::Pos, 1.5, Linear),
+    w(Attr::Ant, 1.2, ANT),
+    w(Attr::Wor, 1.1, LOW),
+    w(Attr::Fin, 1.0, Linear),
 ];
 const MC: &[MeWeight] = &[
-    w(Attr::Pac, 8.0, PAC),
-    w(Attr::Acc, 7.5, ACC),
-    w(Attr::Sta, 4.0, STA),
+    w(Attr::Jum, 2.7, JUM),
+    w(Attr::Acc, 2.2, ACC),
+    w(Attr::Pac, 2.1, PAC),
+    w(Attr::Sta, 1.4, STA),
+    w(Attr::Ant, 1.4, ANT),
+    w(Attr::Cnt, 1.0, LOW),
 ];
-/// Dribbling is confirmed only for attacking midfielders (Purity).
-const AMC: &[MeWeight] = &[w(Attr::Pac, 6.7, PAC), w(Attr::Dri, 2.0, Linear)];
+const AMC: &[MeWeight] = &[
+    w(Attr::Acc, 4.4, ACC),
+    w(Attr::Pac, 3.4, PAC),
+    w(Attr::Sta, 3.4, STA),
+    w(Attr::Jum, 2.8, JUM),
+    w(Attr::Cnt, 2.0, LOW),
+    w(Attr::Ant, 1.8, ANT),
+    w(Attr::Fin, 1.7, Linear),
+    w(Attr::Tea, 1.4, Linear),
+    w(Attr::Hea, 1.4, Linear),
+    w(Attr::Cmp, 1.4, Linear),
+    w(Attr::Agi, 1.0, Linear),
+];
 const WIDE: &[MeWeight] = &[
-    w(Attr::Acc, 9.9, ACC),
-    w(Attr::Pac, 8.3, PAC),
-    w(Attr::Jum, 7.7, JUM),
+    w(Attr::Pac, 3.5, PAC),
+    w(Attr::Jum, 3.5, JUM),
+    w(Attr::Acc, 3.4, ACC),
+    w(Attr::Sta, 2.9, STA),
+    w(Attr::Hea, 1.8, Linear),
+    w(Attr::Vis, 1.3, Linear),
+    w(Attr::Ant, 1.2, ANT),
+    w(Attr::Dri, 1.0, Linear),
+    w(Attr::Str, 1.0, LOW),
+    w(Attr::Pas, 0.9, Linear),
+    w(Attr::Fin, 0.7, Linear),
+    w(Attr::Cnt, 0.7, LOW),
 ];
-/// Finishing really only counts for the striker (Purity).
 const ST: &[MeWeight] = &[
-    w(Attr::Pac, 6.9, PAC),
-    w(Attr::Acc, 6.1, ACC),
-    w(Attr::Jum, 5.5, JUM),
-    w(Attr::Fin, 2.0, Linear),
+    w(Attr::Pac, 10.7, PAC),
+    w(Attr::Acc, 6.0, ACC),
+    w(Attr::Jum, 3.8, JUM),
+    w(Attr::Sta, 3.4, STA),
+    w(Attr::Fin, 3.1, Linear),
+    w(Attr::Ant, 2.8, ANT),
+    w(Attr::Cnt, 2.7, LOW),
+    w(Attr::Hea, 2.5, Linear),
+    w(Attr::Str, 2.2, LOW),
+    w(Attr::Dri, 2.0, Linear),
+    w(Attr::Bal, 1.5, LOW),
+    w(Attr::Pos, 1.2, Linear),
+    w(Attr::Tec, 1.1, Linear),
+    w(Attr::Dec, 1.0, Linear),
 ];
 
-/// Second group for every outfield position (Stamina +2.8 overall; Anticipation, Strength, Work Rate,
-/// Concentration, Balance and Determination pay mostly in their first points). Skipped when the position
-/// table already lists the attribute.
-const OUTFIELD_COMMON: &[MeWeight] = &[
-    w(Attr::Sta, 2.8, STA),
-    w(Attr::Ant, 2.5, Cap(16.0)),
-    w(Attr::Str, 2.0, Cap(12.0)),
-    w(Attr::Wor, 2.0, Cap(12.0)),
-    w(Attr::Cnt, 1.5, Cap(12.0)),
-    w(Attr::Bal, 1.5, Cap(12.0)),
-    w(Attr::Det, 1.5, Cap(12.0)),
-];
-
-/// Match-engine weights for a position group: its own table, then the outfield second group.
+/// Match-engine weights for a position group.
 pub fn me_weights_for(group: PosGroup) -> impl Iterator<Item = &'static MeWeight> {
-    let (own, common): (&'static [MeWeight], &'static [MeWeight]) = match group {
-        PosGroup::Gk => (GK, &[]),
-        PosGroup::Dc => (DC, OUTFIELD_COMMON),
-        PosGroup::DLr | PosGroup::WbLr => (FB, OUTFIELD_COMMON),
-        PosGroup::Dm => (DM, OUTFIELD_COMMON),
-        PosGroup::Mc => (MC, OUTFIELD_COMMON),
-        PosGroup::Amc => (AMC, OUTFIELD_COMMON),
-        PosGroup::MLr | PosGroup::AmLr => (WIDE, OUTFIELD_COMMON),
-        PosGroup::St => (ST, OUTFIELD_COMMON),
+    let table = match group {
+        PosGroup::Gk => GK,
+        PosGroup::Dc => DC,
+        PosGroup::DLr | PosGroup::WbLr => FB,
+        PosGroup::Dm => DM,
+        PosGroup::Mc => MC,
+        PosGroup::Amc => AMC,
+        PosGroup::MLr | PosGroup::AmLr => WIDE,
+        PosGroup::St => ST,
     };
-    own.iter().chain(
-        common
-            .iter()
-            .filter(move |c| own.iter().all(|o| o.attr != c.attr)),
-    )
+    table.iter()
 }
 
 #[cfg(test)]
@@ -160,16 +192,11 @@ mod tests {
     }
 
     #[test]
-    fn jumping_reach_counts_in_the_boxes_not_in_central_midfield() {
+    fn only_attributes_with_a_measured_effect_count() {
         let has = |g, a| me_weights_for(g).any(|w| w.attr == a);
-        assert!(has(PosGroup::Dc, Attr::Jum) && has(PosGroup::St, Attr::Jum));
-        assert!(!has(PosGroup::Mc, Attr::Jum) && !has(PosGroup::Amc, Attr::Jum));
-        assert!(!me_weights_for(PosGroup::Dc).any(|w| w.attr == Attr::Mar));
-        assert_eq!(
-            me_weights_for(PosGroup::Mc)
-                .filter(|w| w.attr == Attr::Sta)
-                .count(),
-            1
-        );
+        for group in PosGroup::ALL {
+            assert!(!has(group, Attr::Mar) && !has(group, Attr::Tck));
+            assert!(has(group, Attr::Acc), "{group:?}");
+        }
     }
 }

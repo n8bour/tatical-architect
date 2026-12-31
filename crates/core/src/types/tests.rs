@@ -167,6 +167,22 @@ use std::collections::HashMap;
         };
         let db = ScoutDb {
             players: vec![sp.clone()],
+            offers: Vec::new(),
+            league: Some(SaveLeague {
+                competition_id: Some(11),
+                name: "Liga Portugal".into(),
+                source: LeagueSource::SaveTable,
+                objective: Some("challenge_for_league_title".into()),
+                clubs: vec![SaveLeagueClub {
+                    club_uid: "2".into(),
+                    club_name: "Club".into(),
+                    position: Some(1),
+                    played: 10,
+                    points: 27,
+                    goals_for: 22,
+                    goals_against: 5,
+                }],
+            }),
             club_budget: Some(ClubBudget {
                 club_uid: Some(7),
                 month: "2027-01-01".into(),
@@ -191,6 +207,7 @@ use std::collections::HashMap;
         assert_eq!(decoded.players, db.players);
         assert_eq!(decoded.nations, db.nations);
         assert_eq!(decoded.club_budget, db.club_budget);
+        assert_eq!(decoded.league, db.league);
         assert_eq!(decoded.save, db.save);
 
         let json = serde_json::to_string(&sp).expect("json serialize ScoutPlayer");
@@ -219,4 +236,19 @@ use std::collections::HashMap;
         assert_eq!(probe.candidate_person_ids, vec![1, 2]);
         assert_eq!(refresh.search_lookups, 1);
         assert_eq!(screen.players.len(), 1);
+    }
+
+    #[test]
+    fn player_has_pos_group_accepts_sided_tokens_without_group_token() {
+        use crate::engine::scoring::pos_factor;
+        let p = Player {
+            id: "dl".into(),
+            pos: vec!["D_LR:L".into()],
+            ..Default::default()
+        };
+        assert!(p.has_pos_group(PosGroup::DLr));
+        assert!(p.has_pos_side(PosGroup::DLr, Side::L));
+        assert!(!p.has_pos_side(PosGroup::DLr, Side::R));
+        assert_eq!(pos_factor(&p, PosGroup::DLr, Side::L), 1.0);
+        assert_eq!(pos_factor(&p, PosGroup::DLr, Side::R), 0.9);
     }

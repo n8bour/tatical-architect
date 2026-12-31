@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ta_core::data::{l, mentality_name};
 use ta_core::planning::{
-    opponent_formations, opponent_tweaks, opponent_variants, OpponentFormation, OpponentTweak,
+    opponent_tweaks, opponent_variants, OpponentFormation, OpponentTweak,
     OpponentVariant,
 };
 use ta_core::types::{Lang, OpponentReport};
@@ -401,7 +401,7 @@ pub fn formations_panel(
     cx: &mut Context<ArchitectApp>,
 ) -> Div {
     let lang = app.state.lang;
-    let forms = opponent_formations(
+    let forms = app.cache.opponent_formations(
         &app.state.tactic,
         &app.state.squad,
         rep,
@@ -419,7 +419,7 @@ pub fn formations_panel(
         ));
     }
     let mut row = div().h_flex().flex_wrap().items_stretch().gap_3();
-    for (idx, f) in forms.into_iter().enumerate() {
+    for (idx, f) in forms.iter().enumerate() {
         row = row.child(formation_card(idx, f, lang, cx));
     }
     div()
@@ -428,8 +428,8 @@ pub fn formations_panel(
         .child(note(
             l(
                 lang,
-                "Formações (com bola → sem bola) classificadas pelas fragilidades do adversário e pela adequação do teu plantel. Mudar a forma para 1 jogo reduz familiaridade — guarda como alternativa ou usa apenas TIs no plano acima.",
-                "Formations (in possession → out of possession) ranked by opponent weaknesses and your squad's fit. Switching shape for 1 match costs familiarity — save as an alternative or apply TIs only in the plan above.",
+                "A tua forma atual e as que a superam neste jogo, se o teu plantel encaixar quase tão bem. Mudar a forma para 1 jogo reduz familiaridade — guarda como alternativa ou usa apenas TIs no plano acima.",
+                "Your current shape and any that beat it for this match, if your squad fits them nearly as well. Switching shape for 1 match costs familiarity — save as an alternative or apply TIs only in the plan above.",
             ),
             cx,
         ))
@@ -438,7 +438,7 @@ pub fn formations_panel(
 
 fn formation_card(
     idx: usize,
-    f: OpponentFormation,
+    f: &OpponentFormation,
     lang: Lang,
     cx: &mut Context<ArchitectApp>,
 ) -> Div {
@@ -486,7 +486,7 @@ fn formation_card(
     }
 
     let use_tac = f.tactic.clone();
-    let save_tac = f.tactic;
+    let save_tac = f.tactic.clone();
     let use_btn = (!f.same_as_base).then(|| {
         Button::new(("opp-form-use", idx))
             .outline()
@@ -552,7 +552,7 @@ fn formation_card(
                         .child(badges),
                 )
                 .child(reasons)
-                .child(div().text_xs().text_color(mfg).child(f.familiarity_note)),
+                .child(div().text_xs().text_color(mfg).child(f.familiarity_note.clone())),
         )
         .child(
             div()

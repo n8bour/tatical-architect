@@ -1,9 +1,19 @@
+use super::live_tactic::same_instructions;
 use super::*;
 use crate::types::{
     BridgeContext, BridgeError, BridgeSlot, BridgeTacticSlotInfo, BridgeTacticState, BridgeTransport, BridgeXiResult, Player, SlotAssignment, Tactic,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// Team instructions a full apply sends: all of them, on default when the tactic does not set them.
+/// A tactic from the game sends only the ones it has, because the app does not know the rest.
+pub(super) fn tis_to_send(t: &Tactic) -> impl Iterator<Item = (&'static TacticTiSpec, usize)> + '_ {
+    FmbIds::TACTIC_TIS.iter().filter_map(|spec| {
+        let unset = (!t.is_from_game()).then_some(spec.default_opt);
+        Some((spec, t.ti.get(spec.key).copied().or(unset)?))
+    })
+}
 
 impl<T: BridgeTransport> FmbClient<T> {
     // ---- Context & Active Tactic ----
@@ -180,8 +190,9 @@ impl<T: BridgeTransport> FmbClient<T> {
     }
 
     /// Map `fmsave unique_id (string)` -> FM runtime `person_id` for players eligible for
-    /// mentoring in FM27 (`TR_PROP_MENTORING_PLAYERS`), falling back to `persons_of` when
-    /// that property is empty or unavailable.
+    /// mentoring in FM27 (`TR_PROP_MENTORING_PLAYERS` unioned with members of currently active
+    /// mentoring groups, since FM27 omits already-assigned players from `TR_PROP_MENTORING_PLAYERS`),
+    /// falling back to `persons_of` when empty or unavailable.
     pub fn mentoring_persons_of(
         &mut self,
         c: BridgeContext,
@@ -195,7 +206,26 @@ impl<T: BridgeTransport> FmbClient<T> {
         if let Ok(res) = list {
             let root = res.first().and_then(|v| v.as_ref());
             let eligible = Self::field(root, FmbIds::TR_KEY_MG_ELIGIBLE).or(root);
-            let persons = Self::collect_person_ids(eligible);
+            let mut persons = Self::collect_person_ids(eligible);
+            match self.read_mentoring_group_ids(c) {
+                Ok(gids) if !gids.is_empty() => {
+                    match self.read_mentoring_groups(c, &gids) {
+                        Ok(Some(groups)) => {
+                            for (_, members) in groups {
+                                persons.extend(members);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                        Err(_) => {}
+                    }
+                }
+                Ok(_) => {}
+                Err(BridgeError::Transport(e)) => return Err(BridgeError::Transport(e)),
+                Err(_) => {}
+            }
+            persons.sort_unstable();
+            persons.dedup();
             if !persons.is_empty() {
                 return self.read_person_uid_map(persons);
             }
@@ -772,8 +802,18 @@ impl<T: BridgeTransport> FmbClient<T> {
         let mut n_pi = 0usize;
         let mut no_pi: BTreeSet<String> = BTreeSet::new();
         if FmbIds::TACTIC_PI_ENABLED {
+            let in_fm = if t.is_live() {
+                let slots: Vec<i32> = fm_slot_of.iter().map(|&(_, slot)| slot).collect();
+                Some(self.read_player_instructions(c, &slots)?)
+            } else {
+                None
+            };
             for &(s, slot) in &fm_slot_of {
-                if s.pis.is_empty() {
+                let nothing_to_do = match &in_fm {
+                    Some(set) => same_instructions(set.get(&slot), &s.pis),
+                    None => s.pis.is_empty(),
+                };
+                if nothing_to_do {
                     continue;
                 }
                 let rev_ip = pi_revert_record(slot, true);
@@ -803,7 +843,10 @@ impl<T: BridgeTransport> FmbClient<T> {
                 )
                 .to_string();
             if !no_pi.is_empty() {
-                pi_line.push_str(self.l(" · sem equivalente no FM: ", " · no FM equivalent: "));
+                pi_line.push_str(self.l(
+                    " · não enviadas, define à mão no FM se as tiver: ",
+                    " · not sent, set by hand if FM offers them: ",
+                ));
                 let list: Vec<&str> = no_pi.iter().map(String::as_str).collect();
                 pi_line.push_str(&list.join(", "));
             }
@@ -834,13 +877,20 @@ impl<T: BridgeTransport> FmbClient<T> {
             &all_matches,
         )?;
         self.transport.sleep_ms(150);
-        let all = FmbIds::TACTIC_TIS.iter().map(|spec| {
-            (
-                spec,
-                t.ti.get(spec.key).copied().unwrap_or(spec.default_opt),
-            )
-        });
-        let line = self.press_tis(&p, all)?;
+        let mut line = self.press_tis(&p, tis_to_send(t))?;
+        if t.is_from_game() && t.ti.len() < FmbIds::TACTIC_TIS.len() {
+            line.push_str(if opts.create {
+                self.l(
+                    " · as outras ficaram no normal: a app não sabe o valor delas",
+                    " · the others are on default: the app doesn't know their value",
+                )
+            } else {
+                self.l(
+                    " · as outras ficaram como estavam na tática activa do FM",
+                    " · the others stay as they were in FM's active tactic",
+                )
+            });
+        }
         done.push(line);
 
         Ok(done)

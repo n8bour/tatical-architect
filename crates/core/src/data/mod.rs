@@ -9,6 +9,8 @@ pub mod roles;
 pub mod setpiece_routines;
 pub mod sources;
 pub mod tactics_data;
+pub mod tested;
+pub mod tested_tactics;
 
 pub use me_weights::{me_weights_for, Curve, MeWeight};
 pub use pi_rules::{
@@ -27,7 +29,7 @@ pub use role_pairs::{pair_synergy, PairSynergy};
 pub use role_profiles::{role_profile, RoleProfile};
 pub use sources::{source_by_id, Source, ROLE_ATTR_SOURCES, SOURCES};
 pub use tactics_data::{
-    formation_by_name, formation_slots, group_of, has_player_instruction, is_wide_cb,
+    formation_by_name, formation_slots, group_of, has_player_instruction, is_wide_cb, known_ti, reset_tis, set_ti,
     mentality_info, mentality_info_pt, side_of, slot_info, style_profile, tactical_tweak,
     template_by_id, ti_by_key, ti_label, ti_val, training_area, tweak_changes_tactic,
     tweak_ti_step, tweaks_clash, FM_SECTIONS, FORMATIONS, PLAYER_INSTRUCTIONS, STYLE_PROFILES,
@@ -70,8 +72,8 @@ mod tests {
     }
 
     #[test]
-    fn formations_17_by_11_slots_with_gk() {
-        assert_eq!(FORMATIONS.len(), 17);
+    fn formations_24_by_11_slots_with_gk() {
+        assert_eq!(FORMATIONS.len(), 24);
         for f in &FORMATIONS {
             assert_eq!(f.slots.len(), 11, "formation {} must have 11 slots", f.name);
             let codes: HashSet<&str> = f.slots.iter().map(|s| s.code).collect();
@@ -131,7 +133,7 @@ mod tests {
     #[test]
     fn i18n_en_dict_and_pt_terms_coverage() {
         assert_eq!(TEAM_INSTRUCTIONS.len(), 27);
-        assert_eq!(PLAYER_INSTRUCTIONS.len(), 24);
+        assert_eq!(PLAYER_INSTRUCTIONS.len(), 25);
         assert_eq!(TACTICAL_TWEAKS.len(), 21);
         assert_eq!(TRAINING_AREAS.len(), 8);
         assert_eq!(STYLE_PROFILES.len(), 7);
@@ -146,7 +148,7 @@ mod tests {
             "Could not run fmsave. uvx: not found"
         );
 
-        // PT terms translate all 77 roles, 27 TIs, 24 PIs, 7 mentalities
+        // PT terms translate all 77 roles, 27 TIs, 25 PIs, 7 mentalities
         for r in &ROLES {
             let pt = role_name(r, Lang::Pt);
             assert!(!pt.is_empty());

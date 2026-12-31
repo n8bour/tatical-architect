@@ -19,8 +19,8 @@ use ta_core::data::{
     l, mentality_name, pi_name, pt_terms, role_by_id, role_name, t_name, ti_by_key, ti_name,
     ti_opt_name, ti_val, FM_SECTIONS, TEAM_INSTRUCTIONS,
 };
-use ta_core::engine::{audit_tactic, set_piece_plan, synergy_phase_name, synergy_report};
-use ta_core::types::{Lang, Player, Severity, Tactic};
+use ta_core::engine::{audit_tactic_with_league, set_piece_plan, synergy_phase_name, synergy_report};
+use ta_core::types::{Lang, Player, Severity, Tactic, TeamInstructionDef};
 
 /// Sheet-tab UI state owned by the root app (`app.sheet_ui`). Ticks last for the session,
 /// like the checkboxes of the browser build.
@@ -63,7 +63,7 @@ pub fn sheet_text(t: &Tactic, lang: Lang) -> String {
             .filter_map(|&k| {
                 let d = ti_by_key(k)?;
                 let v = ti_val(t, k);
-                (v != d.def).then(|| format!("{} = {}", d.name, d.opts.get(v).copied().unwrap_or("")))
+                is_ti_to_set(t, d).then(|| format!("{} = {}", d.name, d.opts.get(v).copied().unwrap_or("")))
             })
             .collect();
         if !ch.is_empty() {
@@ -110,6 +110,16 @@ fn block(title: impl Into<String>, major: bool) -> SheetBlock {
     SheetBlock { title: title.into(), major, intro: None, columns: None, rows: Vec::new() }
 }
 
+/// Whether the user has to set this instruction in FM. In a tactic from the save, one set to the
+/// default counts too, because FM may have another value.
+fn is_ti_to_set(t: &Tactic, d: &TeamInstructionDef) -> bool {
+    if t.is_from_save() {
+        t.ti.contains_key(d.key)
+    } else {
+        ti_val(t, d.key) != d.def
+    }
+}
+
 /// Builds the sheet. In PT with `sheet_names_pt` off, FM terms stay as they appear in the
 /// English game (so the tactic can be recreated without mistakes); on, they are translated.
 pub fn build_sheet(state: &AppState) -> Sheet {
@@ -125,10 +135,14 @@ pub fn build_sheet(state: &AppState) -> Sheet {
         row(
             true,
             term("Style"),
-            format!(
-                "Clean Slate {}",
-                l(lang, "(para começar sem instruções pré-definidas)", "(start without preset instructions)")
-            ),
+            if t.is_from_save() {
+                l(lang, "Como está no FM", "As it is in FM").to_string()
+            } else {
+                format!(
+                    "Clean Slate {}",
+                    l(lang, "(para começar sem instruções pré-definidas)", "(start without preset instructions)")
+                )
+            },
             true,
         ),
         row(
@@ -181,23 +195,32 @@ pub fn build_sheet(state: &AppState) -> Sheet {
         left.push(pis);
     }
 
-    let changed = TEAM_INSTRUCTIONS.iter().filter(|d| ti_val(t, d.key) != d.def).count();
+    let changed = TEAM_INSTRUCTIONS.iter().filter(|d| is_ti_to_set(t, d)).count();
     let mut tis = block(format!("{}. {}", if has_pis { 4 } else { 3 }, term("Team Instructions")), true);
-    tis.intro = Some(format!(
-        "{changed} {}",
+    tis.intro = Some(if t.is_from_save() {
         l(
             lang,
-            "instrução(ões) fora do default, a negrito. As restantes ficam como estão.",
-            "instruction(s) changed from default, in bold. Leave the rest as they are.",
+            "Tática lida do save: a app não sabe as instruções que tem no FM. Muda só as que estão a negrito.",
+            "Tactic read from the save: the app doesn't know its instructions in FM. Change only the ones in bold.",
         )
-    ));
+        .to_string()
+    } else {
+        format!(
+            "{changed} {}",
+            l(
+                lang,
+                "instrução(ões) fora do default, a negrito. As restantes ficam como estão.",
+                "instruction(s) changed from default, in bold. Leave the rest as they are.",
+            )
+        )
+    });
     let mut right = vec![tis];
     for sec in &FM_SECTIONS {
         let mut b = block(term(sec.title), false);
         for &k in sec.keys {
             let Some(d) = ti_by_key(k) else { continue };
             let v = ti_val(t, k);
-            let ch = v != d.def;
+            let ch = is_ti_to_set(t, d);
             let opt = d.opts.get(v).copied().unwrap_or("");
             let (name, val) = if pt_names {
                 (ti_name(d, lang), ti_opt_name(opt, lang))
@@ -340,7 +363,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #ddd;
 
     if analysis {
         let t = &state.tactic;
-        let audit = audit_tactic(t, &state.squad, state.fit_mode, lang);
+        let audit = audit_tactic_with_league(t, &state.squad, state.fit_mode, state.league_ctx.as_ref(), lang);
         out.push_str(&format!(
             "<h2>{} — {}/100</h2><ul>",
             esc(l(lang, "Diagnóstico", "Diagnosis")),

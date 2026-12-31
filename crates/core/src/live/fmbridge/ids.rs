@@ -27,6 +27,14 @@ pub struct TacticTiSpec {
     pub map: &'static [Option<usize>],
 }
 
+/// How to read a team instruction: FM's property and its option codes with the app's option index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TacticTiRead {
+    pub key: &'static str,
+    pub prop: &'static str,
+    pub options: &'static [(i64, usize)],
+}
+
 /// Mapping of an app player-instruction name to FM27 `(in_possession, category_id, prev_presses)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TacticPiSpec {
@@ -265,7 +273,9 @@ impl FmbIds {
         256, 512, 32, 64, 2048, 4096, 8192, 16384, 1024, 128,
     ];
 
-    /// All 20 mapped FM27 player instructions (`‹` presses from Standard after Revert).
+    /// All 18 mapped FM27 player instructions (`‹` presses from Standard after Revert). Category 9 is
+    /// Crossing Strategy: where the player crosses to. The Target Near Post/Centre/Far Post ones are
+    /// Attack Box Side in FM (category 15), whose presses are not verified, so they are left for the user to set.
     pub const TACTIC_PIS: &'static [TacticPiSpec] = &[
         TacticPiSpec { name: "Sit narrower", in_possession: true, category: 0, prev_presses: 1 },
         TacticPiSpec { name: "Stay wider", in_possession: true, category: 0, prev_presses: 2 },
@@ -277,9 +287,7 @@ impl FmbIds {
         TacticPiSpec { name: "Shoot more", in_possession: true, category: 6, prev_presses: 2 },
         TacticPiSpec { name: "Take fewer risks", in_possession: true, category: 8, prev_presses: 1 },
         TacticPiSpec { name: "Take more risks", in_possession: true, category: 8, prev_presses: 2 },
-        TacticPiSpec { name: "Target Near Post", in_possession: true, category: 9, prev_presses: 2 },
-        TacticPiSpec { name: "Target Centre", in_possession: true, category: 9, prev_presses: 3 },
-        TacticPiSpec { name: "Target Far Post", in_possession: true, category: 9, prev_presses: 4 },
+        TacticPiSpec { name: "Cross to far post", in_possession: true, category: 9, prev_presses: 4 },
         TacticPiSpec { name: "Cross from byline", in_possession: true, category: 10, prev_presses: 1 },
         TacticPiSpec { name: "Cross from deep", in_possession: true, category: 10, prev_presses: 2 },
         TacticPiSpec { name: "Press less", in_possession: false, category: 11, prev_presses: 1 },
@@ -360,6 +368,90 @@ impl FmbIds {
         TacticRoleSpec { id: "wm_oop", bits: 34_359_738_368, en_name: "Wide Midfielder" },
         TacticRoleSpec { id: "wow", bits: 2_199_023_255_552, en_name: "Wide Outlet Winger" },
         TacticRoleSpec { id: "wowm", bits: 137_438_953_472, en_name: "Wide Outlet Wide Midfielder" },
+    ];
+
+    /// Property names and option codes from FM's own enums (`FM.UI.TacticTeamInstructionOptions`), read
+    /// live on FM27 27.2.1. Options of FM that the app does not have (one-sided supporting runs,
+    /// distribution to the playmaker, both flanks) are not listed.
+    pub const TACTIC_TI_READS: &'static [TacticTiRead] = &[
+        TacticTiRead { key: "passing", prop: "PassingDirectness", options: &[(1_985_571_685, 0), (1_146_434_657, 1), (1_483_944_022, 2), (2_019_653_698, 3), (1_867_543_624, 4)] },
+        TacticTiRead { key: "tempo", prop: "Tempo", options: &[(1_498_756_423, 0), (1_311_996_258, 1), (1_496_610_426, 2), (1_345_339_954, 3), (543_778_113, 4)] },
+        TacticTiRead { key: "width", prop: "TacticWidth", options: &[(1_716_541_542, 0), (1_111_652_208, 1), (1_951_095_402, 2), (1_244_744_824, 3), (1_347_573_861, 4)] },
+        TacticTiRead { key: "creative", prop: "CreativeFreedom", options: &[(1_752_052_821, 0), (1_934_574_368, 1), (1_297_429_358, 2)] },
+        TacticTiRead { key: "att_trans", prop: "AttackingTransition", options: &[(1_450_726_497, 0), (846_284_410, 1), (1_734_436_950, 2)] },
+        // FM only has "off" and "Play for Set Pieces".
+        TacticTiRead { key: "set_pieces", prop: "StoppageStrategy", options: &[(1_869_829_494, 1), (896_626_297, 2)] },
+        TacticTiRead { key: "timewaste", prop: "TimeWasting", options: &[(1_315_850_041, 0), (1_329_030_726, 1), (1_733_973_351, 2)] },
+        TacticTiRead { key: "reception", prop: "PassReception", options: &[(1_987_666_283, 0), (1_196_126_273, 1), (1_817_268_034, 2)] },
+        TacticTiRead { key: "buildup", prop: "BuildUpStrategy", options: &[(1_365_857_100, 0), (1_732_331_848, 1), (1_702_379_875, 2)] },
+        TacticTiRead { key: "goal_kicks", prop: "GoalKicks", options: &[(1_730_167_140, 0), (1_248_478_788, 1), (1_749_839_698, 2)] },
+        TacticTiRead { key: "gk_speed", prop: "GoalkeeperDistributionSpeed", options: &[(1_936_095_309, 0), (842_232_368, 1), (1_380_137_303, 2)] },
+        TacticTiRead { key: "gk_target", prop: "GoalkeeperDistributionTarget", options: &[(1_097_811_032, 0), (1_732_531_317, 1), (1_398_290_509, 2), (2_001_361_485, 3), (1_362_654_530, 4)] },
+        TacticTiRead { key: "support_runs", prop: "SupportingRunsCombined", options: &[(1_985_170_545, 0), (1_951_347_788, 1), (1_447_706_983, 2)] },
+        TacticTiRead { key: "dribbling", prop: "Dribbling", options: &[(946_684_999, 0), (1_480_870_768, 1), (1_313_559_094, 2)] },
+        TacticTiRead { key: "progress", prop: "ProgressThrough", options: &[(2_001_548_153, 0), (1_800_754_547, 1), (1_465_200_750, 2), (1_299_723_626, 3)] },
+        TacticTiRead { key: "patience", prop: "Patience", options: &[(844_190_326, 0), (1_364_668_513, 1), (1_196_903_216, 2)] },
+        TacticTiRead { key: "long_shots", prop: "ShotsFromDistance", options: &[(2_021_157_752, 0), (1_951_290_700, 1), (1_799_907_952, 2)] },
+        TacticTiRead { key: "crossing", prop: "CrossingStyle", options: &[(542_589_235, 0), (1_817_334_343, 1), (1_850_439_286, 2), (1_649_964_405, 3)] },
+        TacticTiRead { key: "loe", prop: "LineOfEngagement", options: &[(927_550_517, 0), (1_196_979_288, 1), (2_033_537_859, 2)] },
+        TacticTiRead { key: "dline", prop: "DefensiveLine", options: &[(2_003_456_321, 0), (807_423_041, 1), (894_978_671, 2), (1_329_018_200, 3), (1_735_747_406, 4)] },
+        TacticTiRead { key: "trigger", prop: "PressingTrigger", options: &[(1_500_664_391, 0), (1_985_168_495, 1), (1_313_689_463, 2), (2_000_905_329, 3), (1_450_268_022, 4)] },
+        TacticTiRead { key: "def_trans", prop: "DefensiveTransition", options: &[(2_001_753_209, 0), (1_396_068_403, 1), (928_473_934, 2)] },
+        TacticTiRead { key: "tackling", prop: "Tackling", options: &[(896_480_825, 0), (1_297_249_398, 1), (1_498_428_227, 2)] },
+        TacticTiRead { key: "press_trap", prop: "PressingTrap", options: &[(1_870_092_139, 0), (844_782_149, 1), (1_381_658_469, 2)] },
+        TacticTiRead { key: "cross_eng", prop: "CrossEngagement", options: &[(1_280_010_857, 0), (1_097_682_775, 1), (1_684_615_797, 2)] },
+        TacticTiRead { key: "short_gk", prop: "PreventGKShort", options: &[(1_667_524_405, 0), (1_748_587_383, 1)] },
+        TacticTiRead { key: "dl_behaviour", prop: "DefensiveLineBehaviour", options: &[(1_466_132_292, 0), (1_397_124_971, 1), (825_575_765, 2)] },
+    ];
+
+    /// Player-instruction categories of a slot (`FM.UI.PlayerInstructionGrouping`).
+    pub const TACTIC_PI_CATEGORIES: i64 = 17;
+    pub const TACTIC_PI_OOP_CATEGORIES: std::ops::RangeInclusive<i64> = 11..=14;
+    /// `FM.UI.PlayerInstruction` by id, under the app's name when it has the instruction.
+    pub const TACTIC_PI_NAMES: [&'static str; 43] = [
+        "No instruction (role default removed)",
+        "Pass it shorter",
+        "Pass more direct",
+        "Take more risks",
+        "Take fewer risks",
+        "Cross more often",
+        "Cross less often",
+        "Cross from deep",
+        "Cross from byline",
+        "Cross to near post",
+        "Cross to far post",
+        "Cross to centre",
+        "Cross to target forward",
+        "Dribble more",
+        "Dribble less",
+        "Run wide with ball",
+        "Cut inside with ball",
+        "Hold up ball",
+        "Shoot more",
+        "Shoot less",
+        "Be more expressive",
+        "Be more disciplined",
+        "Get further forward",
+        "Hold position",
+        "Roam from position",
+        "Stay wider",
+        "Sit narrower",
+        "Move into channels",
+        "Swap position",
+        "Press more",
+        "Press less",
+        "Tackle harder",
+        "Ease off tackles",
+        "Mark tighter",
+        "Mark specific player",
+        "Mark specific position",
+        "Target Centre",
+        "Attack left side of the box",
+        "Attack right side of the box",
+        "Target Near Post",
+        "Target Far Post",
+        "Attack the Defensive Line",
+        "Arrive Late",
     ];
 
     /// All 27 FM27 team instruction mappings (order matches `FMB_IDS.tactic.ti`).
@@ -602,6 +694,10 @@ impl FmbIds {
     pub const PT_PROP_WORKLOAD: i64 = 1_413_966_689;
     pub const PT_PROP_RATING: i64 = 1_920_103_540;
 
+    /// Training happiness on `PersonReference`, with FM's reasons as text in the game's language.
+    pub const PROP_TRAINING_HAPPINESS: i64 = 1_680_959_284;
+    pub const KEY_HAPPINESS_NEGATIVES: i64 = 911_109_461;
+
     pub const PT_KEY_FOCUS_CUR: i64 = 1_916_366_157;
     pub const PT_KEY_POS_CUR: i64 = 1_484_020_313;
     pub const PT_KEY_POS_PLAYING: i64 = 1_869_506_638;
@@ -753,6 +849,10 @@ impl FmbIds {
     pub const CAL_SCHED_KEY_DESCRIPTOR: i64 = 1_702_257_780;
     pub const CAL_SCHED_NO_STAFF_ID: i64 = -8_388_609;
 
+    /// The plugin takes 1 to 16 nodes per `TREE` command.
+    pub const TREE_NODES_PER_CALL: usize = 16;
+    pub const TREE_WAIT_MS: u64 = 4_000;
+
     // ---- Training: bindings tree (`TREE`, plugin >= 0.4.4) ----
     // Paths from FM27AutoTraining's source (kase93, MIT); verified live on FM27 27.2.1 with plugin 0.4.4.
     pub const TREE_MANAGER: &'static str = "@game.GameCurrentManager";
@@ -783,7 +883,6 @@ impl FmbIds {
         "Human.CustomTrainingSchedule.TrainingScheduleDropdown",
     ];
     pub const TREE_WEEKS_PER_CALL: usize = 8;
-    pub const TREE_WAIT_MS: u64 = 4_000;
 
     pub const SCHED_PROP_ALL_LIST: i64 = 2_004_448_103;
     pub const SCHED_KEY_HEADER: i64 = 1_383_036_740;

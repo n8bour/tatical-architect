@@ -5,13 +5,13 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use clap::Subcommand;
 use ta_core::planning::training::{
-    fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
+    additional_focus, fm_schedule_to_template, following_mondays, monday_of_week, plan_season_schedules,
 };
 use ta_core::planning::{optimize_coach_assignments, suggest_friendly_days};
 use ta_core::types::{
     BridgeSeasonApplySummary, CalendarSlotEdit, CoachAssignmentPlan, CoachCategoryChange, Lang,
     RestConditionRule, ScheduleMode, ScheduleTemplateSource, SeasonScheduleRules,
-    TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
+    LivePlayerTraining, TrainingIntensity, TrainingScheduleTemplate, TrainingTeam,
 };
 
 /// Training commands: read ones need no flag; write commands require `--yes`.
@@ -23,6 +23,8 @@ pub enum TrainingCmd {
     Effectiveness,
     /// Print current rest / condition intensity rules.
     Rest,
+    /// Print each squad player's current Additional Focus.
+    Focuses,
     /// Print active mentoring group IDs.
     Mentoring,
     /// Print live calendar days and 3 slots per day (`READAT auto` with overview fallback).
@@ -175,6 +177,7 @@ pub fn run(ctx: &mut Ctx, cmd: TrainingCmd) -> Result<()> {
         TrainingCmd::Calendar => calendar(ctx),
         TrainingCmd::Weeks { date, count, youth } => weeks(ctx, &date, count, team_of(youth)),
         TrainingCmd::Schedules => schedules(ctx),
+        TrainingCmd::Focuses => focuses(ctx),
         TrainingCmd::SeasonScan => season_scan(ctx),
         TrainingCmd::Friendlies { count, gap } => friendlies(ctx, count, gap),
         TrainingCmd::RestSet { t0, t1, t2, t3, t4 } => rest_set(ctx, [t0, t1, t2, t3, t4]),
@@ -568,6 +571,30 @@ fn coaches_optimize(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
+fn complaints_text(training: &LivePlayerTraining) -> String {
+    match &training.complaints {
+        Some(c) if c.is_empty() => String::new(),
+        Some(c) => format!("· complains about {c:?}"),
+        None => "· happiness unavailable".to_string(),
+    }
+}
+
+fn focuses(ctx: &mut Ctx) -> Result<()> {
+    let squad = ctx.fmb.read_squad(|_| {})?;
+    let live = ctx.fmb.read_player_training(&squad.players)?;
+    for p in &squad.players {
+        let current = match live.players.get(&p.id) {
+            Some(t) => {
+                let focus = additional_focus(t.focus_id).map_or("?", |f| f.en);
+                format!("{} {focus} {}", t.focus_id, complaints_text(t))
+            }
+            None => "unavailable".to_string(),
+        };
+        println!("  {:<28} age {:<3} {current}", p.name, p.age.unwrap_or(0.0));
+    }
+    Ok(())
+}
+
 fn focus(ctx: &mut Ctx, person_id: i64, focus_id: i32, label: &str) -> Result<()> {
     ctx.require_yes(&format!(
         "set individual additional focus for person {person_id} to {focus_id} ({label})"
@@ -621,12 +648,13 @@ fn intensity(
 fn mentoring_create(ctx: &mut Ctx, name: &str, person_ids: &[i64]) -> Result<()> {
     ctx.require_yes(&format!("create mentoring group '{name}'"))?;
     let c = ctx.context()?;
-    let existing = ctx.fmb.read_mentoring_group_ids(c)?;
-    let next_id = existing.iter().copied().max().unwrap_or(0) + 1;
-    ctx.fmb
-        .create_mentoring_group(c, next_id, name, person_ids)?;
+    let mut known: std::collections::HashSet<i64> =
+        ctx.fmb.read_mentoring_group_ids(c)?.into_iter().collect();
+    let created_id = ctx
+        .fmb
+        .create_mentoring_group_auto(c, &mut known, name, person_ids)?;
     println!(
-        "mentoring-create: group={next_id} name={name:?} members={}",
+        "mentoring-create: group={created_id} name={name:?} members={}",
         person_ids.len()
     );
     Ok(())

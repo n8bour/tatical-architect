@@ -4,6 +4,7 @@
 //! near) the age where value stops growing, has little room left to improve, and still has a
 //! contract long enough to command a fee".
 
+use super::scouting::months_until;
 use super::snapshots::ScoutBaseline;
 use crate::types::{Attr, AttrLookup, Player, PosGroup};
 
@@ -57,6 +58,8 @@ pub enum SellReason {
     FeeFalling { months: i32 },
     /// Change in value since the baseline reading dated `since`.
     ValueTrend { delta: i64, since: String },
+    /// Durability modifier from Natural Fitness and Professionalism (EBFM/Cleon).
+    Durability { nat: u8, prof: Option<u8>, shift: i8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,19 +101,6 @@ pub fn peak_kind(p: &Player) -> PeakKind {
     }
 }
 
-fn ymd(s: &str) -> Option<(i32, i32, i32)> {
-    let mut parts = s.get(..10)?.split('-');
-    let mut next = || parts.next()?.parse().ok();
-    Some((next()?, next()?, next()?))
-}
-
-/// Whole calendar months from `from` to `to` (`YYYY-MM-DD`); negative once `to` has passed.
-fn months_between(from: &str, to: &str) -> Option<i32> {
-    let (fy, fm, fd) = ymd(from)?;
-    let (ty, tm, td) = ymd(to)?;
-    Some((ty - fy) * 12 + (tm - fm) - i32::from(td < fd))
-}
-
 /// Id the squad player is filed under in a snapshot (`stable_id` without the `id` fallback,
 /// which for a squad is not the save's id).
 fn snapshot_id(p: &Player) -> Option<&str> {
@@ -130,6 +120,25 @@ fn value_trend(p: &Player, baseline: Option<&ScoutBaseline>) -> Option<SellReaso
     })
 }
 
+/// Durability shift from extreme Natural Fitness (+ Professionalism for delayed aging).
+/// Only applies when `Attr::Nat` is explicitly populated.
+fn durability_shift(p: &Player) -> Option<(u8, Option<u8>, i8)> {
+    let nat_f = p.attr(Attr::Nat)?;
+    let nat = nat_f.round().clamp(1.0, 20.0) as u8;
+    let prof = p
+        .pers
+        .get("professionalism")
+        .or_else(|| p.pers.get("pro"))
+        .map(|v| v.round().clamp(1.0, 20.0) as u8);
+    if nat >= 16 && prof.is_some_and(|pr| pr >= 15) {
+        Some((nat, prof, 1))
+    } else if nat <= 8 {
+        Some((nat, prof, -1))
+    } else {
+        None
+    }
+}
+
 /// Sell signal of a squad player; `None` when there is none or age, CA or PA are unknown.
 /// An unknown contract end or `game_date` neither blocks the fee test nor adds a reason.
 /// Matching `baseline` is done by the player's `uniq`/`uid` only, never by name.
@@ -144,10 +153,12 @@ pub fn sell_signal(
     let age = p.age?;
     let gap = (p.pa? - p.ca?).round() as i32;
     let kind = peak_kind(p);
-    let peak = kind.peak_age();
+    let dur = durability_shift(p);
+    let shift = dur.map_or(0, |(_, _, s)| s);
+    let peak = (kind.peak_age() as i8 + shift).max(25) as u8;
     let months = game_date
         .zip(p.end.as_deref())
-        .and_then(|(date, end)| months_between(date, end));
+        .and_then(|(date, end)| months_until(end, date));
     let fee_falling = months.is_some_and(|m| m < FEE_MONTHS);
 
     let at_peak = age >= f32::from(peak);
@@ -168,6 +179,9 @@ pub fn sell_signal(
         },
         SellReason::Gap(gap),
     ];
+    if let Some((nat, prof, shift)) = dur {
+        reasons.push(SellReason::Durability { nat, prof, shift });
+    }
     reasons.extend(months.map(|months| {
         if fee_falling {
             SellReason::FeeFalling { months }

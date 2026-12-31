@@ -13,7 +13,7 @@ use ta_core::planning::{sell_signal, PeakKind, SellLevel, SellReason, SellSignal
 use ta_core::types::{Lang, Player};
 
 /// Width of the Sell column (header and rows): the badge only.
-pub(super) const SELL_COL_W: f32 = 80.0;
+pub(super) const SELL_COL_W: f32 = 74.0;
 
 /// Sell signals of the squad, computed once per render.
 pub(super) struct Signals<'a> {
@@ -122,6 +122,15 @@ fn reason_text(reason: &SellReason, lang: Lang) -> String {
             Lang::Pt => format!("valor {} desde {since}", money_delta(*delta, lang)),
             Lang::En => format!("value {} since {since}", money_delta(*delta, lang)),
         },
+        SellReason::Durability { nat, prof, shift } => {
+            let sign = if *shift > 0 { "+" } else { "" };
+            match (lang, prof) {
+                (Lang::Pt, Some(pr)) => format!("durabilidade (Aptidão Natural {nat}, Prof. {pr}): auge {sign}{shift} ano"),
+                (Lang::Pt, None) => format!("durabilidade (Aptidão Natural {nat}): auge {sign}{shift} ano"),
+                (Lang::En, Some(pr)) => format!("durability (Natural Fitness {nat}, Prof. {pr}): peak {sign}{shift} yr"),
+                (Lang::En, None) => format!("durability (Natural Fitness {nat}): peak {sign}{shift} yr"),
+            }
+        }
     }
 }
 
